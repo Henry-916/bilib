@@ -1,0 +1,135 @@
+import { PAGE_MESSAGE, type PageMessage, type PageVideo, type Request } from '@/core/messaging';
+import { normalizeCues, type Cue, type Tid } from '@/core/transcript';
+
+/**
+ * ISOLATED-world content script. Deliberately thin: it finds the video, drives
+ * it, and relays what the MAIN-world hook captured. All UI lives in the side
+ * panel and all network/model work in the background, so this stays cheap
+ * enough to run on every page. It is purely reactive — no timers.
+ */
+export default defineContentScript({
+  matches: ['<all_urls>'],
+  runAt: 'document_idle',
+  allFrames: false,
+
+  main() {
+    chrome.runtime.onMessage.addListener((message: Request, _sender, sendResponse) => {
+      switch (message.type) {
+        case 'CS_PROBE_VIDEO':
+          sendResponse(probeVideo());
+          return false;
+
+        case 'CS_SEEK': {
+          const video = findVideo();
+          if (video) video.currentTime = message.ms / 1000;
+          sendResponse({ ok: video != null });
+          return false;
+        }
+
+        case 'CS_READ_TEXT_TRACKS':
+          sendResponse(readTextTracks());
+          return false;
+
+        default:
+          return false;
+      }
+    });
+
+    // Relay MAIN-world captures. The hook posts to the page's own window, which
+    // is the only channel that crosses the world boundary.
+    window.addEventListener('message', (event) => {
+      if (event.source !== window) return;
+      const data = event.data as { source?: string; payload?: PageMessage } | null;
+      if (data?.source !== PAGE_MESSAGE || !data.payload) return;
+      chrome.runtime.sendMessage({ type: 'PAGE_EVENT', payload: data.payload }).catch(() => {
+        // The background worker may be asleep with no listener yet; the panel
+        // re-requests on open, so dropping this is safe.
+      });
+    });
+
+    // Note: playback position is deliberately *not* pushed on a timer. The
+    // side panel polls CS_PROBE_VIDEO directly instead — a periodic message to
+    // the background worker would keep it permanently alive, which is exactly
+    // what MV3 is trying to avoid.
+  },
+});
+
+/** The largest playing video — heuristics beat selectors across unknown sites. */
+function findVideo(): HTMLVideoElement | null {
+  const videos = [...document.querySelectorAll('video')].filter(
+    (v) => v.readyState > 0 && v.duration > 0,
+  );
+  if (videos.length === 0) return null;
+  return videos.sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0]!;
+}
+
+function probeVideo(): PageVideo | null {
+  const video = findVideo();
+  if (!video) return null;
+
+  return {
+    tid: detectTid(),
+    vid: detectVid(),
+    url: location.href,
+    title: detectTitle(),
+    durationMs: Math.round(video.duration * 1000),
+    currentMs: Math.round(video.currentTime * 1000),
+    paused: video.paused,
+  };
+}
+
+function detectTid(): Tid {
+  if (/(^|\.)youtube\.com$/.test(location.hostname)) return 'youtube';
+  if (/(^|\.)bilibili\.com$/.test(location.hostname)) return 'bilibili';
+  return 'generic';
+}
+
+function detectVid(): string {
+  const url = new URL(location.href);
+  const v = url.searchParams.get('v');
+  if (v) return v;
+  const bv = /\/video\/(BV[\w]+)/.exec(url.pathname)?.[1];
+  if (bv) return url.searchParams.get('p') ? `${bv}_${url.searchParams.get('p')}` : bv;
+  const short = /^\/(?:shorts|embed)\/([\w-]{6,})/.exec(url.pathname)?.[1];
+  if (short) return short;
+  // Generic sites have no id of their own; the URL without its query is the
+  // most stable thing available.
+  return `${url.hostname}${url.pathname}`;
+}
+
+function detectTitle(): string {
+  const og = document
+    .querySelector('meta[property="og:title"]')
+    ?.getAttribute('content')
+    ?.trim();
+  return og || document.title.trim() || location.hostname;
+}
+
+function readTextTracks(): { lang: string; cues: Cue[] } | null {
+  const video = findVideo();
+  if (!video) return null;
+
+  for (const track of [...video.textTracks]) {
+    if (track.kind !== 'subtitles' && track.kind !== 'captions') continue;
+
+    // Cues are only populated once the track has been shown at least once.
+    const previousMode = track.mode;
+    if (track.mode === 'disabled') track.mode = 'hidden';
+    const cues = [...(track.cues ?? [])];
+    track.mode = previousMode;
+
+    if (cues.length === 0) continue;
+
+    return {
+      lang: track.language || 'unknown',
+      cues: normalizeCues(
+        cues.map((cue) => ({
+          fromMs: Math.round(cue.startTime * 1000),
+          toMs: Math.round(cue.endTime * 1000),
+          content: (cue as VTTCue).text?.replace(/<[^>]*>/g, '').trim() ?? '',
+        })),
+      ),
+    };
+  }
+  return null;
+}
