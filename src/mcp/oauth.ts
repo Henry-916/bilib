@@ -201,10 +201,18 @@ export async function beginAuthorize(server: McpServer): Promise<void> {
 /** Step two: the tab listener hands over the redirect URL it saw. */
 export async function completeAuthorize(
   redirectUrl: string,
-): Promise<{ ok: true; serverId: string } | { ok: false; error: string }> {
+): Promise<
+  { ok: true; serverId: string } | { ok: false; error: string; noPending?: true }
+> {
   const rt = await loadRuntime();
   const pending = rt.pending;
-  if (!pending) return { ok: false, error: '没有进行中的授权请求。' };
+  // `noPending` separates "this is not our callback at all" from "our callback
+  // went wrong". The caller navigates the tab on the second and must not on
+  // the first — it would be someone else's page.
+  if (!pending) return { ok: false, error: '没有进行中的授权请求。', noPending: true };
+  if (!redirectUrl.startsWith(pending.redirectUri)) {
+    return { ok: false, error: '回调地址和这次授权对不上。', noPending: true };
+  }
 
   const back = new URL(redirectUrl);
   const denied = back.searchParams.get('error');
@@ -285,15 +293,24 @@ export async function refreshAccessToken(server: McpServer): Promise<boolean> {
   }
 
   const token = (await res.json()) as TokenResponse;
-  st.accessToken = token.access_token ?? null;
+  if (!token.access_token) {
+    // A 200 with no token in it. Keep what is stored rather than overwriting it
+    // with null: `authHeader` only decided the old one had expired, and the
+    // server may well still honour it. Wiping it here would leave no way back
+    // except a full re-authorization.
+    console.warn('[vsub/mcp] the refresh response carried no access_token');
+    return false;
+  }
+
+  st.accessToken = token.access_token;
   if (token.refresh_token) st.refreshToken = token.refresh_token;
   st.expiresAt = token.expires_in ? Date.now() + (token.expires_in - 60) * 1000 : null;
   // A silent refresh clears the expiry flag too — this is the path `authHeader`
   // takes on its own, and without this the options page would keep nagging the
   // user to re-authorize something that recovered by itself.
-  if (st.accessToken) st.authExpiredAt = null;
+  st.authExpiredAt = null;
   await saveRuntime();
-  return st.accessToken != null;
+  return true;
 }
 
 /** The Authorization header to use right now, refreshing if it has to. */

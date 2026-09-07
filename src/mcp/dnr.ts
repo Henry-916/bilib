@@ -14,7 +14,15 @@ import type { McpServer } from './types';
  */
 
 const ruleIdByServer: Record<string, number> = {};
-const installed: Record<string, boolean> = {};
+/**
+ * Which origin each server's installed rule currently matches.
+ *
+ * Keyed by origin rather than a plain "done" flag: editing a server's address
+ * would otherwise leave the rule pointed at the old host, and every request to
+ * the new one would keep its Origin header and be refused — with nothing in
+ * this session able to notice.
+ */
+const installedFor: Record<string, string> = {};
 const mode: Record<string, 'remove' | 'set'> = {};
 
 /**
@@ -22,8 +30,8 @@ const mode: Record<string, 'remove' | 'set'> = {};
  *
  * The hash cannot be the id directly: there are only 900 slots here, and when
  * two servers collide the second one's `removeRuleIds: [id]` deletes the
- * first one's rule — whose `installed` flag is already true, so it is never
- * put back. That shows up as one server mysteriously starting to 403. The hash
+ * first one's rule — which `installedFor` still believes is in place, so it is
+ * never put back. That shows up as one server mysteriously 403ing. The hash
  * is only a starting point; collisions probe forward and the result is
  * remembered.
  */
@@ -47,7 +55,13 @@ function ruleIdFor(serverId: string): number {
 }
 
 export async function ensureOriginRule(server: McpServer): Promise<void> {
-  if (installed[server.id]) return;
+  let origin: string;
+  try {
+    origin = new URL(server.url).origin;
+  } catch {
+    return;
+  }
+  if (installedFor[server.id] === origin) return;
 
   if (!chrome.declarativeNetRequest?.updateSessionRules) {
     // Never fail silently here — an earlier version returned quietly and cost
@@ -58,12 +72,11 @@ export async function ensureOriginRule(server: McpServer): Promise<void> {
         'again). The Origin header cannot be rewritten, so MCP servers that check it will ' +
         'refuse every request.',
     );
-    installed[server.id] = true;
+    installedFor[server.id] = origin;
     return;
   }
 
   try {
-    const origin = new URL(server.url).origin;
     const id = ruleIdFor(server.id);
 
     await chrome.declarativeNetRequest.updateSessionRules({
@@ -110,10 +123,12 @@ export async function ensureOriginRule(server: McpServer): Promise<void> {
         },
       ],
     });
-    installed[server.id] = true;
+    installedFor[server.id] = origin;
   } catch (error) {
+    // Left unmarked on purpose, so the next call tries again: a session-rule
+    // write can fail transiently, and marking it done would strand the server
+    // on 403 for the rest of the session.
     console.warn('[vsub/mcp] could not install the Origin rule', error);
-    installed[server.id] = true;
   }
 }
 
@@ -124,7 +139,7 @@ export async function ensureOriginRule(server: McpServer): Promise<void> {
  */
 export async function retryAsSameOrigin(server: McpServer): Promise<void> {
   mode[server.id] = 'set';
-  installed[server.id] = false;
+  delete installedFor[server.id];
   await ensureOriginRule(server);
 }
 
@@ -146,6 +161,6 @@ export async function removeOriginRule(serverId: string): Promise<void> {
     }
   }
   delete ruleIdByServer[serverId];
-  delete installed[serverId];
+  delete installedFor[serverId];
   delete mode[serverId];
 }

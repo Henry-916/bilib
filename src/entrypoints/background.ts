@@ -74,9 +74,15 @@ export default defineBackground(() => {
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     const url = changeInfo.url;
     // Cheap gate: almost every tab update stops here without touching storage.
-    if (!url || !url.includes(CALLBACK_PATH)) return;
+    // Matched on the path itself rather than anywhere in the URL — a perfectly
+    // ordinary page carrying `?next=/vsub-mcp-oauth` is not our callback, and
+    // navigating it away would be someone else's page vanishing.
+    if (!url || !isCallbackUrl(url)) return;
 
     void completeAuthorize(url).then((result) => {
+      // Not ours after all: no pending request, or a callback from a different
+      // authorization. Leave the tab alone.
+      if (!result.ok && result.noPending) return;
       if (!result.ok) console.warn('[vsub/mcp] authorization failed', result.error);
       const page = result.ok
         ? 'oauth-callback.html?status=ok'
@@ -109,7 +115,7 @@ type RouterMessage =
   | Request
   | { type: 'PAGE_EVENT'; payload: PageMessage }
   /** A recorded slice from the offscreen document. */
-  | { type: 'ASR_SLICE'; index: number; startedAt: number; mimeType: string; bytes: number[] };
+  | { type: 'ASR_SLICE'; index: number; startedAt: number; mimeType: string; base64: string };
 
 async function handleMessage(
   message: RouterMessage,
@@ -212,6 +218,15 @@ async function handleMessage(
 
     default:
       return { ok: false };
+  }
+}
+
+/** The redirect lands on this exact path; a query string may follow. */
+function isCallbackUrl(url: string): boolean {
+  try {
+    return new URL(url).pathname === CALLBACK_PATH;
+  } catch {
+    return false;
   }
 }
 
@@ -341,6 +356,16 @@ function attachAsrPort(port: chrome.runtime.Port): void {
 function attachChatPort(port: chrome.runtime.Port): void {
   const history: ChatMessage[] = [];
   let controller: AbortController | null = null;
+  /**
+   * Which turn owns `history`.
+   *
+   * Aborting does not stop `runTurn` where it stands: it may be suspended
+   * awaiting a tool — an MCP call can take seconds — and when it resumes it
+   * carries on appending. Without an owner check it would write `tool` messages
+   * into the array the *next* turn is already using, and its cleanup would then
+   * trim away that turn's own messages.
+   */
+  let generation = 0;
 
   const emit = (event: ChatPortEvent) => {
     try {
@@ -384,7 +409,9 @@ function attachChatPort(port: chrome.runtime.Port): void {
     settleAll();
     controller?.abort();
     controller = new AbortController();
-    void runCommand(command, history, emit, controller.signal, confirm);
+
+    const mine = ++generation;
+    void runCommand(command, history, emit, controller.signal, confirm, () => mine === generation);
   });
 
   port.onDisconnect.addListener(() => {
@@ -411,7 +438,13 @@ async function runCommand(
     args: string;
     write: boolean;
   }) => Promise<boolean>,
+  /** False once a later command has taken over the history. */
+  owns: () => boolean,
 ): Promise<void> {
+  // Declared out here so the abort handler can salvage it. Null until the turn
+  // actually starts, which is what tells the handler there is nothing to save.
+  let working: ChatMessage[] | null = null;
+
   try {
     const provider = await getActiveProvider();
     if (!provider) {
@@ -455,11 +488,17 @@ async function runCommand(
     // it has ever pulled.
     rewrite(history, trimHistory(repairHistory(history)));
 
+    // The turn works on its own array and only writes back if it still owns
+    // the conversation. An aborted turn that is still suspended in a tool call
+    // therefore appends to a copy nobody reads, instead of interleaving its
+    // leftovers with whatever replaced it.
+    working = [...history];
+
     // A broken MCP server must not take the chat down with it, so the tool
     // list is best-effort and an empty one just means no MCP this turn.
     const schemas = settings.mcpServers.length > 0 ? await mcp.getTools(settings.mcpServers) : [];
 
-    await runTurn(history, command.text, {
+    await runTurn(working, command.text, {
       provider,
       prompt,
       mcp: {
@@ -481,12 +520,16 @@ async function runCommand(
       emit,
       signal,
     });
+
+    if (owns()) rewrite(history, working);
   } catch (error) {
     if ((error as Error).name === 'AbortError') {
       // The turn stopped somewhere in the middle. Tidy up now rather than
       // leaving a half-written round for the next request to trip over — the
       // panel may well be closing, and this history dies with it either way.
-      rewrite(history, repairHistory(history));
+      // Keep what the abandoned turn managed to say, but only while it is
+      // still the current one; a superseded turn's leftovers are discarded.
+      if (working && owns()) rewrite(history, repairHistory(working));
       return;
     }
     emit({ type: 'error', message: (error as Error).message });

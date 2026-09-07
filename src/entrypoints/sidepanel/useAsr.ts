@@ -46,18 +46,23 @@ export function useAsr(onFinished: () => void) {
             setStage(event.text);
             break;
           case 'cues':
-            setCues((prev) => [...prev, ...event.cues]);
+            // The worker sends the whole list, already sorted and re-indexed —
+            // appending would duplicate every earlier cue.
+            setCues(event.cues);
             break;
           case 'done':
             setStage(`识别完成，共 ${event.transcript.cues.length} 行。`);
-            setRunning(false);
             // The worker has already saved it; this pulls it into the panel.
             finishedRef.current();
+            // Closing matters: an open port keeps the service worker alive, so
+            // leaving it connected after the run would pin the worker for as
+            // long as the panel stays open.
+            close();
             break;
           case 'error':
             setError(event.message);
             setStage(null);
-            setRunning(false);
+            close();
             break;
         }
       });
@@ -70,7 +75,7 @@ export function useAsr(onFinished: () => void) {
       const command: AsrPortCommand = { type: 'start', tabId };
       port.postMessage(command);
     },
-    [],
+    [close],
   );
 
   const stop = useCallback(() => {

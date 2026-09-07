@@ -119,35 +119,38 @@ export async function fetchBilibiliAudio(
   const urls = [track.baseUrl, ...(track.backupUrl ?? [])];
   let lastError: unknown = null;
 
-  for (const url of urls) {
-    try {
-      await ensureRefererRule(new URL(url).hostname);
-      const res = await fetch(url, { credentials: 'omit' });
-      if (!res.ok) throw new Error(`audio ${res.status}`);
+  // The rule outlives every return path, including the successful one: left
+  // installed it would keep rewriting the Referer on this worker's requests to
+  // that CDN for the rest of the browser session.
+  try {
+    for (const url of urls) {
+      try {
+        await ensureRefererRule(new URL(url).hostname);
+        const res = await fetch(url, { credentials: 'omit' });
+        if (!res.ok) throw new Error(`audio ${res.status}`);
 
-      const declared = Number(res.headers.get('content-length'));
-      const total = Number.isFinite(declared) && declared > 0 ? declared : null;
-      if (total != null && total > MAX_UPLOAD_BYTES) {
-        throw new SizeError(total);
+        const declared = Number(res.headers.get('content-length'));
+        const total = Number.isFinite(declared) && declared > 0 ? declared : null;
+        if (total != null && total > MAX_UPLOAD_BYTES) {
+          throw new SizeError(total);
+        }
+
+        const blob = await readWithProgress(res, total, onProgress);
+        if (blob.size > MAX_UPLOAD_BYTES) throw new SizeError(blob.size);
+
+        return { blob, filename: 'audio.m4a' };
+      } catch (error) {
+        // A size problem is the same on every mirror; only network faults are
+        // worth trying the backup URL for.
+        if (error instanceof SizeError) throw error;
+        lastError = error;
       }
-
-      const blob = await readWithProgress(res, total, onProgress);
-      if (blob.size > MAX_UPLOAD_BYTES) throw new SizeError(blob.size);
-
-      return { blob, filename: 'audio.m4a' };
-    } catch (error) {
-      // A size problem is the same on every mirror; only network faults are
-      // worth trying the backup URL for.
-      if (error instanceof SizeError) {
-        await clearRefererRule();
-        throw error;
-      }
-      lastError = error;
     }
-  }
 
-  await clearRefererRule();
-  throw lastError instanceof Error ? lastError : new Error('音频下载失败。');
+    throw lastError instanceof Error ? lastError : new Error('音频下载失败。');
+  } finally {
+    await clearRefererRule();
+  }
 }
 
 /** Thrown when the track is simply too big for the endpoint to accept. */

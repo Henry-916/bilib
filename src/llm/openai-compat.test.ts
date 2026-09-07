@@ -208,6 +208,25 @@ describe('streamChat', () => {
     expect(ids.every((id) => id !== '')).toBe(true);
   });
 
+  it('does not repeat a synthetic id across two streams', async () => {
+    // Two tool rounds are two requests. Ids built from the index alone would
+    // collide, and the panel would pair round two's result with round one's step.
+    const event = data({
+      choices: [
+        {
+          delta: { tool_calls: [{ index: 0, function: { name: 'f', arguments: '{}' } }] },
+          finish_reason: 'tool_calls',
+        },
+      ],
+    });
+
+    stubFetch(sseResponse([event]));
+    const first = await streamChat(provider, messages, []);
+    stubFetch(sseResponse([event]));
+    const second = await streamChat(provider, messages, []);
+
+    expect(first.toolCalls[0]!.id).not.toBe(second.toolCalls[0]!.id);
+  });
   it('keeps the gateway id when there is one', async () => {
     stubFetch(
       sseResponse([

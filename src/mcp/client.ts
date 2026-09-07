@@ -30,7 +30,24 @@ interface IndexEntry {
 let toolIndex: Record<string, IndexEntry> = {};
 
 const sanitize = (name: string) => String(name).replace(/[^a-zA-Z0-9_-]/g, '_');
-const prefixFor = (server: McpServer) => sanitize(server.toolPrefix || server.id || 'mcp');
+
+/**
+ * Short on purpose. The full name is capped at 64 characters, and the server
+ * id is a UUID: defaulting to that left 26 characters for the tool itself, so
+ * two long names from one server (`API-retrieve-a-…`, `API-post-search-…`)
+ * truncated to the same string and the second was dropped as a "clash".
+ */
+const PREFIX_MAX = 12;
+
+function prefixFor(server: McpServer): string {
+  const chosen = sanitize(server.toolPrefix).replace(/^_+|_+$/g, '');
+  if (chosen !== '') return chosen.slice(0, PREFIX_MAX);
+
+  // The name is a better default than the id, but it is free text and may be
+  // entirely non-ASCII, which sanitizes down to nothing.
+  const fromName = sanitize(server.name).replace(/_+/g, '_').replace(/^_+|_+$/g, '');
+  return fromName === '' ? 'mcp' : fromName.slice(0, PREFIX_MAX);
+}
 
 function toOpenAiTool(server: McpServer, tool: McpTool): ToolSchema {
   return {
@@ -87,13 +104,14 @@ export async function getTools(rawServers: Array<Partial<McpServer>>): Promise<T
         const schema = toOpenAiTool(server, tool);
         const existing = index[schema.function.name];
         if (existing) {
-          // Almost always two servers sharing a tool prefix. Do not drop it
-          // quietly.
-          console.warn(
-            `[vsub/mcp] tool name clash, skipping ${schema.function.name} — already taken by ` +
-              `"${existing.server.name}", this one is from "${server.name}". Give one of them a ` +
-              'different tool prefix.',
-          );
+          // Two servers sharing a prefix, or — since the full name is capped at
+          // 64 characters — two long tool names from the same server that
+          // truncate alike. Never drop one quietly.
+          const cause =
+            existing.server.id === server.id
+              ? `"${existing.mcpName}" and "${tool.name}" are the same once truncated to 64 characters`
+              : `already taken by "${existing.server.name}"; give one of them a different tool prefix`;
+          console.warn(`[vsub/mcp] tool name clash, skipping ${schema.function.name} — ${cause}.`);
           continue;
         }
 
@@ -171,6 +189,15 @@ export async function callTool(name: string, rawArgs: string): Promise<string> {
   const limit = entry.server.maxResultChars || DEFAULT_MAX_RESULT_CHARS;
 
   try {
+    // Not optional, and not covered by `getTools`: a cached tool table skips
+    // the listing call entirely, and `handshaken` lives in worker memory, which
+    // MV3 throws away. Without this, the first call after an eviction is a
+    // `tools/call` on a fresh HTTP session that was never initialised — and the
+    // session-expired retry cannot rescue it, since that is gated on having a
+    // session id we do not have. It is idempotent, so calling it always costs
+    // nothing after the first time.
+    await handshake(entry.server);
+
     const result = (await rpc(entry.server, 'tools/call', {
       name: entry.mcpName,
       arguments: args,

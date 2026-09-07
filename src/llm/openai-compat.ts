@@ -104,10 +104,14 @@ async function describeError(res: globalThis.Response): Promise<string> {
  * Parsing before the stream ends yields malformed JSON, so fragments are
  * concatenated here and parsed only by the caller, once.
  */
+/** Distinguishes synthetic tool-call ids between streams; see below. */
+let streamCounter = 0;
+
 async function consumeStream(
   body: ReadableStream<Uint8Array>,
   handlers: StreamHandlers,
 ): Promise<Completion> {
+  const streamId = streamCounter++;
   const reader = body.getReader();
   const decoder = new TextDecoder();
 
@@ -188,8 +192,12 @@ async function consumeStream(
     .sort(([a], [b]) => a - b)
     // Not every gateway sends an id. It is the only handle the agent loop and
     // the UI have on an individual call, so give the ones that lack it a
-    // stable synthetic one rather than letting several share the empty string.
-    .map(([index, call]) => (call.id === '' ? { ...call, id: `call_${index}` } : call))
+    // synthetic one rather than letting several share the empty string.
+    //
+    // The counter is per stream, not per call: a tool round is one request, so
+    // an index alone would hand round two the same `call_0` as round one — the
+    // panel would then key two steps alike and match the wrong one's result.
+    .map(([index, call]) => (call.id === '' ? { ...call, id: `call_${streamId}_${index}` } : call))
     .filter((call) => call.function.name !== '');
 
   // Some gateways omit finish_reason entirely; infer it so the agent loop

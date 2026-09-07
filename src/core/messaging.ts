@@ -120,7 +120,7 @@ export type AsrPortCommand = { type: 'start'; tabId: number } | { type: 'stop' }
 export type AsrPortEvent =
   /** Human-readable progress: downloading, recognising, recording. */
   | { type: 'stage'; text: string }
-  /** Cues recognised so far, appended live while recording. */
+  /** Everything recognised so far — the whole list, not a delta. */
   | { type: 'cues'; cues: Cue[] }
   | { type: 'done'; transcript: Transcript }
   | { type: 'error'; message: string };

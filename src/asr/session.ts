@@ -35,8 +35,6 @@ interface Session {
 
 let active: Session | null = null;
 
-export const isRunning = () => active != null;
-
 export async function start(
   tabId: number,
   page: PageVideo,
@@ -69,7 +67,8 @@ export async function start(
     await startRecording(session);
   } catch (error) {
     session.emit({ type: 'error', message: (error as Error).message });
-    await stop();
+    // Silent: the error above is this run's terminal event already.
+    await stop({ silent: true });
   }
 }
 
@@ -136,12 +135,15 @@ async function startRecording(session: Session): Promise<void> {
 export async function handleSlice(slice: {
   startedAt: number;
   mimeType: string;
-  bytes: number[];
+  base64: string;
 }): Promise<void> {
   const session = active;
   if (!session || !session.recording || session.cancelled) return;
 
-  const blob = new Blob([new Uint8Array(slice.bytes)], { type: slice.mimeType });
+  const binary = atob(slice.base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  const blob = new Blob([bytes], { type: slice.mimeType });
   try {
     const cues = await transcribe(
       session.settings.asr,
@@ -154,7 +156,11 @@ export async function handleSlice(slice: {
     if (session.cancelled || cues.length === 0) return;
 
     session.cues = normalizeCues([...session.cues, ...cues]);
-    session.emit({ type: 'cues', cues });
+    // The whole list, not the delta. Every slice comes back indexed from zero,
+    // and slices can finish out of order, so appending raw deltas in the panel
+    // would give duplicate keys and rows sorted by luck. `normalizeCues` has
+    // just re-sorted and re-indexed the lot.
+    session.emit({ type: 'cues', cues: session.cues });
   } catch (error) {
     // One failed slice is not worth ending the run over — the next one may
     // well succeed — but the user should see that something went wrong.
@@ -177,21 +183,34 @@ function sliceOffset(session: Session, startedAt: number): number {
 }
 
 /** Ends the run, keeping whatever was recognised. */
-export async function stop(): Promise<void> {
+export async function stop(options: { silent?: boolean } = {}): Promise<void> {
   const session = active;
   if (!session) return;
   session.cancelled = true;
+  active = null;
 
   if (session.recording) {
     await chrome.runtime.sendMessage({ type: 'OFF_STOP' }).catch(() => {
       // Already gone.
     });
     await closeOffscreen();
-    if (session.cues.length > 0) await finish(session);
-    else session.emit({ type: 'error', message: '没识别出任何内容。' });
   }
 
-  active = null;
+  if (options.silent) return;
+
+  if (session.cues.length > 0) {
+    await finish(session);
+    return;
+  }
+
+  // Every path has to end in a terminal event. The panel keeps its port open
+  // waiting for one, so staying quiet here — which is what stopping during the
+  // download leg used to do — leaves the button stuck on "停止识别" with no way
+  // back short of closing the side panel.
+  session.emit({
+    type: 'error',
+    message: session.recording ? '没识别出任何内容。' : '已取消。',
+  });
 }
 
 async function finish(session: Session): Promise<void> {
