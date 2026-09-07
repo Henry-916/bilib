@@ -177,13 +177,15 @@ function takeSniffed(tabId: number, page: PageVideo, tid: Tid): Transcript | nul
  * navigation's caption fetch races the tab-update that clears the map, the
  * wrong subtitles stick to the video until a forced reload.
  *
- * A payload with no id at all is still accepted: plenty of players request
- * captions from a URL that carries no video id, and rejecting those would
- * disable the generic fallback entirely. The id check only rules a payload
- * *out* when it names a different video.
+ * The id is read out of the request's `v` parameter, which is YouTube's
+ * convention and nobody else's — elsewhere a `?v=` is at least as likely to be
+ * a cache-buster (`/captions.vtt?v=3`), and rejecting on it would disable the
+ * network path for every other site. So the check applies to YouTube only, and
+ * even there a payload with no id is still accepted: it can only rule a
+ * payload *out* when it positively names a different video.
  */
 function belongsTo(payload: SniffedPayload, page: PageVideo): boolean {
+  if (page.tid !== 'youtube') return true;
   if (!payload.vid) return true;
-  // page.vid may carry a part suffix (`BV1xx_2`) that the request URL does not.
-  return page.vid === payload.vid || page.vid.startsWith(`${payload.vid}_`);
+  return page.vid === payload.vid;
 }

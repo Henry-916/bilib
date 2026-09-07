@@ -28,7 +28,14 @@ export default defineContentScript({
 
         case 'CS_READ_TEXT_TRACKS':
           // Async: enabling a track starts an network fetch we have to wait on.
-          void readTextTracks().then(sendResponse);
+          // The rejection arm matters — the listener has already returned true,
+          // so failing to respond leaves the caller hanging until GC closes the
+          // port, which it then reports as a network error rather than as
+          // "this page has no subtitles".
+          void readTextTracks().then(sendResponse, (error: unknown) => {
+            console.warn('[vsub] reading text tracks failed', error);
+            sendResponse(null);
+          });
           return true;
 
         default:
@@ -106,14 +113,22 @@ function detectTitle(): string {
   return og || document.title.trim() || location.hostname;
 }
 
+/** Total budget for the whole walk, not per track — see `loadCues`. */
+const TRACK_LOAD_BUDGET_MS = 3000;
+
 async function readTextTracks(): Promise<{ lang: string; cues: Cue[] } | null> {
   const video = findVideo();
   if (!video) return null;
 
+  // One deadline shared by every track. Players that advertise ten languages
+  // are common, and waiting the full budget on each in turn would block this
+  // response — and the panel behind it — for half a minute.
+  const deadline = Date.now() + TRACK_LOAD_BUDGET_MS;
+
   for (const track of [...video.textTracks]) {
     if (track.kind !== 'subtitles' && track.kind !== 'captions') continue;
 
-    const cues = await loadCues(track);
+    const cues = await loadCues(track, deadline);
     if (cues.length === 0) continue;
 
     return {
@@ -134,15 +149,14 @@ async function readTextTracks(): Promise<{ lang: string; cues: Cue[] } | null> {
  * A `disabled` track has not been fetched at all. Switching it to `hidden`
  * only *starts* the request for its VTT file — `track.cues` stays null for
  * several ticks — so reading synchronously right after the switch always came
- * back empty. Wait for the cues to appear (or give up), then put the mode back
- * so the page's own caption UI is unchanged.
+ * back empty. Wait for the cues to appear (or until the shared deadline), then
+ * put the mode back so the page's own caption UI is unchanged.
  */
-async function loadCues(track: TextTrack): Promise<TextTrackCue[]> {
+async function loadCues(track: TextTrack, deadline: number): Promise<TextTrackCue[]> {
   const previousMode = track.mode;
   if (track.mode === 'disabled') track.mode = 'hidden';
 
   try {
-    const deadline = Date.now() + 3000;
     while ((track.cues?.length ?? 0) === 0 && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }

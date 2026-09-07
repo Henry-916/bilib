@@ -114,16 +114,24 @@ async function handleMessage(
       const settings = await getSettings();
       const result = await capture(message.tabId, page, settings.language);
 
-      if (result.ok) {
-        await saveTranscript(result.transcript);
-      } else {
-        // Remember that this video needs a login, so a later panel open can
-        // say so without re-running the whole capture.
-        const stored = await loadVideoInfo(page.tid, page.vid);
-        if (stored) {
-          await saveVideoInfo({ ...stored, needLoginSubtitle: result.reason === 'login-required' });
-        }
-      }
+      // The flag describes the video, not this one attempt, so both outcomes
+      // write it: signing in and fetching successfully has to clear it again.
+      // It is also written unconditionally rather than only over an existing
+      // record — the first fetch is exactly when the panel has nothing else to
+      // go on, so dropping it there defeats the purpose.
+      const stored = await loadVideoInfo(page.tid, page.vid);
+      await saveVideoInfo({
+        ...stored,
+        // The page is the fresher source for everything except the flag.
+        tid: page.tid,
+        vid: page.vid,
+        url: page.url,
+        title: page.title,
+        durationMs: page.durationMs,
+        needLoginSubtitle: !result.ok && result.reason === 'login-required',
+      });
+
+      if (result.ok) await saveTranscript(result.transcript);
       return result;
     }
 

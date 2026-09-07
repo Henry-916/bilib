@@ -25,11 +25,13 @@ export function App() {
   const attempted = useRef<string | null>(null);
   useEffect(() => {
     const vid = state.video?.vid;
-    if (!autoFetch || !vid || state.transcript || loading || failure) return;
+    // tabId matters: fetchTranscript early-returns without it, and marking the
+    // video attempted before that would burn its one automatic try.
+    if (!autoFetch || !vid || tabId == null || state.transcript || loading || failure) return;
     if (attempted.current === vid) return;
     attempted.current = vid;
     void fetchTranscript();
-  }, [autoFetch, state.video?.vid, state.transcript, loading, failure, fetchTranscript]);
+  }, [autoFetch, tabId, state.video?.vid, state.transcript, loading, failure, fetchTranscript]);
 
   return (
     <div className="flex h-screen flex-col bg-white text-sm text-neutral-900 dark:bg-neutral-900 dark:text-neutral-100">
@@ -60,7 +62,16 @@ export function App() {
             </button>
           </div>
         </div>
-        {failure && <FailureNote reason={failure} />}
+        {failure ? (
+          <Note>{FAILURE_MESSAGE[failure]}</Note>
+        ) : (
+          // Remembered from an earlier attempt, so the panel can warn before
+          // the user clicks anything.
+          state.video?.needLoginSubtitle &&
+          !state.transcript && (
+            <Note>Last time, subtitles for this video needed a Bilibili login.</Note>
+          )
+        )}
       </header>
 
       <nav className="flex border-b border-neutral-200 dark:border-neutral-800">
@@ -108,17 +119,18 @@ function ThemeToggle({ theme, onChange }: { theme: Theme; onChange: (next: Theme
   );
 }
 
-function FailureNote({ reason }: { reason: FetchFailure }) {
-  const message: Record<FetchFailure, string> = {
-    'no-video': 'No playing video found on this page.',
-    'no-subtitles': 'This video has no subtitles available.',
-    'login-required': 'Sign in to Bilibili in this browser — subtitles are only served to logged-in users.',
-    'unsupported-site': 'This page is not supported yet.',
-    'network-error': 'Could not fetch subtitles. Check the service worker console for details.',
-  };
+const FAILURE_MESSAGE: Record<FetchFailure, string> = {
+  'no-video': 'No playing video found on this page.',
+  'no-subtitles': 'This video has no subtitles available.',
+  'login-required': 'Sign in to Bilibili in this browser — subtitles are only served to logged-in users.',
+  'unsupported-site': 'This page is not supported yet.',
+  'network-error': 'Could not fetch subtitles. Check the service worker console for details.',
+};
+
+function Note({ children }: { children: React.ReactNode }) {
   return (
     <p className="mt-1 rounded bg-amber-50 px-2 py-1 text-xs text-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
-      {message[reason]}
+      {children}
     </p>
   );
 }

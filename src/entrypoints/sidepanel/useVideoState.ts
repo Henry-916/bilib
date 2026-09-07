@@ -24,6 +24,10 @@ export function useVideoState() {
   const tabIdRef = useRef<number | null>(null);
   tabIdRef.current = tabId;
 
+  // Which video the current `failure` describes, so it can be retired when we
+  // move to a different one.
+  const failedVid = useRef<string | null>(null);
+
   const refresh = useCallback(async () => {
     const seq = ++refreshSeq.current;
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -31,6 +35,17 @@ export function useVideoState() {
     if (seq !== refreshSeq.current) return;
 
     setTabId(tab?.id ?? null);
+
+    // A failure belongs to the video that produced it. Carrying it across a
+    // navigation shows a warning about the wrong video, and — because the
+    // auto-fetch effect bails while a failure is set — silently disables
+    // auto-fetch for the rest of the session.
+    const nextVid = next.video?.vid ?? null;
+    if (nextVid !== failedVid.current) {
+      failedVid.current = null;
+      setFailure(null);
+    }
+
     setState((prev) => {
       // A transcript already in hand beats a null from the worker: the fetch
       // that produced it may not have been persisted when this call was made.
@@ -52,13 +67,14 @@ export function useVideoState() {
         if (result.ok) {
           setState((prev) => ({ ...prev, transcript: result.transcript }));
         } else {
+          failedVid.current = state.video?.vid ?? null;
           setFailure(result.reason);
         }
       } finally {
         setLoading(false);
       }
     },
-    [tabId],
+    [tabId, state.video?.vid],
   );
 
   const seek = useCallback(
