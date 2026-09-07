@@ -1,4 +1,6 @@
 import type { Cue, Tid, Transcript, VideoInfo } from './transcript';
+import type { McpServer } from '@/mcp/types';
+import type { McpStatus } from '@/mcp/client';
 
 /**
  * One typed union for every cross-context message. Keeping it in a single file
@@ -18,6 +20,11 @@ export type Request =
   | { type: 'SEEK'; tabId: number; ms: number }
   | { type: 'GET_SETTINGS' }
   | { type: 'SET_SETTINGS'; settings: Settings }
+  /** MCP, all from the options page. */
+  | { type: 'MCP_CONNECT'; server: McpServer }
+  | { type: 'MCP_TEST'; server: McpServer }
+  | { type: 'MCP_DISCONNECT'; serverId: string }
+  | { type: 'MCP_STATUS'; serverId: string }
   /** content-script side */
   | { type: 'CS_PROBE_VIDEO' }
   | { type: 'CS_SEEK'; ms: number }
@@ -29,11 +36,15 @@ export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
     ? { ok: true; transcript: Transcript } | { ok: false; reason: FetchFailure }
     : R extends 'GET_SETTINGS'
       ? Settings
-      : R extends 'CS_PROBE_VIDEO'
-        ? PageVideo | null
-        : R extends 'CS_READ_TEXT_TRACKS'
-          ? { lang: string; cues: Cue[] } | null
-          : { ok: boolean };
+      : R extends 'MCP_STATUS'
+        ? McpStatus
+        : R extends 'MCP_CONNECT' | 'MCP_TEST'
+          ? { ok: true; pending?: boolean; toolCount?: number } | { ok: false; error: string }
+          : R extends 'CS_PROBE_VIDEO'
+            ? PageVideo | null
+            : R extends 'CS_READ_TEXT_TRACKS'
+              ? { lang: string; cues: Cue[] } | null
+              : { ok: boolean };
 
 export type FetchFailure =
   | 'no-video'
@@ -79,7 +90,9 @@ export const CHAT_PORT = 'vsub-agent:chat';
 export type ChatPortCommand =
   | { type: 'send'; tabId: number; text: string }
   | { type: 'summarize'; tabId: number }
-  | { type: 'abort' };
+  | { type: 'abort' }
+  /** The user's answer to a tool-confirm event. */
+  | { type: 'confirm'; id: string; ok: boolean };
 
 export type ChatPortEvent =
   | { type: 'delta'; text: string }
@@ -88,6 +101,11 @@ export type ChatPortEvent =
   /** `id` is the provider's tool_call_id, which is what pairs start with end. */
   | { type: 'tool-start'; id: string; name: string; args: string }
   | { type: 'tool-end'; id: string; ok: boolean; preview: string }
+  /**
+   * An MCP call is waiting for the user. The turn is blocked until a
+   * `confirm` command comes back, or the port closes — which counts as no.
+   */
+  | { type: 'tool-confirm'; id: string; name: string; display: string; args: string; write: boolean }
   /** Map-reduce progress for the summarize command, which runs no tools. */
   | { type: 'progress'; done: number; total: number }
   | { type: 'done' }
@@ -125,6 +143,8 @@ export interface Settings {
   language: 'zh-CN' | 'en';
   autoFetchOnLoad: boolean;
   theme: Theme;
+  /** Configured MCP servers. The tokens they earn live elsewhere — see mcp/types.ts. */
+  mcpServers: McpServer[];
   /**
    * Extra sites the user has allowed the capture scripts onto, as typed.
    * Empty by default: out of the box nothing is injected beyond YouTube and
@@ -140,6 +160,7 @@ export const DEFAULT_SETTINGS: Settings = {
   language: 'zh-CN',
   autoFetchOnLoad: true,
   theme: 'system',
+  mcpServers: [],
   extraSites: [],
 };
 

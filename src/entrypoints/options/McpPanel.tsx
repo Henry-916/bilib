@@ -1,0 +1,328 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { send } from '@/core/messaging';
+import type { McpServer } from '@/mcp/types';
+import type { McpStatus } from '@/mcp/client';
+
+/**
+ * MCP server settings.
+ *
+ * All the real work happens in the background worker — this page only edits
+ * the config and asks it to connect, test or disconnect. Tokens never come
+ * back here; the worker keeps them in its own storage key.
+ */
+
+/** How long to keep polling after opening the consent tab. */
+const AUTH_POLL_MS = 2_000;
+const AUTH_POLL_LIMIT = 150; // five minutes
+
+export function McpPanel({
+  servers,
+  onChange,
+}: {
+  servers: McpServer[];
+  onChange: (next: McpServer[]) => void;
+}) {
+  const add = () => {
+    onChange([
+      ...servers,
+      {
+        id: crypto.randomUUID(),
+        name: '新服务器',
+        url: '',
+        authMode: 'oauth',
+        token: '',
+        enabled: true,
+        toolPrefix: '',
+        allowTools: null,
+        confirmMode: 'writes',
+        maxResultChars: 8_000,
+      },
+    ]);
+  };
+
+  return (
+    <div className="space-y-3">
+      {servers.map((server) => (
+        <ServerCard
+          key={server.id}
+          server={server}
+          onPatch={(patch) =>
+            onChange(servers.map((s) => (s.id === server.id ? { ...s, ...patch } : s)))
+          }
+          onRemove={() => onChange(servers.filter((s) => s.id !== server.id))}
+        />
+      ))}
+      <button
+        className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 dark:border-neutral-600 dark:hover:bg-neutral-800"
+        onClick={add}
+      >
+        + 添加 MCP 服务器
+      </button>
+    </div>
+  );
+}
+
+function ServerCard({
+  server,
+  onPatch,
+  onRemove,
+}: {
+  server: McpServer;
+  onPatch: (patch: Partial<McpServer>) => void;
+  onRemove: () => void;
+}) {
+  const [status, setStatus] = useState<McpStatus | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const refresh = useCallback(async () => {
+    setStatus(await send({ type: 'MCP_STATUS', serverId: server.id }));
+  }, [server.id]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  // Polling stops when the component goes away — the user closing the options
+  // page mid-authorization must not leave a timer running against a dead tree.
+  const polling = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (polling.current != null) clearInterval(polling.current);
+  }, []);
+
+  /**
+   * Waits for the authorization the consent tab is doing.
+   *
+   * `authorizedFresh` rather than `authorized`: a token left over from an
+   * earlier attempt would otherwise make the very first poll report success,
+   * and the next call would fail on a dead credential.
+   */
+  const pollForAuth = () => {
+    let ticks = 0;
+    if (polling.current != null) clearInterval(polling.current);
+    polling.current = window.setInterval(() => {
+      ticks++;
+      void send({ type: 'MCP_STATUS', serverId: server.id }).then((next) => {
+        setStatus(next);
+        if (next.authorizedFresh) {
+          clearInterval(polling.current!);
+          polling.current = null;
+          setBusy(null);
+          setMessage({ ok: true, text: '授权成功，点「测试」拉取工具列表。' });
+        } else if (ticks >= AUTH_POLL_LIMIT) {
+          clearInterval(polling.current!);
+          polling.current = null;
+          setBusy(null);
+          setMessage({ ok: false, text: '等太久了，没等到授权完成。' });
+        }
+      });
+    }, AUTH_POLL_MS);
+  };
+
+  const connect = async () => {
+    setBusy('connect');
+    setMessage(null);
+    const result = await send({ type: 'MCP_CONNECT', server });
+    if (!result.ok) {
+      setBusy(null);
+      setMessage({ ok: false, text: result.error });
+      return;
+    }
+    if (result.pending) {
+      setMessage({ ok: true, text: '已打开授权页，完成后回到这里。' });
+      pollForAuth();
+      return;
+    }
+    setBusy(null);
+    setMessage({ ok: true, text: `连接成功，拿到 ${result.toolCount ?? 0} 个工具。` });
+    void refresh();
+  };
+
+  const test = async () => {
+    setBusy('test');
+    setMessage(null);
+    const result = await send({ type: 'MCP_TEST', server });
+    setBusy(null);
+    setMessage(
+      result.ok
+        ? { ok: true, text: `连接正常，拿到 ${result.toolCount ?? 0} 个工具。` }
+        : { ok: false, text: result.error },
+    );
+    void refresh();
+  };
+
+  const disconnect = async () => {
+    setBusy('disconnect');
+    await send({ type: 'MCP_DISCONNECT', serverId: server.id });
+    setBusy(null);
+    setMessage({ ok: true, text: '已断开，token 和工具缓存都清掉了。' });
+    void refresh();
+  };
+
+  const toggleTool = (name: string, on: boolean) => {
+    // null means "everything", so the first untick has to materialise the
+    // full list before removing one from it.
+    const base = server.allowTools ?? (status?.tools ?? []).map((t) => t.name);
+    onPatch({ allowTools: on ? [...new Set([...base, name])] : base.filter((n) => n !== name) });
+  };
+
+  return (
+    <div className="space-y-2 rounded border border-neutral-300 p-3 dark:border-neutral-700">
+      <div className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={server.enabled}
+          onChange={(e) => onPatch({ enabled: e.target.checked })}
+          title="在对话里启用这台服务器的工具"
+        />
+        <input
+          className="flex-1 rounded border border-neutral-300 bg-transparent px-2 py-1 dark:border-neutral-600"
+          value={server.name}
+          onChange={(e) => onPatch({ name: e.target.value })}
+          placeholder="名称"
+        />
+        <button className="text-xs text-red-600 hover:underline dark:text-red-400" onClick={onRemove}>
+          删除
+        </button>
+      </div>
+
+      <label className="block">
+        <span className="mb-0.5 block text-xs text-neutral-500 dark:text-neutral-400">
+          服务器地址
+        </span>
+        <input
+          className="w-full rounded border border-neutral-300 bg-transparent px-2 py-1 font-mono text-xs dark:border-neutral-600"
+          value={server.url}
+          onChange={(e) => onPatch({ url: e.target.value })}
+          placeholder="https://mcp.example.com/mcp"
+        />
+      </label>
+
+      <div className="flex flex-wrap gap-3">
+        <label className="text-xs text-neutral-500 dark:text-neutral-400">
+          认证方式
+          <select
+            className="ml-1 rounded border border-neutral-300 bg-transparent px-1 py-0.5 text-neutral-900 dark:border-neutral-600 dark:text-neutral-100"
+            value={server.authMode}
+            onChange={(e) => onPatch({ authMode: e.target.value as McpServer['authMode'] })}
+          >
+            <option value="oauth">OAuth</option>
+            <option value="bearer">Bearer token</option>
+            <option value="none">不需要</option>
+          </select>
+        </label>
+
+        <label className="text-xs text-neutral-500 dark:text-neutral-400">
+          执行前确认
+          <select
+            className="ml-1 rounded border border-neutral-300 bg-transparent px-1 py-0.5 text-neutral-900 dark:border-neutral-600 dark:text-neutral-100"
+            value={server.confirmMode}
+            onChange={(e) => onPatch({ confirmMode: e.target.value as McpServer['confirmMode'] })}
+          >
+            <option value="writes">写操作</option>
+            <option value="all">每次都问</option>
+            <option value="none">从不</option>
+          </select>
+        </label>
+
+        <label className="text-xs text-neutral-500 dark:text-neutral-400">
+          工具名前缀
+          <input
+            className="ml-1 w-24 rounded border border-neutral-300 bg-transparent px-1 py-0.5 font-mono text-neutral-900 dark:border-neutral-600 dark:text-neutral-100"
+            value={server.toolPrefix}
+            onChange={(e) => onPatch({ toolPrefix: e.target.value })}
+            placeholder="notion"
+          />
+        </label>
+      </div>
+
+      {server.authMode === 'bearer' && (
+        <label className="block">
+          <span className="mb-0.5 block text-xs text-neutral-500 dark:text-neutral-400">Token</span>
+          <input
+            type="password"
+            className="w-full rounded border border-neutral-300 bg-transparent px-2 py-1 font-mono text-xs dark:border-neutral-600"
+            value={server.token}
+            onChange={(e) => onPatch({ token: e.target.value })}
+          />
+        </label>
+      )}
+
+      {status?.authExpiredAt != null && (
+        <p className="rounded bg-amber-50 px-2 py-1 text-xs text-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+          上次调用时这台服务器拒绝了认证，重新连接一次。
+        </p>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <button
+          className="rounded border border-neutral-300 px-2 py-1 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-600 dark:hover:bg-neutral-800"
+          onClick={() => void connect()}
+          disabled={busy != null || !server.url}
+        >
+          {busy === 'connect' ? '等待授权…' : server.authMode === 'oauth' ? '连接并授权' : '连接'}
+        </button>
+        <button
+          className="rounded border border-neutral-300 px-2 py-1 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-600 dark:hover:bg-neutral-800"
+          onClick={() => void test()}
+          disabled={busy != null || !server.url}
+        >
+          {busy === 'test' ? '测试中…' : '测试'}
+        </button>
+        <button
+          className="rounded border border-neutral-300 px-2 py-1 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-600 dark:hover:bg-neutral-800"
+          onClick={() => void disconnect()}
+          disabled={busy != null}
+        >
+          断开
+        </button>
+        <span className="text-neutral-500 dark:text-neutral-400">
+          {status?.authorized ? '已授权' : '未授权'} · {status?.toolCount ?? 0} 个工具
+        </span>
+      </div>
+
+      {message && (
+        <p
+          className={`text-xs ${
+            message.ok ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
+          }`}
+        >
+          {message.text}
+        </p>
+      )}
+
+      {(status?.tools.length ?? 0) > 0 && (
+        <details className="text-xs">
+          <summary className="cursor-pointer text-neutral-500 dark:text-neutral-400">
+            选择要给模型用的工具（不勾就是全都给）
+          </summary>
+          <ul className="mt-1 max-h-56 space-y-0.5 overflow-y-auto">
+            {status!.tools.map((tool) => (
+              <li key={tool.name}>
+                <label className="flex items-start gap-1.5">
+                  <input
+                    type="checkbox"
+                    className="mt-1"
+                    checked={server.allowTools == null || server.allowTools.includes(tool.name)}
+                    onChange={(e) => toggleTool(tool.name, e.target.checked)}
+                  />
+                  <span>
+                    <span className="font-mono">{tool.name}</span>
+                    {tool.write && (
+                      <span className="ml-1 rounded bg-amber-100 px-1 text-amber-800 dark:bg-amber-900 dark:text-amber-200">
+                        写
+                      </span>
+                    )}
+                    <span className="block text-neutral-500 dark:text-neutral-400">
+                      {tool.description}
+                    </span>
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}

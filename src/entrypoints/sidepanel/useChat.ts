@@ -6,8 +6,12 @@ export interface ToolRun {
   name: string;
   /** Raw JSON as the model produced it; the UI pretty-prints on expand. */
   args: string;
-  status: 'running' | 'ok' | 'error';
+  /** `confirm` means an MCP call is blocked waiting for the user. */
+  status: 'running' | 'confirm' | 'ok' | 'error';
   preview?: string;
+  /** Set on a `confirm` step: "server · tool", and whether it writes. */
+  display?: string;
+  write?: boolean;
 }
 
 export interface ChatEntry {
@@ -65,6 +69,18 @@ export function useChat() {
                 ...e.tools,
                 { id: event.id, name: event.name, args: event.args, status: 'running' as const },
               ],
+            })),
+          );
+          break;
+        case 'tool-confirm':
+          setEntries((prev) =>
+            patchLast(prev, (e) => ({
+              ...e,
+              tools: e.tools.map((t) =>
+                t.id === event.id
+                  ? { ...t, status: 'confirm' as const, display: event.display, write: event.write }
+                  : t,
+              ),
             })),
           );
           break;
@@ -137,8 +153,27 @@ export function useChat() {
   );
 
   const summarize = useCallback(
-    (tabId: number) => start('Summarize this video into chapters.', { type: 'summarize', tabId }),
+    (tabId: number) => start('把这个视频总结成章节。', { type: 'summarize', tabId }),
     [start],
+  );
+
+  /**
+   * Answers a pending MCP confirmation.
+   *
+   * The step goes back to "running" either way: on a refusal the worker still
+   * finishes the round, it just hands the model a refusal instead of a result.
+   */
+  const answerConfirm = useCallback(
+    (id: string, ok: boolean) => {
+      post({ type: 'confirm', id, ok });
+      setEntries((prev) =>
+        patchLast(prev, (e) => ({
+          ...e,
+          tools: e.tools.map((t) => (t.id === id ? { ...t, status: 'running' as const } : t)),
+        })),
+      );
+    },
+    [post],
   );
 
   const abort = useCallback(() => {
@@ -147,7 +182,7 @@ export function useChat() {
     setStreamingBoth(false);
   }, [post, setStreamingBoth]);
 
-  return { entries, streaming, error, send, summarize, abort };
+  return { entries, streaming, error, send, summarize, abort, answerConfirm };
 }
 
 /** Every stream event lands on the entry currently being written. */

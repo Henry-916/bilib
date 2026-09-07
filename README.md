@@ -86,5 +86,10 @@ transcript windows never end up in the conversation history.
 Working: subtitle capture, transcript panel with follow-along and click-to-seek,
 chat with tool calling, chapter summaries.
 
+Tools beyond the built-in four come from MCP servers the user configures
+(Settings → MCP 服务器): Streamable HTTP, OAuth 2.1 with dynamic client
+registration and PKCE, or a static bearer token. Anything that looks like it
+changes data is confirmed in the chat before it runs.
+
 Not built yet: speech recognition for videos with no subtitles (the settings
-slot exists and is off by default), live translation overlay, MCP tool access.
+slot exists and is off by default), live translation overlay.

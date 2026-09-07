@@ -1,6 +1,6 @@
 import { TOOL_PREVIEW_CHARS, type ChatPortEvent, type Provider } from '@/core/messaging';
 import { windowCues, cuesToText, type Transcript } from '@/core/transcript';
-import { streamChat, type ChatMessage } from './openai-compat';
+import { streamChat, type ChatMessage, type ToolCall, type ToolSchema } from './openai-compat';
 import {
   buildChapterMapPrompt,
   buildChapterReducePrompt,
@@ -12,12 +12,37 @@ import { TOOL_SCHEMAS, runTool, type ToolContext } from './tools';
 /** Stops a runaway loop from burning the user's credits on a stuck model. */
 const MAX_TOOL_ROUNDS = 6;
 
+/**
+ * Everything MCP, behind an interface.
+ *
+ * The agent loop should not know how an MCP server is reached, and keeping the
+ * dependency this way round means the loop stays testable without one.
+ */
+export interface McpBridge {
+  /** Schemas to offer alongside the built-in tools. */
+  schemas: ToolSchema[];
+  owns: (name: string) => boolean;
+  /** True when this call has to be shown to the user first. */
+  needsConfirm: (name: string) => boolean;
+  describe: (name: string) => { display: string; write: boolean };
+  call: (name: string, args: string) => Promise<string>;
+}
+
 export interface AgentDeps {
   provider: Provider;
   prompt: PromptContext;
   tools: ToolContext;
   emit: (event: ChatPortEvent) => void;
   signal: AbortSignal;
+  mcp?: McpBridge;
+  /** Asks the user about one call. Resolving false means they said no. */
+  confirm?: (call: {
+    id: string;
+    name: string;
+    display: string;
+    args: string;
+    write: boolean;
+  }) => Promise<boolean>;
 }
 
 /**
@@ -30,7 +55,8 @@ export async function runTurn(
   userText: string,
   deps: AgentDeps,
 ): Promise<void> {
-  const { provider, prompt, tools, emit, signal } = deps;
+  const { provider, prompt, tools, emit, signal, mcp } = deps;
+  const schemas = mcp ? [...TOOL_SCHEMAS, ...mcp.schemas] : TOOL_SCHEMAS;
 
   history.push({ role: 'user', content: userText });
 
@@ -40,7 +66,7 @@ export async function runTurn(
       ...history,
     ];
 
-    const completion = await streamChat(provider, messages, TOOL_SCHEMAS, {
+    const completion = await streamChat(provider, messages, schemas, {
       onDelta: (text) => emit({ type: 'delta', text }),
       onReasoning: (text) => emit({ type: 'reasoning', text }),
       signal,
@@ -68,8 +94,8 @@ export async function runTurn(
           args: call.function.arguments,
         });
         try {
-          const output = await runTool(call.function.name, call.function.arguments, tools);
-          // `runTool` reports its own failures as an `Error: ...` string so the
+          const output = await execute(call, deps);
+          // Tools report their own failures as an `Error: ...` string so the
           // model can recover; surface that as a failed step rather than a
           // green tick the user has to read to distrust.
           const ok = !output.startsWith('Error:');
@@ -158,6 +184,33 @@ export async function summarize(
 
   emit({ type: 'done' });
   return { raw: completion.content };
+}
+
+/**
+ * Routes one call: built-in tools run directly, MCP tools may need a yes first.
+ */
+async function execute(call: ToolCall, deps: AgentDeps): Promise<string> {
+  const { mcp, confirm, tools } = deps;
+  const { name, arguments: args } = call.function;
+  if (!mcp?.owns(name)) return runTool(name, args, tools);
+
+  if (mcp.needsConfirm(name)) {
+    // No way to ask means no consent, so the call does not happen.
+    const approved = confirm
+      ? await confirm({ id: call.id, name, args, ...mcp.describe(name) })
+      : false;
+    if (!approved) {
+      // Say plainly that the *user* refused. Left to guess, the model treats it
+      // as a transient fault and tries again with different arguments, and the
+      // user has to refuse the same thing several times over.
+      return (
+        `Error: 用户拒绝了这次「${mcp.describe(name).display}」调用。` +
+        '不要重试，也不要换个写法再来一次；把你打算做的事说给用户听，等他明确同意后再调用。'
+      );
+    }
+  }
+
+  return mcp.call(name, args);
 }
 
 function preview(output: string): string {

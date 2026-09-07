@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { DEFAULT_SETTINGS, send, type Provider, type Settings, type Theme } from '@/core/messaging';
 import { useTheme } from '@/ui/useTheme';
 import { siteToMatchPattern } from '@/core/sites';
+import { McpPanel } from './McpPanel';
 
 /** 几个常用起点，每个字段都还能改。 */
 const PRESETS: Array<Pick<Provider, 'name' | 'baseURL' | 'model'>> = [
@@ -190,6 +191,19 @@ export function Options() {
         )}
       </section>
 
+      <section className="space-y-3">
+        <h2 className="font-medium">
+          MCP 服务器 <span className="text-xs font-normal text-neutral-500">（可选）</span>
+        </h2>
+        <p className="text-neutral-500 dark:text-neutral-400">
+          接上之后，模型除了字幕工具还能用这些服务器提供的工具。写操作默认会先弹确认，
+          确认卡就出现在对话里。
+        </p>
+        <McpPanel
+          servers={settings.mcpServers}
+          onChange={(mcpServers) => update({ mcpServers })}
+        />
+      </section>
       <section className="space-y-3">
         <h2 className="font-medium">
           允许抓取的网站 <span className="text-xs font-normal text-neutral-500">（可选）</span>

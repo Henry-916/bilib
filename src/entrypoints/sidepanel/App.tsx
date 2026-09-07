@@ -181,7 +181,7 @@ function ChatPane({
         )}
 
         {chat.entries.map((entry, i) => (
-          <Bubble key={i} entry={entry} onSeek={onSeek} />
+          <Bubble key={i} entry={entry} onSeek={onSeek} onConfirm={chat.answerConfirm} />
         ))}
 
         {chat.error && (
@@ -229,7 +229,15 @@ function ChatPane({
   );
 }
 
-function Bubble({ entry, onSeek }: { entry: ChatEntry; onSeek: (ms: number) => void }) {
+function Bubble({
+  entry,
+  onSeek,
+  onConfirm,
+}: {
+  entry: ChatEntry;
+  onSeek: (ms: number) => void;
+  onConfirm: (id: string, ok: boolean) => void;
+}) {
   if (entry.role === 'user') {
     return (
       <div className="text-right">
@@ -248,7 +256,7 @@ function Bubble({ entry, onSeek }: { entry: ChatEntry; onSeek: (ms: number) => v
       {entry.reasoning && <Reasoning text={entry.reasoning} answering={entry.text !== ''} />}
 
       {entry.tools.map((tool) => (
-        <ToolStep key={tool.id} tool={tool} />
+        <ToolStep key={tool.id} tool={tool} onConfirm={onConfirm} />
       ))}
 
       {entry.progress && entry.pending && <Progress {...entry.progress} />}
@@ -318,21 +326,49 @@ function Reasoning({ text, answering }: { text: string; answering: boolean }) {
   );
 }
 
-const STATUS_MARK: Record<ToolRun['status'], string> = { running: '·', ok: '✓', error: '✕' };
+const STATUS_MARK: Record<ToolRun['status'], string> = {
+  running: '·',
+  confirm: '?',
+  ok: '✓',
+  error: '✕',
+};
 
 /** One tool call: what was asked, and what came back. */
-function ToolStep({ tool }: { tool: ToolRun }) {
+function ToolStep({
+  tool,
+  onConfirm,
+}: {
+  tool: ToolRun;
+  onConfirm: (id: string, ok: boolean) => void;
+}) {
+  const waiting = tool.status === 'confirm';
   const [open, setOpen] = useState(false);
+
+  // A call waiting for an answer opens itself: the arguments are the thing
+  // being consented to, and consenting to a folded-away blob is not consent.
+  // It stays open afterwards — collapsing it the instant the user clicks would
+  // hide what they just agreed to.
+  useEffect(() => {
+    if (waiting) setOpen(true);
+  }, [waiting]);
 
   const tone =
     tool.status === 'error'
       ? 'text-red-600 dark:text-red-400'
       : tool.status === 'running'
         ? 'text-blue-600 dark:text-blue-400'
-        : 'text-neutral-500 dark:text-neutral-400';
+        : waiting
+          ? 'text-amber-600 dark:text-amber-400'
+          : 'text-neutral-500 dark:text-neutral-400';
 
   return (
-    <div className="rounded-lg border border-neutral-200 bg-neutral-50 text-xs dark:border-neutral-800 dark:bg-neutral-800/40">
+    <div
+      className={`rounded-lg border text-xs ${
+        waiting
+          ? 'border-amber-300 bg-amber-50 dark:border-amber-700 dark:bg-amber-950/40'
+          : 'border-neutral-200 bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-800/40'
+      }`}
+    >
       <button
         className="flex w-full items-center gap-1.5 px-2 py-1 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800/70"
         onClick={() => setOpen(!open)}
@@ -340,7 +376,9 @@ function ToolStep({ tool }: { tool: ToolRun }) {
         <span className={`${tone} ${tool.status === 'running' ? 'animate-pulse' : ''}`}>
           {STATUS_MARK[tool.status]}
         </span>
-        <span className="font-mono text-neutral-700 dark:text-neutral-300">{tool.name}</span>
+        <span className="font-mono text-neutral-700 dark:text-neutral-300">
+          {tool.display ?? tool.name}
+        </span>
         <span className="truncate text-neutral-400 dark:text-neutral-500">{summarizeArgs(tool.args)}</span>
         <span className="ml-auto text-neutral-400 dark:text-neutral-600">{open ? '−' : '+'}</span>
       </button>
@@ -348,6 +386,25 @@ function ToolStep({ tool }: { tool: ToolRun }) {
         <div className="space-y-1 border-t border-neutral-200 px-2 py-1.5 dark:border-neutral-800">
           <Snippet label="参数" body={prettyJson(tool.args)} />
           {tool.preview != null && <Snippet label="结果" body={tool.preview} />}
+        </div>
+      )}
+      {waiting && (
+        <div className="flex items-center gap-2 border-t border-amber-300 px-2 py-1.5 dark:border-amber-800">
+          <span className="flex-1 text-amber-800 dark:text-amber-200">
+            {tool.write ? '这个调用会改动对方的数据，确定执行？' : '确定执行这个调用？'}
+          </span>
+          <button
+            className="rounded border border-neutral-300 px-2 py-0.5 hover:bg-neutral-100 dark:border-neutral-600 dark:hover:bg-neutral-800"
+            onClick={() => onConfirm(tool.id, false)}
+          >
+            拒绝
+          </button>
+          <button
+            className="rounded bg-amber-600 px-2 py-0.5 text-white hover:bg-amber-500"
+            onClick={() => onConfirm(tool.id, true)}
+          >
+            允许
+          </button>
         </div>
       )}
     </div>

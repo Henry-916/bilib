@@ -20,6 +20,8 @@ import { capture, clearSniffedPayloads, recordSniffedPayload } from '@/capture';
 import { injectionMatches, SUPPORTED_MATCHES } from '@/core/sites';
 import { runTurn, summarize } from '@/llm/agent';
 import { repairHistory, trimHistory } from '@/llm/history';
+import * as mcp from '@/mcp/client';
+import { CALLBACK_PATH, completeAuthorize } from '@/mcp/oauth';
 import type { ChatMessage } from '@/llm/openai-compat';
 
 /**
@@ -57,6 +59,30 @@ export default defineBackground(() => {
   // A navigation invalidates everything we captured for that tab.
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if (changeInfo.url) clearSniffedPayloads(tabId);
+  });
+
+  // Watches the address bar of the OAuth tab for the redirect back.
+  //
+  // Registered here — which is top level for the worker, run again on every
+  // restart — rather than inside the connect handler: a listener added from
+  // inside an async call is lost the moment the worker is evicted, and the
+  // user would authorize with nobody left to catch the code.
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    const url = changeInfo.url;
+    // Cheap gate: almost every tab update stops here without touching storage.
+    if (!url || !url.includes(CALLBACK_PATH)) return;
+
+    void completeAuthorize(url).then((result) => {
+      if (!result.ok) console.warn('[vsub/mcp] authorization failed', result.error);
+      const page = result.ok
+        ? 'oauth-callback.html?status=ok'
+        : `oauth-callback.html?status=error&message=${encodeURIComponent(result.error)}`;
+      // The extension navigating to its own page is allowed; only web-initiated
+      // navigations into extension pages are blocked.
+      chrome.tabs.update(tabId, { url: chrome.runtime.getURL(page) }).catch(() => {
+        // The user may have closed the tab already.
+      });
+    });
   });
   chrome.tabs.onRemoved.addListener((tabId) => clearSniffedPayloads(tabId));
 
@@ -158,6 +184,19 @@ async function handleMessage(
       await setSettings(message.settings);
       return { ok: true };
 
+    case 'MCP_CONNECT':
+      return mcp.connect(message.server);
+
+    case 'MCP_TEST':
+      return mcp.test(message.server);
+
+    case 'MCP_DISCONNECT':
+      await mcp.disconnect(message.serverId);
+      return { ok: true };
+
+    case 'MCP_STATUS':
+      return mcp.status(message.serverId);
+
     default:
       return { ok: false };
   }
@@ -253,18 +292,48 @@ function attachChatPort(port: chrome.runtime.Port): void {
     }
   };
 
+  // MCP calls that are waiting for the user to say yes. The port is what keeps
+  // this worker alive while they wait, which is the whole reason the prompt
+  // lives in the panel rather than in a popup window.
+  const awaitingConfirm = new Map<string, (ok: boolean) => void>();
+
+  const settleAll = () => {
+    for (const [, answer] of awaitingConfirm) answer(false);
+    awaitingConfirm.clear();
+  };
+
+  const confirm = (call: { id: string; name: string; display: string; args: string; write: boolean }) =>
+    new Promise<boolean>((resolve) => {
+      awaitingConfirm.set(call.id, resolve);
+      emit({ type: 'tool-confirm', ...call });
+    });
+
   port.onMessage.addListener((command: ChatPortCommand) => {
+    if (command.type === 'confirm') {
+      const answer = awaitingConfirm.get(command.id);
+      awaitingConfirm.delete(command.id);
+      answer?.(command.ok);
+      return;
+    }
+
     if (command.type === 'abort') {
+      // Anything still waiting was part of the turn being abandoned.
+      settleAll();
       controller?.abort();
       return;
     }
 
+    settleAll();
     controller?.abort();
     controller = new AbortController();
-    void runCommand(command, history, emit, controller.signal);
+    void runCommand(command, history, emit, controller.signal, confirm);
   });
 
-  port.onDisconnect.addListener(() => controller?.abort());
+  port.onDisconnect.addListener(() => {
+    // A closed panel cannot consent to anything.
+    settleAll();
+    controller?.abort();
+  });
 }
 
 /** Replaces a history's contents while keeping the array the callers hold. */
@@ -277,17 +346,24 @@ async function runCommand(
   history: ChatMessage[],
   emit: (event: ChatPortEvent) => void,
   signal: AbortSignal,
+  confirm: (call: {
+    id: string;
+    name: string;
+    display: string;
+    args: string;
+    write: boolean;
+  }) => Promise<boolean>,
 ): Promise<void> {
   try {
     const provider = await getActiveProvider();
     if (!provider) {
-      emit({ type: 'error', message: 'No model configured. Open the options page and add one.' });
+      emit({ type: 'error', message: '还没有配置模型，请到设置页加一个。' });
       return;
     }
 
     const page = await probe(command.tabId);
     if (!page) {
-      emit({ type: 'error', message: 'No video found on this tab.' });
+      emit({ type: 'error', message: '这个标签页上没找到视频。' });
       return;
     }
 
@@ -299,12 +375,13 @@ async function runCommand(
       transcript,
     };
 
+    const settings = await getSettings();
+
     if (command.type === 'summarize') {
       if (!transcript) {
-        emit({ type: 'error', message: 'Load a transcript first.' });
+        emit({ type: 'error', message: '请先抓取字幕。' });
         return;
       }
-      const settings = await getSettings();
       await summarize(transcript, {
         provider,
         emit,
@@ -320,9 +397,21 @@ async function runCommand(
     // it has ever pulled.
     rewrite(history, trimHistory(repairHistory(history)));
 
+    // A broken MCP server must not take the chat down with it, so the tool
+    // list is best-effort and an empty one just means no MCP this turn.
+    const schemas = settings.mcpServers.length > 0 ? await mcp.getTools(settings.mcpServers) : [];
+
     await runTurn(history, command.text, {
       provider,
       prompt,
+      mcp: {
+        schemas,
+        owns: mcp.isMcpTool,
+        needsConfirm: mcp.needsConfirm,
+        describe: (name) => mcp.describeTool(name) ?? { display: name, write: false },
+        call: mcp.callTool,
+      },
+      confirm,
       tools: {
         tabId: command.tabId,
         transcript,
