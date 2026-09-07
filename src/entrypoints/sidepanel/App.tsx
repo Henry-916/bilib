@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { activeCueIndex, formatTimestamp, parseTimestamp } from '@/core/transcript';
+import { activeCueIndex, formatTimestamp } from '@/core/transcript';
 import { send, type FetchFailure, type Theme } from '@/core/messaging';
 import { useTheme } from '@/ui/useTheme';
 import { useVideoState } from './useVideoState';
@@ -12,7 +12,6 @@ import {
   ChevronRightIcon,
   InfoIcon,
   MoonIcon,
-  PlaySmallIcon,
   RefreshIcon,
   SendIcon,
   SettingsIcon,
@@ -21,6 +20,7 @@ import {
   SystemIcon,
   XIcon,
 } from './icons';
+import { MarkdownMessage } from './MarkdownMessage';
 
 type Tab = 'chat' | 'transcript';
 
@@ -391,19 +391,11 @@ function Bubble({
       {idle && <Waiting />}
 
       {entry.text && (
-        <div className="inline-block max-w-[85%] break-words rounded-2xl rounded-tl-sm border border-neutral-200/70 bg-neutral-100 px-3 py-2 text-left text-xs leading-relaxed text-neutral-800 shadow-sm dark:border-neutral-700/50 dark:bg-neutral-800 dark:text-neutral-100">
-          <Timestamped text={entry.text} onSeek={onSeek} />
-          {entry.pending && <Caret />}
+        <div className="inline-block max-w-[92%] break-words rounded-2xl rounded-tl-sm border border-neutral-200/70 bg-neutral-100 px-3 py-2 text-left text-xs leading-relaxed text-neutral-800 shadow-sm dark:border-neutral-700/50 dark:bg-neutral-800 dark:text-neutral-100">
+          <MarkdownMessage content={entry.text} pending={entry.pending} onSeek={onSeek} />
         </div>
       )}
     </div>
-  );
-}
-
-/** The blinking block that marks where the model is still writing. */
-function Caret() {
-  return (
-    <span className="ml-0.5 inline-block h-3.5 w-[2px] translate-y-[2px] bg-blue-600 animate-pulse motion-reduce:animate-none dark:bg-blue-400" />
   );
 }
 
@@ -602,31 +594,7 @@ function prettyJson(raw: string): string {
   }
 }
 
-/** Turns `[12:34]` into a button that jumps the player. */
-function Timestamped({ text, onSeek }: { text: string; onSeek: (ms: number) => void }) {
-  const parts = useMemo(() => text.split(/(\[(?:\d+:)?\d{1,2}:\d{2}\])/g), [text]);
 
-  return (
-    <>
-      {parts.map((part, i) => {
-        const stamp = /^\[((?:\d+:)?\d{1,2}:\d{2})\]$/.exec(part);
-        const ms = stamp ? parseTimestamp(stamp[1]!) : null;
-        if (ms == null) return <span key={i}>{part}</span>;
-        return (
-          <button
-            key={i}
-            className="mx-0.5 inline-flex items-center gap-0.5 rounded-full border border-blue-200/80 bg-blue-50/90 px-1.5 py-0.5 font-mono text-[11px] font-medium text-blue-700 transition-colors hover:bg-blue-100 hover:text-blue-900 motion-safe:hover:scale-[1.03] motion-safe:active:scale-95 motion-reduce:transform-none dark:border-blue-800/80 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/80"
-            onClick={() => onSeek(ms)}
-            title={`点击跳转至 ${stamp![1]}`}
-          >
-            <PlaySmallIcon className="w-2 h-2 shrink-0 fill-current opacity-80" />
-            <span>{stamp![1]}</span>
-          </button>
-        );
-      })}
-    </>
-  );
-}
 
 /* ----------------------------------------------------------- transcript */
 
