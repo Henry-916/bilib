@@ -151,8 +151,9 @@ export function Options() {
           语音识别 <span className="text-xs font-normal text-neutral-500">（可选）</span>
         </h2>
         <p className="text-neutral-500 dark:text-neutral-400">
-          默认关闭。只有完全没有字幕的视频才需要它：开启后侧栏会出现"语音识别"按钮，
-          边播边把这个标签页的声音转成字幕。
+          默认关闭。只有完全没有字幕的视频才需要它 —— 开启后侧栏会多出一个「语音识别」按钮。
+          B 站会直接下载音频整段识别，比实时快得多；其他网站只能边播边录，视频有多长就得等多久。
+          接口要兼容 OpenAI 的 <code>/audio/transcriptions</code>（Groq、OpenAI、自建 Whisper 都行）。
         </p>
         <label className="flex items-center gap-2">
           <input

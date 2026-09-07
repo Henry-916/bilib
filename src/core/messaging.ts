@@ -111,6 +111,20 @@ export type ChatPortEvent =
   | { type: 'done' }
   | { type: 'error'; message: string };
 
+/* ------------------------------------------------------------------- asr */
+
+export const ASR_PORT = 'vsub-agent:asr';
+
+export type AsrPortCommand = { type: 'start'; tabId: number } | { type: 'stop' };
+
+export type AsrPortEvent =
+  /** Human-readable progress: downloading, recognising, recording. */
+  | { type: 'stage'; text: string }
+  /** Cues recognised so far, appended live while recording. */
+  | { type: 'cues'; cues: Cue[] }
+  | { type: 'done'; transcript: Transcript }
+  | { type: 'error'; message: string };
+
 /** Tool results can be a whole transcript window; the panel only needs a hint. */
 export const TOOL_PREVIEW_CHARS = 400;
 

@@ -1,5 +1,8 @@
 import {
+  ASR_PORT,
   CHAT_PORT,
+  type AsrPortCommand,
+  type AsrPortEvent,
   type ChatPortCommand,
   type ChatPortEvent,
   type PageMessage,
@@ -20,6 +23,7 @@ import { capture, clearSniffedPayloads, recordSniffedPayload } from '@/capture';
 import { injectionMatches, SUPPORTED_MATCHES } from '@/core/sites';
 import { runTurn, summarize } from '@/llm/agent';
 import { repairHistory, trimHistory } from '@/llm/history';
+import * as asr from '@/asr/session';
 import * as mcp from '@/mcp/client';
 import { CALLBACK_PATH, completeAuthorize } from '@/mcp/oauth';
 import type { ChatMessage } from '@/llm/openai-compat';
@@ -97,16 +101,25 @@ export default defineBackground(() => {
 
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name === CHAT_PORT) attachChatPort(port);
+    if (port.name === ASR_PORT) attachAsrPort(port);
   });
 });
 
-type RouterMessage = Request | { type: 'PAGE_EVENT'; payload: PageMessage };
+type RouterMessage =
+  | Request
+  | { type: 'PAGE_EVENT'; payload: PageMessage }
+  /** A recorded slice from the offscreen document. */
+  | { type: 'ASR_SLICE'; index: number; startedAt: number; mimeType: string; bytes: number[] };
 
 async function handleMessage(
   message: RouterMessage,
   sender: chrome.runtime.MessageSender,
 ): Promise<unknown> {
   switch (message.type) {
+    case 'ASR_SLICE':
+      await asr.handleSlice(message);
+      return { ok: true };
+
     case 'PAGE_EVENT': {
       const tabId = sender.tab?.id;
       if (tabId != null && message.payload.kind === 'subtitle-payload') {
@@ -276,6 +289,51 @@ async function registerInjectedScript(): Promise<void> {
   } catch (error) {
     console.error('[vsub] could not register the capture scripts', error);
   }
+}
+
+/* ---------------------------------------------------------------- asr port */
+
+/**
+ * Speech recognition, over its own port.
+ *
+ * A port rather than a one-shot message for the same reason chat uses one: a
+ * run takes minutes, and an open port is what stops MV3 from evicting the
+ * worker in the middle of it.
+ */
+function attachAsrPort(port: chrome.runtime.Port): void {
+  const emit = (event: AsrPortEvent) => {
+    try {
+      port.postMessage(event);
+    } catch {
+      // Panel closed; the disconnect handler stops the run.
+    }
+  };
+
+  port.onMessage.addListener((command: AsrPortCommand) => {
+    if (command.type === 'stop') {
+      void asr.stop();
+      return;
+    }
+
+    void (async () => {
+      const page = await probe(command.tabId);
+      if (!page) {
+        emit({ type: 'error', message: '这个标签页上没找到视频。' });
+        return;
+      }
+      const settings = await getSettings();
+      await asr.start(command.tabId, page, settings, (event) => {
+        // Recognised subtitles are worth keeping whether or not the panel is
+        // still open, so they are saved here rather than by the panel.
+        if (event.type === 'done') void saveTranscript(event.transcript);
+        emit(event);
+      });
+    })();
+  });
+
+  port.onDisconnect.addListener(() => {
+    void asr.stop();
+  });
 }
 
 /* --------------------------------------------------------------- chat port */

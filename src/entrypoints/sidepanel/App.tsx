@@ -4,22 +4,28 @@ import { send, type FetchFailure, type Theme } from '@/core/messaging';
 import { useTheme } from '@/ui/useTheme';
 import { useVideoState } from './useVideoState';
 import { useChat, type ChatEntry, type ToolRun } from './useChat';
+import { useAsr } from './useAsr';
 
 type Tab = 'chat' | 'transcript';
 
 const TAB_LABEL: Record<Tab, string> = { chat: '对话', transcript: '字幕' };
 
 export function App() {
-  const { tabId, state, loading, failure, fetchTranscript, seek } = useVideoState();
+  const { tabId, state, loading, failure, refresh, fetchTranscript, seek } = useVideoState();
   const chat = useChat();
+  const asr = useAsr(refresh);
   const [theme, setTheme] = useTheme();
   const [tab, setTab] = useState<Tab>('chat');
   const [autoFetch, setAutoFetch] = useState(false);
+  const [asrEnabled, setAsrEnabled] = useState(false);
 
   const hasVideo = state.video != null;
 
   useEffect(() => {
-    void send({ type: 'GET_SETTINGS' }).then((s) => setAutoFetch(s.autoFetchOnLoad));
+    void send({ type: 'GET_SETTINGS' }).then((s) => {
+      setAutoFetch(s.autoFetchOnLoad);
+      setAsrEnabled(s.asr.enabled);
+    });
   }, []);
 
   // Honour the "fetch automatically" setting: once per video, and only when
@@ -54,6 +60,16 @@ export function App() {
           >
             {loading ? '加载中…' : state.transcript ? '重新抓取' : '抓取字幕'}
           </button>
+          {asrEnabled && (
+            <button
+              className="rounded border border-neutral-300 px-1.5 py-0.5 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
+              onClick={() => (asr.running ? asr.stop() : tabId != null && asr.start(tabId))}
+              disabled={!hasVideo || tabId == null}
+              title="没有字幕的视频，用语音识别转一份出来"
+            >
+              {asr.running ? '停止识别' : '语音识别'}
+            </button>
+          )}
           <div className="ml-auto flex items-center gap-1">
             <ThemeToggle theme={theme} onChange={setTheme} />
             <button
@@ -64,6 +80,9 @@ export function App() {
             </button>
           </div>
         </div>
+        {asr.error && <Note>{asr.error}</Note>}
+        {asr.stage && <Note>{asr.stage}</Note>}
+
         {failure ? (
           <Note>{FAILURE_MESSAGE[failure]}</Note>
         ) : (
@@ -96,7 +115,9 @@ export function App() {
         <ChatPane chat={chat} tabId={tabId} onSeek={seek} hasTranscript={state.transcript != null} />
       ) : (
         <TranscriptPane
-          cues={state.transcript?.cues ?? []}
+          // Live results while a run is going: the transcript is only saved
+          // at the end, and an empty pane for minutes would look broken.
+          cues={state.transcript?.cues ?? asr.cues}
           currentMs={state.currentMs}
           onSeek={seek}
         />

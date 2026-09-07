@@ -91,5 +91,12 @@ Tools beyond the built-in four come from MCP servers the user configures
 registration and PKCE, or a static bearer token. Anything that looks like it
 changes data is confirmed in the chat before it runs.
 
-Not built yet: speech recognition for videos with no subtitles (the settings
-slot exists and is off by default), live translation overlay.
+Videos with no subtitles at all can be transcribed instead (off by default,
+see Settings). Two ways, tried in order: on Bilibili the DASH manifest has an
+audio-only track, which downloads and transcribes in one request, far faster
+than real time; everywhere else the tab is recorded as it plays, 25 seconds at
+a time, which takes exactly as long as the video does. Both post to an
+OpenAI-compatible /audio/transcriptions endpoint and rely on verbose_json for
+the segment timestamps.
+
+Not built yet: live translation overlay.

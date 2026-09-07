@@ -14,6 +14,9 @@ export default defineConfig({
       'tabs',
       'activeTab',
       'scripting',
+      // Speech recognition: capture the tab, in a document that has a DOM.
+      'tabCapture',
+      'offscreen',
       'declarativeNetRequestWithHostAccess',
     ],
     host_permissions: ['https://*/*', 'http://*/*'],
