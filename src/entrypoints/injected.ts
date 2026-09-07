@@ -18,7 +18,6 @@ import { PAGE_MESSAGE, type PageMessage } from '@/core/messaging';
  */
 export default defineUnlistedScript(() => {
   const SUBTITLE_URL = /timedtext|\.vtt(\?|$)|\.srt(\?|$)|\.ttml(\?|$)|subtitle|caption/i;
-  const YT_PLAYER_API = /\/youtubei\/v1\/(player|next)/;
 
   const post = (message: PageMessage) => {
     window.postMessage({ source: PAGE_MESSAGE, payload: message }, '*');
@@ -53,12 +52,6 @@ export default defineUnlistedScript(() => {
         .text()
         .then((body) => handleBody(url, body))
         .catch(() => {});
-    } else if (YT_PLAYER_API.test(url)) {
-      response
-        .clone()
-        .json()
-        .then((data) => postYoutubeMeta(data))
-        .catch(() => {});
     }
     return response;
   };
@@ -85,26 +78,4 @@ export default defineUnlistedScript(() => {
     // eslint-disable-next-line prefer-rest-params
     return originalOpen.apply(this, arguments as never);
   } as typeof XMLHttpRequest.prototype.open;
-
-  /* ------------------------------------------------------- youtube meta */
-
-  function postYoutubeMeta(data: unknown) {
-    const vid = findString(data, 'videoId');
-    if (!vid) return;
-    post({ kind: 'video-meta', vid, title: findString(data, 'title') });
-  }
-
-  /** YouTube nests the fields we want at unstable depths; a bounded search is
-   * more durable than a hardcoded path. */
-  function findString(node: unknown, key: string, depth = 0): string | undefined {
-    if (depth > 6 || node == null || typeof node !== 'object') return undefined;
-    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-      if (k === key && typeof v === 'string') return v;
-      if (typeof v === 'object') {
-        const found = findString(v, key, depth + 1);
-        if (found) return found;
-      }
-    }
-    return undefined;
-  }
 });

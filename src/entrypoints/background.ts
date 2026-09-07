@@ -113,7 +113,17 @@ async function handleMessage(
 
       const settings = await getSettings();
       const result = await capture(message.tabId, page, settings.language);
-      if (result.ok) await saveTranscript(result.transcript);
+
+      if (result.ok) {
+        await saveTranscript(result.transcript);
+      } else {
+        // Remember that this video needs a login, so a later panel open can
+        // say so without re-running the whole capture.
+        const stored = await loadVideoInfo(page.tid, page.vid);
+        if (stored) {
+          await saveVideoInfo({ ...stored, needLoginSubtitle: result.reason === 'login-required' });
+        }
+      }
       return result;
     }
 

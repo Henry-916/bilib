@@ -17,13 +17,18 @@ export type CaptureResult =
   | { ok: true; transcript: Transcript }
   | { ok: false; reason: FetchFailure };
 
-/** Payloads the MAIN-world hook captured, keyed by tab. Cleared on navigation. */
-const sniffed = new Map<number, Array<{ url: string; body: string; lang?: string }>>();
+interface SniffedPayload {
+  url: string;
+  body: string;
+  lang?: string;
+  /** Video id the hook read off the request URL, when it carried one. */
+  vid?: string;
+}
 
-export function recordSniffedPayload(
-  tabId: number,
-  payload: { url: string; body: string; lang?: string },
-): void {
+/** Payloads the MAIN-world hook captured, keyed by tab. Cleared on navigation. */
+const sniffed = new Map<number, SniffedPayload[]>();
+
+export function recordSniffedPayload(tabId: number, payload: SniffedPayload): void {
   const list = sniffed.get(tabId) ?? [];
   // Keep only the few most recent — a long session can see the same track
   // refetched many times.
@@ -148,6 +153,7 @@ function takeSniffed(tabId: number, page: PageVideo, tid: Tid): Transcript | nul
 
   // Newest first — a language switch should win over the initial track.
   for (const payload of [...list].reverse()) {
+    if (!belongsTo(payload, page)) continue;
     const cues = parseAny(payload.body);
     if (cues.length > 0) {
       return {
@@ -161,4 +167,23 @@ function takeSniffed(tabId: number, page: PageVideo, tid: Tid): Transcript | nul
     }
   }
   return null;
+}
+
+/**
+ * Only accept a captured payload we can tie to the video being asked about.
+ *
+ * Without this the newest parseable body in the tab wins, and it then gets
+ * cached under the *current* video's key — so on a playlist, or when a SPA
+ * navigation's caption fetch races the tab-update that clears the map, the
+ * wrong subtitles stick to the video until a forced reload.
+ *
+ * A payload with no id at all is still accepted: plenty of players request
+ * captions from a URL that carries no video id, and rejecting those would
+ * disable the generic fallback entirely. The id check only rules a payload
+ * *out* when it names a different video.
+ */
+function belongsTo(payload: SniffedPayload, page: PageVideo): boolean {
+  if (!payload.vid) return true;
+  // page.vid may carry a part suffix (`BV1xx_2`) that the request URL does not.
+  return page.vid === payload.vid || page.vid.startsWith(`${payload.vid}_`);
 }

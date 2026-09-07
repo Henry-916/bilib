@@ -64,9 +64,13 @@ export interface VideoState {
 /** MAIN-world -> ISOLATED-world, over `window.postMessage`. */
 export const PAGE_MESSAGE = 'vsub-agent:page';
 
-export type PageMessage =
-  | { kind: 'subtitle-payload'; url: string; body: string; lang?: string; vid?: string }
-  | { kind: 'video-meta'; vid: string; title?: string; chapters?: Array<{ ms: number; title: string }> };
+export type PageMessage = {
+  kind: 'subtitle-payload';
+  url: string;
+  body: string;
+  lang?: string;
+  vid?: string;
+};
 
 /* ------------------------------------------------------------------ chat */
 

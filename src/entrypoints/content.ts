@@ -27,8 +27,9 @@ export default defineContentScript({
         }
 
         case 'CS_READ_TEXT_TRACKS':
-          sendResponse(readTextTracks());
-          return false;
+          // Async: enabling a track starts an network fetch we have to wait on.
+          void readTextTracks().then(sendResponse);
+          return true;
 
         default:
           return false;
@@ -105,19 +106,14 @@ function detectTitle(): string {
   return og || document.title.trim() || location.hostname;
 }
 
-function readTextTracks(): { lang: string; cues: Cue[] } | null {
+async function readTextTracks(): Promise<{ lang: string; cues: Cue[] } | null> {
   const video = findVideo();
   if (!video) return null;
 
   for (const track of [...video.textTracks]) {
     if (track.kind !== 'subtitles' && track.kind !== 'captions') continue;
 
-    // Cues are only populated once the track has been shown at least once.
-    const previousMode = track.mode;
-    if (track.mode === 'disabled') track.mode = 'hidden';
-    const cues = [...(track.cues ?? [])];
-    track.mode = previousMode;
-
+    const cues = await loadCues(track);
     if (cues.length === 0) continue;
 
     return {
@@ -132,4 +128,26 @@ function readTextTracks(): { lang: string; cues: Cue[] } | null {
     };
   }
   return null;
+}
+
+/**
+ * A `disabled` track has not been fetched at all. Switching it to `hidden`
+ * only *starts* the request for its VTT file — `track.cues` stays null for
+ * several ticks — so reading synchronously right after the switch always came
+ * back empty. Wait for the cues to appear (or give up), then put the mode back
+ * so the page's own caption UI is unchanged.
+ */
+async function loadCues(track: TextTrack): Promise<TextTrackCue[]> {
+  const previousMode = track.mode;
+  if (track.mode === 'disabled') track.mode = 'hidden';
+
+  try {
+    const deadline = Date.now() + 3000;
+    while ((track.cues?.length ?? 0) === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return [...(track.cues ?? [])];
+  } finally {
+    track.mode = previousMode;
+  }
 }

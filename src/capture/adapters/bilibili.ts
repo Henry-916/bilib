@@ -24,7 +24,6 @@ export interface BilibiliMeta {
   title: string;
   page: number;
   subtitles: BiliSubtitle[];
-  chapters: Array<{ ms: number; title: string }>;
   /** The subtitle endpoint answers with an empty list when signed out, which is
    * indistinguishable from "no subtitles" unless we track it explicitly. */
   needLogin: boolean;
@@ -56,10 +55,12 @@ export async function fetchMeta(pageUrl: string): Promise<BilibiliMeta | null> {
   const part = view.pages[page - 1] ?? view.pages[0];
   if (!part) return null;
 
-  const player = await getJson<{
-    subtitle?: { subtitles?: BiliSubtitle[] };
-    view_points?: Array<{ from: number; content: string }>;
-  }>(`${API}/x/player/wbi/v2?aid=${view.aid}&cid=${part.cid}`);
+  // `view_points` here carries Bilibili's native chapter markers. Not read
+  // yet — wire it up when the chapter UI lands rather than storing a field
+  // nothing consumes.
+  const player = await getJson<{ subtitle?: { subtitles?: BiliSubtitle[] } }>(
+    `${API}/x/player/wbi/v2?aid=${view.aid}&cid=${part.cid}`,
+  );
 
   const subtitles = player.subtitle?.subtitles ?? [];
   return {
@@ -68,10 +69,6 @@ export async function fetchMeta(pageUrl: string): Promise<BilibiliMeta | null> {
     title: view.pages.length > 1 ? `${view.title} - ${part.part}` : view.title,
     page,
     subtitles,
-    chapters: (player.view_points ?? []).map((v) => ({
-      ms: Math.round(v.from * 1000),
-      title: v.content,
-    })),
     needLogin: subtitles.length === 0 && !(await isLoggedIn()),
   };
 }

@@ -109,6 +109,35 @@ describe('streamChat', () => {
     expect(result.content).toBe('split');
   });
 
+  it('flushes a final event that is not terminated by a blank line', async () => {
+    // Some gateways end the stream right after the last event. That event
+    // carries finish_reason and the tail of the tool-call arguments, so
+    // dropping it truncates the JSON.
+    stubFetch(
+      sseResponse([
+        'data: ' +
+          JSON.stringify({
+            choices: [
+              {
+                delta: { tool_calls: [{ index: 0, id: 'c', function: { name: 'f', arguments: '{"a":1}' } }] },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          }),
+      ]),
+    );
+
+    const result = await streamChat(provider, messages, []);
+    expect(result.finishReason).toBe('tool_calls');
+    expect(JSON.parse(result.toolCalls[0]!.function.arguments)).toEqual({ a: 1 });
+  });
+
+  it('does not double-process the last event when it is properly terminated', async () => {
+    stubFetch(sseResponse([data({ choices: [{ delta: { content: 'x' }, finish_reason: 'stop' }] })]));
+    const result = await streamChat(provider, messages, []);
+    expect(result.content).toBe('x');
+  });
+
   it('ignores keep-alive comments and unparseable lines', async () => {
     stubFetch(
       sseResponse([

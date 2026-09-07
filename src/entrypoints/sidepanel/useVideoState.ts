@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { send, type FetchFailure, type VideoState } from '@/core/messaging';
 
 /**
  * Tracks the active tab's video, transcript, and playback position.
  *
- * Playback position is polled rather than pushed: the content script reports
- * it to the background worker, and the panel reads the latest value. Pushing
- * straight to the panel would need a second port and would wake the panel on
- * every tick even when it is showing the chat tab.
+ * Playback position is polled from the content script directly rather than
+ * pushed through the background worker, which would keep the worker awake for
+ * as long as the panel is open.
  */
 export function useVideoState() {
   const [tabId, setTabId] = useState<number | null>(null);
@@ -15,10 +14,32 @@ export function useVideoState() {
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState<FetchFailure | null>(null);
 
+  // Refreshes and transcript fetches race: a refresh started before a fetch
+  // completed would otherwise resolve afterwards and overwrite the transcript
+  // it knows nothing about with a stale null. Only the newest refresh wins.
+  const refreshSeq = useRef(0);
+
+  // The onUpdated listener is registered once; a ref keeps it looking at the
+  // current tab without re-subscribing on every tab change.
+  const tabIdRef = useRef<number | null>(null);
+  tabIdRef.current = tabId;
+
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeq.current;
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const next = await send({ type: 'GET_VIDEO_STATE', tabId: tab?.id });
+    if (seq !== refreshSeq.current) return;
+
     setTabId(tab?.id ?? null);
-    setState(await send({ type: 'GET_VIDEO_STATE', tabId: tab?.id }));
+    setState((prev) => {
+      // A transcript already in hand beats a null from the worker: the fetch
+      // that produced it may not have been persisted when this call was made.
+      const sameVideo = prev.video?.vid === next.video?.vid;
+      return {
+        ...next,
+        transcript: next.transcript ?? (sameVideo ? prev.transcript : null),
+      };
+    });
   }, []);
 
   const fetchTranscript = useCallback(
@@ -52,12 +73,27 @@ export function useVideoState() {
 
   useEffect(() => {
     void refresh();
+
     const onActivated = () => void refresh();
+
+    // onUpdated fires for *every* tab and every change kind — status, title,
+    // favicon, audible. Refreshing on all of them wakes the service worker and
+    // writes to storage dozens of times a second while other tabs load, so
+    // narrow it to a real navigation in the tab we are actually showing.
+    const onUpdated = (
+      updatedTabId: number,
+      changeInfo: chrome.tabs.TabChangeInfo,
+    ) => {
+      if (updatedTabId !== tabIdRef.current) return;
+      if (!changeInfo.url && changeInfo.status !== 'complete') return;
+      void refresh();
+    };
+
     chrome.tabs.onActivated.addListener(onActivated);
-    chrome.tabs.onUpdated.addListener(onActivated);
+    chrome.tabs.onUpdated.addListener(onUpdated);
     return () => {
       chrome.tabs.onActivated.removeListener(onActivated);
-      chrome.tabs.onUpdated.removeListener(onActivated);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
     };
   }, [refresh]);
 

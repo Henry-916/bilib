@@ -112,6 +112,43 @@ async function consumeStream(
   let finishReason: string | null = null;
   const partial = new Map<number, ToolCall>();
 
+  const handleEvent = (event: string) => {
+    for (const line of event.split('\n')) {
+      if (!line.startsWith('data:')) continue;
+      const data = line.slice(5).trim();
+      if (data === '[DONE]') continue;
+
+      let parsed: StreamChunk;
+      try {
+        parsed = JSON.parse(data) as StreamChunk;
+      } catch {
+        continue; // keep-alive comment or a provider-specific stray line
+      }
+
+      const choice = parsed.choices?.[0];
+      if (!choice) continue;
+      if (choice.finish_reason) finishReason = choice.finish_reason;
+
+      const text = choice.delta?.content;
+      if (text) {
+        content += text;
+        onDelta?.(text);
+      }
+
+      for (const fragment of choice.delta?.tool_calls ?? []) {
+        const slot = partial.get(fragment.index) ?? {
+          id: '',
+          type: 'function' as const,
+          function: { name: '', arguments: '' },
+        };
+        if (fragment.id) slot.id = fragment.id;
+        if (fragment.function?.name) slot.function.name = fragment.function.name;
+        if (fragment.function?.arguments) slot.function.arguments += fragment.function.arguments;
+        partial.set(fragment.index, slot);
+      }
+    }
+  };
+
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -121,44 +158,14 @@ async function consumeStream(
       // SSE events are separated by a blank line; a chunk can split one in half.
       const events = buffer.split('\n\n');
       buffer = events.pop() ?? '';
-
-      for (const event of events) {
-        for (const line of event.split('\n')) {
-          if (!line.startsWith('data:')) continue;
-          const data = line.slice(5).trim();
-          if (data === '[DONE]') continue;
-
-          let parsed: StreamChunk;
-          try {
-            parsed = JSON.parse(data) as StreamChunk;
-          } catch {
-            continue; // keep-alive comment or a provider-specific stray line
-          }
-
-          const choice = parsed.choices?.[0];
-          if (!choice) continue;
-          if (choice.finish_reason) finishReason = choice.finish_reason;
-
-          const text = choice.delta?.content;
-          if (text) {
-            content += text;
-            onDelta?.(text);
-          }
-
-          for (const fragment of choice.delta?.tool_calls ?? []) {
-            const slot = partial.get(fragment.index) ?? {
-              id: '',
-              type: 'function' as const,
-              function: { name: '', arguments: '' },
-            };
-            if (fragment.id) slot.id = fragment.id;
-            if (fragment.function?.name) slot.function.name = fragment.function.name;
-            if (fragment.function?.arguments) slot.function.arguments += fragment.function.arguments;
-            partial.set(fragment.index, slot);
-          }
-        }
-      }
+      for (const event of events) handleEvent(event);
     }
+
+    // Flush. Not every provider terminates the last event with a blank line,
+    // and that final event is the one carrying finish_reason and the tail of
+    // the tool-call arguments — dropping it truncates the JSON.
+    buffer += decoder.decode();
+    if (buffer.trim() !== '') handleEvent(buffer);
   } finally {
     reader.releaseLock();
   }

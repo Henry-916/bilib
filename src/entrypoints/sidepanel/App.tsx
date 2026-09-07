@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { activeCueIndex, formatTimestamp, parseTimestamp } from '@/core/transcript';
-import type { FetchFailure } from '@/core/messaging';
+import { send, type FetchFailure } from '@/core/messaging';
 import { useVideoState } from './useVideoState';
 import { useChat, type ChatEntry } from './useChat';
 
@@ -10,8 +10,24 @@ export function App() {
   const { tabId, state, loading, failure, fetchTranscript, seek } = useVideoState();
   const chat = useChat();
   const [tab, setTab] = useState<Tab>('chat');
+  const [autoFetch, setAutoFetch] = useState(false);
 
   const hasVideo = state.video != null;
+
+  useEffect(() => {
+    void send({ type: 'GET_SETTINGS' }).then((s) => setAutoFetch(s.autoFetchOnLoad));
+  }, []);
+
+  // Honour the "fetch automatically" setting: once per video, and only when
+  // nothing is cached and the last attempt did not already fail.
+  const attempted = useRef<string | null>(null);
+  useEffect(() => {
+    const vid = state.video?.vid;
+    if (!autoFetch || !vid || state.transcript || loading || failure) return;
+    if (attempted.current === vid) return;
+    attempted.current = vid;
+    void fetchTranscript();
+  }, [autoFetch, state.video?.vid, state.transcript, loading, failure, fetchTranscript]);
 
   return (
     <div className="flex h-screen flex-col bg-white text-sm text-neutral-900 dark:bg-neutral-900 dark:text-neutral-100">
