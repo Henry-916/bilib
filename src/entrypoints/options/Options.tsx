@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { DEFAULT_SETTINGS, send, type Provider, type Settings } from '@/core/messaging';
+import { DEFAULT_SETTINGS, send, type Provider, type Settings, type Theme } from '@/core/messaging';
+import { useTheme } from '@/ui/useTheme';
 
 /** Handy starting points; every field stays editable. */
 const PRESETS: Array<Pick<Provider, 'name' | 'baseURL' | 'model'>> = [
@@ -11,6 +12,7 @@ const PRESETS: Array<Pick<Provider, 'name' | 'baseURL' | 'model'>> = [
 export function Options() {
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [saved, setSaved] = useState(false);
+  const [, applyTheme] = useTheme();
 
   useEffect(() => {
     void send({ type: 'GET_SETTINGS' }).then(setSettings);
@@ -53,10 +55,11 @@ export function Options() {
   };
 
   return (
-    <div className="mx-auto max-w-2xl space-y-8 p-6 text-sm text-neutral-900 dark:text-neutral-100">
+    <div className="min-h-screen bg-white text-sm text-neutral-900 dark:bg-neutral-900 dark:text-neutral-100">
+      <div className="mx-auto max-w-2xl space-y-8 p-6">
       <header>
         <h1 className="text-xl font-semibold">vSub Agent</h1>
-        <p className="mt-1 text-neutral-500">
+        <p className="mt-1 text-neutral-500 dark:text-neutral-400">
           Bring your own key. Anything speaking the OpenAI <code>chat/completions</code> protocol works.
         </p>
       </header>
@@ -65,7 +68,7 @@ export function Options() {
         <h2 className="font-medium">Models</h2>
 
         {settings.providers.length === 0 && (
-          <p className="text-neutral-500">No model configured yet — add one to enable chat.</p>
+          <p className="text-neutral-500 dark:text-neutral-400">No model configured yet — add one to enable chat.</p>
         )}
 
         {settings.providers.map((provider) => (
@@ -88,7 +91,7 @@ export function Options() {
                 placeholder="Name"
               />
               <button
-                className="text-xs text-red-600 hover:underline"
+                className="text-xs text-red-600 hover:underline dark:text-red-400"
                 onClick={() => removeProvider(provider.id)}
               >
                 Remove
@@ -145,7 +148,7 @@ export function Options() {
         <h2 className="font-medium">
           Speech recognition <span className="text-xs font-normal text-neutral-500">(optional)</span>
         </h2>
-        <p className="text-neutral-500">
+        <p className="text-neutral-500 dark:text-neutral-400">
           Off by default. Only needed for videos that carry no subtitles at all; transcription is
           not implemented yet, so this just stores the endpoint for now.
         </p>
@@ -198,6 +201,23 @@ export function Options() {
             <option value="en">English</option>
           </select>
         </Field>
+        <Field label="Appearance">
+          <select
+            className="rounded border border-neutral-300 bg-transparent px-2 py-1 dark:border-neutral-600"
+            value={settings.theme}
+            onChange={(e) => {
+              const theme = e.target.value as Theme;
+              // Applied at once rather than on Save — a colour scheme you
+              // cannot see until you commit it is a bad way to pick one.
+              applyTheme(theme);
+              update({ theme });
+            }}
+          >
+            <option value="system">Follow system</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </Field>
         <label className="flex items-center gap-2">
           <input
             type="checkbox"
@@ -209,10 +229,11 @@ export function Options() {
       </section>
 
       <div className="flex items-center gap-3">
-        <button className="rounded bg-blue-600 px-4 py-1.5 text-white" onClick={() => void save()}>
+        <button className="rounded bg-blue-600 px-4 py-1.5 text-white hover:bg-blue-500" onClick={() => void save()}>
           Save
         </button>
-        {saved && <span className="text-xs text-green-600">Saved</span>}
+        {saved && <span className="text-xs text-green-600 dark:text-green-400">Saved</span>}
+      </div>
       </div>
     </div>
   );
@@ -221,7 +242,7 @@ export function Options() {
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="block">
-      <span className="mb-0.5 block text-xs text-neutral-500">{label}</span>
+      <span className="mb-0.5 block text-xs text-neutral-500 dark:text-neutral-400">{label}</span>
       {children}
     </label>
   );

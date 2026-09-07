@@ -181,6 +181,102 @@ describe('streamChat', () => {
     expect(fetchMock.mock.calls[0]![0]).toBe('https://example.test/v1/chat/completions');
   });
 
+  it('gives tool calls a synthetic id when the gateway omits one', async () => {
+    // The id pairs a start with its end in the UI and becomes tool_call_id in
+    // the follow-up request; two calls sharing '' would collide in both.
+    stubFetch(
+      sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, function: { name: 'first', arguments: '{}' } },
+                  { index: 1, function: { name: 'second', arguments: '{}' } },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+      ]),
+    );
+
+    const result = await streamChat(provider, messages, []);
+    const ids = result.toolCalls.map((c) => c.id);
+    expect(new Set(ids).size).toBe(2);
+    expect(ids.every((id) => id !== '')).toBe(true);
+  });
+
+  it('keeps the gateway id when there is one', async () => {
+    stubFetch(
+      sseResponse([
+        data({
+          choices: [
+            {
+              delta: { tool_calls: [{ index: 0, id: 'call_abc', function: { name: 'f', arguments: '{}' } }] },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+      ]),
+    );
+    const result = await streamChat(provider, messages, []);
+    expect(result.toolCalls[0]!.id).toBe('call_abc');
+  });
+
+  it('collects reasoning_content separately from content', async () => {
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { reasoning_content: 'let me ' } }] }),
+        data({ choices: [{ delta: { reasoning_content: 'check' } }] }),
+        data({ choices: [{ delta: { content: 'Answer.' }, finish_reason: 'stop' }] }),
+      ]),
+    );
+
+    const thoughts: string[] = [];
+    const result = await streamChat(provider, messages, [], {
+      onReasoning: (t) => thoughts.push(t),
+    });
+
+    expect(result.reasoning).toBe('let me check');
+    expect(result.content).toBe('Answer.');
+    expect(thoughts).toEqual(['let me ', 'check']);
+  });
+
+  it('accepts the `reasoning` spelling some gateways use instead', async () => {
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { reasoning: 'hmm' } }] }),
+        data({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] }),
+      ]),
+    );
+
+    const result = await streamChat(provider, messages, []);
+    expect(result.reasoning).toBe('hmm');
+  });
+
+  it('ignores a non-string reasoning field', async () => {
+    // Some gateways put a structured object there; concatenating it would
+    // paint "[object Object]" across the panel.
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { reasoning: { blocks: ['x'] } } }] }),
+        data({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] }),
+      ]),
+    );
+
+    const result = await streamChat(provider, messages, []);
+    expect(result.reasoning).toBe('');
+    expect(result.content).toBe('ok');
+  });
+
+  it('leaves reasoning empty for a model that emits none', async () => {
+    stubFetch(sseResponse([data({ choices: [{ delta: { content: 'hi' }, finish_reason: 'stop' }] })]));
+    const result = await streamChat(provider, messages, []);
+    expect(result.reasoning).toBe('');
+  });
+
   it('surfaces the provider error message on a non-2xx response', async () => {
     stubFetch(
       new Response(JSON.stringify({ error: { message: 'Incorrect API key provided' } }), { status: 401 }),

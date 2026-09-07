@@ -83,10 +83,18 @@ export type ChatPortCommand =
 
 export type ChatPortEvent =
   | { type: 'delta'; text: string }
-  | { type: 'tool-start'; name: string; args: unknown }
-  | { type: 'tool-end'; name: string; ok: boolean }
+  /** Reasoning tokens, kept apart from `delta` so the UI can fold them away. */
+  | { type: 'reasoning'; text: string }
+  /** `id` is the provider's tool_call_id, which is what pairs start with end. */
+  | { type: 'tool-start'; id: string; name: string; args: string }
+  | { type: 'tool-end'; id: string; ok: boolean; preview: string }
+  /** Map-reduce progress for the summarize command, which runs no tools. */
+  | { type: 'progress'; done: number; total: number }
   | { type: 'done' }
   | { type: 'error'; message: string };
+
+/** Tool results can be a whole transcript window; the panel only needs a hint. */
+export const TOOL_PREVIEW_CHARS = 400;
 
 /* -------------------------------------------------------------- settings */
 
@@ -106,12 +114,17 @@ export interface AsrSettings {
   model: string;
 }
 
+/** `system` follows the OS; the other two override it. The panel sits next to
+ * the page, so following the OS is not always what the user wants. */
+export type Theme = 'system' | 'light' | 'dark';
+
 export interface Settings {
   providers: Provider[];
   activeProviderId: string | null;
   asr: AsrSettings;
   language: 'zh-CN' | 'en';
   autoFetchOnLoad: boolean;
+  theme: Theme;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -120,6 +133,7 @@ export const DEFAULT_SETTINGS: Settings = {
   asr: { enabled: false, baseURL: '', apiKey: '', model: 'whisper-large-v3' },
   language: 'zh-CN',
   autoFetchOnLoad: true,
+  theme: 'system',
 };
 
 /** Typed wrapper so callers get the right response type without casting. */

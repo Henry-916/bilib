@@ -1,4 +1,4 @@
-import type { ChatPortEvent, Provider } from '@/core/messaging';
+import { TOOL_PREVIEW_CHARS, type ChatPortEvent, type Provider } from '@/core/messaging';
 import { windowCues, cuesToText, type Transcript } from '@/core/transcript';
 import { streamChat, type ChatMessage } from './openai-compat';
 import {
@@ -42,6 +42,7 @@ export async function runTurn(
 
     const completion = await streamChat(provider, messages, TOOL_SCHEMAS, {
       onDelta: (text) => emit({ type: 'delta', text }),
+      onReasoning: (text) => emit({ type: 'reasoning', text }),
       signal,
     });
 
@@ -60,14 +61,24 @@ export async function runTurn(
     // tool_result leaves the conversation in a state most gateways reject.
     const results = await Promise.all(
       completion.toolCalls.map(async (call) => {
-        emit({ type: 'tool-start', name: call.function.name, args: call.function.arguments });
+        emit({
+          type: 'tool-start',
+          id: call.id,
+          name: call.function.name,
+          args: call.function.arguments,
+        });
         try {
           const output = await runTool(call.function.name, call.function.arguments, tools);
-          emit({ type: 'tool-end', name: call.function.name, ok: true });
+          // `runTool` reports its own failures as an `Error: ...` string so the
+          // model can recover; surface that as a failed step rather than a
+          // green tick the user has to read to distrust.
+          const ok = !output.startsWith('Error:');
+          emit({ type: 'tool-end', id: call.id, ok, preview: preview(output) });
           return { call, output };
         } catch (error) {
-          emit({ type: 'tool-end', name: call.function.name, ok: false });
-          return { call, output: `Error: ${(error as Error).message}` };
+          const output = `Error: ${(error as Error).message}`;
+          emit({ type: 'tool-end', id: call.id, ok: false, preview: output });
+          return { call, output };
         }
       }),
     );
@@ -113,6 +124,9 @@ export async function summarize(
 
   const mapped: string[] = new Array(windows.length).fill('');
   let next = 0;
+  let finished = 0;
+
+  emit({ type: 'progress', done: 0, total: windows.length });
 
   const worker = async () => {
     for (;;) {
@@ -127,7 +141,7 @@ export async function summarize(
         { signal },
       );
       mapped[i] = completion.content;
-      emit({ type: 'tool-end', name: `section ${i + 1}/${windows.length}`, ok: true });
+      emit({ type: 'progress', done: ++finished, total: windows.length });
     }
   };
 
@@ -144,4 +158,10 @@ export async function summarize(
 
   emit({ type: 'done' });
   return { raw: completion.content };
+}
+
+function preview(output: string): string {
+  return output.length > TOOL_PREVIEW_CHARS
+    ? `${output.slice(0, TOOL_PREVIEW_CHARS)}…`
+    : output;
 }

@@ -34,11 +34,15 @@ export interface ToolSchema {
 
 export interface StreamHandlers {
   onDelta?: (text: string) => void;
+  /** Chain-of-thought tokens, where the provider streams them separately. */
+  onReasoning?: (text: string) => void;
   signal?: AbortSignal;
 }
 
 export interface Completion {
   content: string;
+  /** Empty unless the model is a reasoning model and the gateway exposes it. */
+  reasoning: string;
   toolCalls: ToolCall[];
   finishReason: string | null;
 }
@@ -78,7 +82,7 @@ export async function streamChat(
     throw new LlmError(await describeError(res), res.status);
   }
 
-  return consumeStream(res.body, handlers.onDelta);
+  return consumeStream(res.body, handlers);
 }
 
 async function describeError(res: globalThis.Response): Promise<string> {
@@ -102,13 +106,14 @@ async function describeError(res: globalThis.Response): Promise<string> {
  */
 async function consumeStream(
   body: ReadableStream<Uint8Array>,
-  onDelta?: (text: string) => void,
+  handlers: StreamHandlers,
 ): Promise<Completion> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
 
   let buffer = '';
   let content = '';
+  let reasoning = '';
   let finishReason: string | null = null;
   const partial = new Map<number, ToolCall>();
 
@@ -132,7 +137,16 @@ async function consumeStream(
       const text = choice.delta?.content;
       if (text) {
         content += text;
-        onDelta?.(text);
+        handlers.onDelta?.(text);
+      }
+
+      // No standard field for this yet: DeepSeek and its clones use
+      // `reasoning_content`, OpenRouter uses `reasoning`. Some gateways send an
+      // object there rather than a string, so only strings are accepted.
+      const thought = choice.delta?.reasoning_content ?? choice.delta?.reasoning;
+      if (typeof thought === 'string' && thought !== '') {
+        reasoning += thought;
+        handlers.onReasoning?.(thought);
       }
 
       for (const fragment of choice.delta?.tool_calls ?? []) {
@@ -172,14 +186,17 @@ async function consumeStream(
 
   const toolCalls = [...partial.entries()]
     .sort(([a], [b]) => a - b)
-    .map(([, call]) => call)
+    // Not every gateway sends an id. It is the only handle the agent loop and
+    // the UI have on an individual call, so give the ones that lack it a
+    // stable synthetic one rather than letting several share the empty string.
+    .map(([index, call]) => (call.id === '' ? { ...call, id: `call_${index}` } : call))
     .filter((call) => call.function.name !== '');
 
   // Some gateways omit finish_reason entirely; infer it so the agent loop
   // does not stop with tool calls left unexecuted.
   if (!finishReason && toolCalls.length > 0) finishReason = 'tool_calls';
 
-  return { content, toolCalls, finishReason };
+  return { content, reasoning, toolCalls, finishReason };
 }
 
 interface StreamChunk {
@@ -187,6 +204,8 @@ interface StreamChunk {
     finish_reason?: string | null;
     delta?: {
       content?: string;
+      reasoning_content?: unknown;
+      reasoning?: unknown;
       tool_calls?: Array<{
         index: number;
         id?: string;

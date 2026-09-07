@@ -1,3 +1,34 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  html {
+    background-color: theme('colors.white');
+    color-scheme: light;
+  }
+
+  html.dark {
+    background-color: theme('colors.neutral.900');
+    color-scheme: dark;
+  }
+
+  /*
+   * The stored theme comes from chrome.storage, which is async, so for one
+   * frame the root carries no class at all. Follow the OS until then —
+   * otherwise a dark-themed panel opens as a white flash. `useTheme` stamps
+   * data-theme-ready once it has decided, which retires this fallback.
+   */
+  @media (prefers-color-scheme: dark) {
+    html:not([data-theme-ready]) {
+      background-color: theme('colors.neutral.900');
+      color-scheme: dark;
+    }
+  }
+
+  /* `color-scheme` handles the native widgets; this is for the panel's own
+   * scroll areas, which are the only large scrollbars in the UI. */
+  * {
+    scrollbar-width: thin;
+  }
+}
