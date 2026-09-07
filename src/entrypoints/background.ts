@@ -17,7 +17,9 @@ import {
   setSettings,
 } from '@/core/storage';
 import { capture, clearSniffedPayloads, recordSniffedPayload } from '@/capture';
+import { injectionMatches, SUPPORTED_MATCHES } from '@/core/sites';
 import { runTurn, summarize } from '@/llm/agent';
+import { repairHistory, trimHistory } from '@/llm/history';
 import type { ChatMessage } from '@/llm/openai-compat';
 
 /**
@@ -36,6 +38,16 @@ export default defineBackground(() => {
   });
   chrome.runtime.onStartup.addListener(() => {
     void registerInjectedScript();
+  });
+
+  // The site list is a setting, so the registration has to follow it. Storage
+  // events are the only notification that survives this worker being evicted
+  // between the options page saving and anything else happening.
+  chrome.storage.local.onChanged.addListener((changes) => {
+    if (!changes['settings']) return;
+    const before = (changes['settings'].oldValue as { extraSites?: string[] } | undefined)?.extraSites ?? [];
+    const after = (changes['settings'].newValue as { extraSites?: string[] } | undefined)?.extraSites ?? [];
+    if (JSON.stringify(before) !== JSON.stringify(after)) void registerInjectedScript();
   });
 
   chrome.sidePanel
@@ -166,30 +178,64 @@ async function probe(tabId: number): Promise<PageVideo | null> {
 }
 
 /**
- * The MAIN-world hook is registered at runtime rather than declared in the
- * manifest so its lifetime is ours to control, and so a future settings toggle
- * can unregister it per-site without shipping a new manifest.
+ * Registers the capture scripts for the sites they are allowed on.
+ *
+ * The MAIN-world hook has to be registered at runtime rather than declared in
+ * the manifest: it patches `fetch` and `XMLHttpRequest` in the page's own
+ * realm, and the set of sites it may do that on is a user setting.
+ *
+ * The ISOLATED content script is declared statically for YouTube and Bilibili
+ * (see `content.ts`); a second, runtime registration extends it to the sites
+ * the user added. Both scripts refuse to initialise twice, so an overlap
+ * between the two registrations is harmless.
  */
 async function registerInjectedScript(): Promise<void> {
-  const id = 'vsub-injected';
-  try {
-    await chrome.scripting.unregisterContentScripts({ ids: [id] });
-  } catch {
-    // Not registered yet — the first install takes this path.
+  const hookId = 'vsub-injected';
+  const contentId = 'vsub-content-extra';
+
+  const settings = await getSettings();
+  const matches = injectionMatches(settings.extraSites);
+  const extras = matches.filter((m) => !(SUPPORTED_MATCHES as readonly string[]).includes(m));
+
+  // One id at a time: Chrome rejects the whole call if any id in it is not
+  // currently registered, which would leave the hook registered against its
+  // old match list — silently, since the register below then fails on a
+  // duplicate id.
+  for (const id of [hookId, contentId]) {
+    try {
+      await chrome.scripting.unregisterContentScripts({ ids: [id] });
+    } catch {
+      // Not registered — the first install, or no extra sites last time.
+    }
   }
+
+  const scripts: chrome.scripting.RegisteredContentScript[] = [
+    {
+      id: hookId,
+      js: ['injected.js'],
+      matches,
+      runAt: 'document_start',
+      // Embedded players live in iframes, and the hook has to be inside the
+      // frame that makes the request.
+      allFrames: true,
+      world: 'MAIN',
+    },
+  ];
+
+  if (extras.length > 0) {
+    scripts.push({
+      id: contentId,
+      js: ['content-scripts/content.js'],
+      matches: extras,
+      runAt: 'document_idle',
+      allFrames: false,
+    });
+  }
+
   try {
-    await chrome.scripting.registerContentScripts([
-      {
-        id,
-        js: ['injected.js'],
-        matches: ['https://*/*', 'http://*/*'],
-        runAt: 'document_start',
-        allFrames: true,
-        world: 'MAIN',
-      },
-    ]);
+    await chrome.scripting.registerContentScripts(scripts);
   } catch (error) {
-    console.error('[vsub] could not register the MAIN-world hook', error);
+    console.error('[vsub] could not register the capture scripts', error);
   }
 }
 
@@ -219,6 +265,11 @@ function attachChatPort(port: chrome.runtime.Port): void {
   });
 
   port.onDisconnect.addListener(() => controller?.abort());
+}
+
+/** Replaces a history's contents while keeping the array the callers hold. */
+function rewrite(history: ChatMessage[], next: ChatMessage[]): void {
+  if (next !== history) history.splice(0, history.length, ...next);
 }
 
 async function runCommand(
@@ -263,6 +314,12 @@ async function runCommand(
       return;
     }
 
+    // Both of these are about the request we are *about* to send: drop an
+    // abandoned tool round left by a previous abort, then shed the oldest
+    // turns so a long conversation does not re-send every transcript excerpt
+    // it has ever pulled.
+    rewrite(history, trimHistory(repairHistory(history)));
+
     await runTurn(history, command.text, {
       provider,
       prompt,
@@ -278,7 +335,13 @@ async function runCommand(
       signal,
     });
   } catch (error) {
-    if ((error as Error).name === 'AbortError') return;
+    if ((error as Error).name === 'AbortError') {
+      // The turn stopped somewhere in the middle. Tidy up now rather than
+      // leaving a half-written round for the next request to trip over — the
+      // panel may well be closing, and this history dies with it either way.
+      rewrite(history, repairHistory(history));
+      return;
+    }
     emit({ type: 'error', message: (error as Error).message });
   }
 }

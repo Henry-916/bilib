@@ -104,7 +104,7 @@ export function useChat() {
       // A disconnect mid-reply means the worker died or was reloaded. Say so
       // rather than leaving a half-written bubble with no explanation.
       if (streamingRef.current) {
-        setError('The connection to the extension dropped. Reopen the panel and try again.');
+        setError('与扩展的连接断开了，重新打开侧栏再试一次。');
       }
       setEntries((prev) => patchLast(prev, (e) => ({ ...e, pending: false })));
       setStreamingBoth(false);

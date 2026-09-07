@@ -7,6 +7,8 @@ import { useChat, type ChatEntry, type ToolRun } from './useChat';
 
 type Tab = 'chat' | 'transcript';
 
+const TAB_LABEL: Record<Tab, string> = { chat: '对话', transcript: '字幕' };
+
 export function App() {
   const { tabId, state, loading, failure, fetchTranscript, seek } = useVideoState();
   const chat = useChat();
@@ -37,20 +39,20 @@ export function App() {
     <div className="flex h-screen flex-col bg-white text-sm text-neutral-900 dark:bg-neutral-900 dark:text-neutral-100">
       <header className="border-b border-neutral-200 px-3 py-2 dark:border-neutral-800">
         <div className="truncate font-medium" title={state.video?.title}>
-          {state.video?.title ?? 'No video on this tab'}
+          {state.video?.title ?? '此标签页没有视频'}
         </div>
         <div className="mt-1 flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
           <span>
             {state.transcript
-              ? `${state.transcript.cues.length} lines · ${state.transcript.lang}`
-              : 'No transcript'}
+              ? `${state.transcript.cues.length} 行 · ${state.transcript.lang}`
+              : '暂无字幕'}
           </span>
           <button
             className="rounded border border-neutral-300 px-1.5 py-0.5 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
             onClick={() => void fetchTranscript(state.transcript != null)}
             disabled={!hasVideo || loading}
           >
-            {loading ? 'Loading…' : state.transcript ? 'Reload' : 'Get subtitles'}
+            {loading ? '加载中…' : state.transcript ? '重新抓取' : '抓取字幕'}
           </button>
           <div className="ml-auto flex items-center gap-1">
             <ThemeToggle theme={theme} onChange={setTheme} />
@@ -58,7 +60,7 @@ export function App() {
               className="rounded border border-neutral-300 px-1.5 py-0.5 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
               onClick={() => void chrome.runtime.openOptionsPage()}
             >
-              Settings
+              设置
             </button>
           </div>
         </div>
@@ -69,7 +71,7 @@ export function App() {
           // the user clicks anything.
           state.video?.needLoginSubtitle &&
           !state.transcript && (
-            <Note>Last time, subtitles for this video needed a Bilibili login.</Note>
+            <Note>上次抓这个视频的字幕时需要登录 B 站。</Note>
           )
         )}
       </header>
@@ -78,14 +80,14 @@ export function App() {
         {(['chat', 'transcript'] as const).map((name) => (
           <button
             key={name}
-            className={`flex-1 px-3 py-1.5 capitalize ${
+            className={`flex-1 px-3 py-1.5 ${
               tab === name
                 ? 'border-b-2 border-blue-500 font-medium text-neutral-900 dark:text-neutral-100'
                 : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
             }`}
             onClick={() => setTab(name)}
           >
-            {name}
+            {TAB_LABEL[name]}
           </button>
         ))}
       </nav>
@@ -105,13 +107,14 @@ export function App() {
 
 const THEME_CYCLE: Record<Theme, Theme> = { system: 'light', light: 'dark', dark: 'system' };
 const THEME_ICON: Record<Theme, string> = { system: '◐', light: '☀', dark: '☾' };
+const THEME_LABEL: Record<Theme, string> = { system: '跟随系统', light: '浅色', dark: '深色' };
 
 function ThemeToggle({ theme, onChange }: { theme: Theme; onChange: (next: Theme) => void }) {
   return (
     <button
       className="rounded border border-neutral-300 px-1.5 py-0.5 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
-      title={`Theme: ${theme} — click to switch`}
-      aria-label={`Theme: ${theme}`}
+      title={`主题：${THEME_LABEL[theme]}，点击切换`}
+      aria-label={`主题：${THEME_LABEL[theme]}`}
       onClick={() => onChange(THEME_CYCLE[theme])}
     >
       {THEME_ICON[theme]}
@@ -120,11 +123,11 @@ function ThemeToggle({ theme, onChange }: { theme: Theme; onChange: (next: Theme
 }
 
 const FAILURE_MESSAGE: Record<FetchFailure, string> = {
-  'no-video': 'No playing video found on this page.',
-  'no-subtitles': 'This video has no subtitles available.',
-  'login-required': 'Sign in to Bilibili in this browser — subtitles are only served to logged-in users.',
-  'unsupported-site': 'This page is not supported yet.',
-  'network-error': 'Could not fetch subtitles. Check the service worker console for details.',
+  'no-video': '这个页面上没找到正在播放的视频。',
+  'no-subtitles': '这个视频没有可用的字幕。',
+  'login-required': '请在这个浏览器里登录 B 站 —— 字幕只发给已登录的用户。',
+  'unsupported-site': '暂不支持这个网站。',
+  'network-error': '抓取字幕失败，详情看 service worker 的控制台。',
 };
 
 function Note({ children }: { children: React.ReactNode }) {
@@ -166,13 +169,13 @@ function ChatPane({
       <div className="flex-1 space-y-3 overflow-y-auto p-3">
         {chat.entries.length === 0 && (
           <div className="space-y-2 text-neutral-500 dark:text-neutral-400">
-            <p>Ask anything about this video.</p>
+            <p>关于这个视频，问点什么。</p>
             <button
               className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
               onClick={() => tabId != null && chat.summarize(tabId)}
               disabled={!hasTranscript || tabId == null}
             >
-              Summarize into chapters
+              总结成章节
             </button>
           </div>
         )}
@@ -194,7 +197,7 @@ function ChatPane({
           className="w-full resize-none rounded border border-neutral-300 bg-transparent p-2 outline-none placeholder:text-neutral-400 focus:border-blue-500 dark:border-neutral-700 dark:placeholder:text-neutral-500"
           rows={2}
           value={draft}
-          placeholder="Ask about this video…"
+          placeholder="问点关于这个视频的…"
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
@@ -209,7 +212,7 @@ function ChatPane({
               className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
               onClick={chat.abort}
             >
-              Stop
+              停止
             </button>
           ) : (
             <button
@@ -217,7 +220,7 @@ function ChatPane({
               onClick={submit}
               disabled={!draft.trim() || tabId == null}
             >
-              Send
+              发送
             </button>
           )}
         </div>
@@ -273,7 +276,7 @@ function Waiting() {
   return (
     <div className="flex items-center gap-1.5 text-xs text-neutral-400 dark:text-neutral-500">
       <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
-      Thinking…
+      正在思考…
     </div>
   );
 }
@@ -301,7 +304,7 @@ function Reasoning({ text, answering }: { text: string; answering: boolean }) {
         onClick={() => setOverride(!open)}
       >
         <span className={`transition-transform ${open ? 'rotate-90' : ''}`}>›</span>
-        {answering ? 'Thought process' : 'Thinking…'}
+        {answering ? '思考过程' : '正在思考…'}
       </button>
       {open && (
         <div
@@ -343,8 +346,8 @@ function ToolStep({ tool }: { tool: ToolRun }) {
       </button>
       {open && (
         <div className="space-y-1 border-t border-neutral-200 px-2 py-1.5 dark:border-neutral-800">
-          <Snippet label="Arguments" body={prettyJson(tool.args)} />
-          {tool.preview != null && <Snippet label="Result" body={tool.preview} />}
+          <Snippet label="参数" body={prettyJson(tool.args)} />
+          {tool.preview != null && <Snippet label="结果" body={tool.preview} />}
         </div>
       )}
     </div>
@@ -370,7 +373,7 @@ function Progress({ done, total }: { done: number; total: number }) {
   return (
     <div className="space-y-1 text-xs text-neutral-500 dark:text-neutral-400">
       <div>
-        Reading the transcript — section {Math.min(done + 1, total)} of {total}
+        正在通读字幕 —— 第 {Math.min(done + 1, total)} 段，共 {total} 段
       </div>
       <div className="h-1 overflow-hidden rounded bg-neutral-200 dark:bg-neutral-800">
         <div className="h-full bg-blue-500 transition-all" style={{ width: `${pct}%` }} />
@@ -446,14 +449,14 @@ function TranscriptPane({
   }, [activeIdx, follow]);
 
   if (cues.length === 0) {
-    return <p className="p-3 text-neutral-500 dark:text-neutral-400">No transcript loaded.</p>;
+    return <p className="p-3 text-neutral-500 dark:text-neutral-400">还没有加载字幕。</p>;
   }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <label className="flex items-center gap-1.5 border-b border-neutral-200 px-3 py-1 text-xs text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
         <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
-        Follow playback
+        跟随播放
       </label>
       <div className="flex-1 overflow-y-auto">
         {cues.map((cue) => (

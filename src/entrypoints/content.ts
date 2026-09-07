@@ -1,5 +1,6 @@
 import { PAGE_MESSAGE, type PageMessage, type PageVideo, type Request } from '@/core/messaging';
 import { normalizeCues, type Cue, type Tid } from '@/core/transcript';
+import { SUPPORTED_MATCHES } from '@/core/sites';
 
 /**
  * ISOLATED-world content script. Deliberately thin: it finds the video, drives
@@ -8,11 +9,21 @@ import { normalizeCues, type Cue, type Tid } from '@/core/transcript';
  * enough to run on every page. It is purely reactive — no timers.
  */
 export default defineContentScript({
-  matches: ['<all_urls>'],
+  // Only the sites with an adapter are declared here. Anything the user adds
+  // under Settings is registered at runtime by the background worker, so this
+  // script is never on a page nobody asked it to be on.
+  matches: [...SUPPORTED_MATCHES],
   runAt: 'document_idle',
   allFrames: false,
 
   main() {
+    // The background worker registers this same script at runtime for
+    // user-added sites; if one of those overlaps a match above, Chrome injects
+    // twice and every message would be answered twice.
+    const w = window as typeof window & { __vsubLoaded?: boolean };
+    if (w.__vsubLoaded) return;
+    w.__vsubLoaded = true;
+
     chrome.runtime.onMessage.addListener((message: Request, _sender, sendResponse) => {
       switch (message.type) {
         case 'CS_PROBE_VIDEO':

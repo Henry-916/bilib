@@ -125,6 +125,12 @@ export interface Settings {
   language: 'zh-CN' | 'en';
   autoFetchOnLoad: boolean;
   theme: Theme;
+  /**
+   * Extra sites the user has allowed the capture scripts onto, as typed.
+   * Empty by default: out of the box nothing is injected beyond YouTube and
+   * Bilibili. See `core/sites.ts`.
+   */
+  extraSites: string[];
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -134,6 +140,7 @@ export const DEFAULT_SETTINGS: Settings = {
   language: 'zh-CN',
   autoFetchOnLoad: true,
   theme: 'system',
+  extraSites: [],
 };
 
 /** Typed wrapper so callers get the right response type without casting. */

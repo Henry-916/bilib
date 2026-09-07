@@ -25,6 +25,7 @@ export async function getSettings(): Promise<Settings> {
     ...stored,
     asr: { ...DEFAULT_SETTINGS.asr, ...stored?.asr },
     providers: stored?.providers ?? DEFAULT_SETTINGS.providers,
+    extraSites: stored?.extraSites ?? DEFAULT_SETTINGS.extraSites,
   };
 }
 

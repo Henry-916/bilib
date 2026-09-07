@@ -114,7 +114,11 @@ export async function runTool(
       if (!ctx.transcript) return 'Error: no transcript is loaded for this video.';
       const query = String(args['query'] ?? '').trim();
       if (!query) return 'Error: query is required.';
-      const limit = Math.min(Number(args['limit'] ?? 8) || 8, 30);
+      // A negative limit used to survive as-is and turn `slice(0, limit)`
+      // into "drop the last N matches" — the opposite of what was asked.
+      // Anything not a positive integer falls back to the default.
+      const asked = Math.floor(Number(args['limit']));
+      const limit = Number.isFinite(asked) && asked > 0 ? Math.min(asked, 30) : 8;
 
       const needle = query.toLowerCase();
       const hits = ctx.transcript.cues
@@ -135,8 +139,13 @@ export async function runTool(
       if (from == null || to == null) {
         return 'Error: from and to must look like "mm:ss" or "hh:mm:ss".';
       }
-      const cues = cuesInRange(ctx.transcript.cues, from, to);
-      if (cues.length === 0) return 'No transcript lines in that range.';
+      // Models do occasionally hand these over backwards. Reading the range
+      // they clearly meant beats an empty answer they cannot diagnose.
+      const [start, end] = from <= to ? [from, to] : [to, from];
+      const cues = cuesInRange(ctx.transcript.cues, start, end);
+      if (cues.length === 0) {
+        return `No transcript lines between ${formatTimestamp(start)} and ${formatTimestamp(end)}.`;
+      }
 
       const text = cuesToText(cues);
       // Guard the context window: a model asking for a huge range gets a

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { DEFAULT_SETTINGS, send, type Provider, type Settings, type Theme } from '@/core/messaging';
 import { useTheme } from '@/ui/useTheme';
+import { siteToMatchPattern } from '@/core/sites';
 
-/** Handy starting points; every field stays editable. */
+/** 几个常用起点，每个字段都还能改。 */
 const PRESETS: Array<Pick<Provider, 'name' | 'baseURL' | 'model'>> = [
   { name: 'OpenAI', baseURL: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   { name: 'DeepSeek', baseURL: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
@@ -31,7 +32,7 @@ export function Options() {
   const addProvider = (preset?: (typeof PRESETS)[number]) => {
     const provider: Provider = {
       id: crypto.randomUUID(),
-      name: preset?.name ?? 'Custom',
+      name: preset?.name ?? '自定义',
       baseURL: preset?.baseURL ?? '',
       apiKey: '',
       model: preset?.model ?? '',
@@ -60,15 +61,15 @@ export function Options() {
       <header>
         <h1 className="text-xl font-semibold">vSub Agent</h1>
         <p className="mt-1 text-neutral-500 dark:text-neutral-400">
-          Bring your own key. Anything speaking the OpenAI <code>chat/completions</code> protocol works.
+          自带密钥。任何说 OpenAI <code>chat/completions</code> 协议的服务都能用。
         </p>
       </header>
 
       <section className="space-y-3">
-        <h2 className="font-medium">Models</h2>
+        <h2 className="font-medium">模型</h2>
 
         {settings.providers.length === 0 && (
-          <p className="text-neutral-500 dark:text-neutral-400">No model configured yet — add one to enable chat.</p>
+          <p className="text-neutral-500 dark:text-neutral-400">还没有配置模型 —— 加一个才能聊天。</p>
         )}
 
         {settings.providers.map((provider) => (
@@ -82,19 +83,19 @@ export function Options() {
                 name="active"
                 checked={settings.activeProviderId === provider.id}
                 onChange={() => update({ activeProviderId: provider.id })}
-                title="Use this model"
+                title="使用这个模型"
               />
               <input
                 className="flex-1 rounded border border-neutral-300 bg-transparent px-2 py-1 dark:border-neutral-600"
                 value={provider.name}
                 onChange={(e) => patchProvider(provider.id, { name: e.target.value })}
-                placeholder="Name"
+                placeholder="名称"
               />
               <button
                 className="text-xs text-red-600 hover:underline dark:text-red-400"
                 onClick={() => removeProvider(provider.id)}
               >
-                Remove
+                删除
               </button>
             </div>
 
@@ -106,7 +107,7 @@ export function Options() {
                 placeholder="https://api.openai.com/v1"
               />
             </Field>
-            <Field label="API key">
+            <Field label="API 密钥">
               <input
                 type="password"
                 className="w-full rounded border border-neutral-300 bg-transparent px-2 py-1 font-mono text-xs dark:border-neutral-600"
@@ -115,7 +116,7 @@ export function Options() {
                 placeholder="sk-…"
               />
             </Field>
-            <Field label="Model">
+            <Field label="模型">
               <input
                 className="w-full rounded border border-neutral-300 bg-transparent px-2 py-1 font-mono text-xs dark:border-neutral-600"
                 value={provider.model}
@@ -139,18 +140,18 @@ export function Options() {
             className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 dark:border-neutral-600 dark:hover:bg-neutral-800"
             onClick={() => addProvider()}
           >
-            + Custom
+            + 自定义
           </button>
         </div>
       </section>
 
       <section className="space-y-3">
         <h2 className="font-medium">
-          Speech recognition <span className="text-xs font-normal text-neutral-500">(optional)</span>
+          语音识别 <span className="text-xs font-normal text-neutral-500">（可选）</span>
         </h2>
         <p className="text-neutral-500 dark:text-neutral-400">
-          Off by default. Only needed for videos that carry no subtitles at all; transcription is
-          not implemented yet, so this just stores the endpoint for now.
+          默认关闭。只有完全没有字幕的视频才需要它：开启后侧栏会出现"语音识别"按钮，
+          边播边把这个标签页的声音转成字幕。
         </p>
         <label className="flex items-center gap-2">
           <input
@@ -158,7 +159,7 @@ export function Options() {
             checked={settings.asr.enabled}
             onChange={(e) => update({ asr: { ...settings.asr, enabled: e.target.checked } })}
           />
-          Enable
+          启用
         </label>
         {settings.asr.enabled && (
           <div className="space-y-2 rounded border border-neutral-300 p-3 dark:border-neutral-700">
@@ -170,7 +171,7 @@ export function Options() {
                 placeholder="https://api.groq.com/openai/v1"
               />
             </Field>
-            <Field label="API key">
+            <Field label="API 密钥">
               <input
                 type="password"
                 className="w-full rounded border border-neutral-300 bg-transparent px-2 py-1 font-mono text-xs dark:border-neutral-600"
@@ -178,7 +179,7 @@ export function Options() {
                 onChange={(e) => update({ asr: { ...settings.asr, apiKey: e.target.value } })}
               />
             </Field>
-            <Field label="Model">
+            <Field label="模型">
               <input
                 className="w-full rounded border border-neutral-300 bg-transparent px-2 py-1 font-mono text-xs dark:border-neutral-600"
                 value={settings.asr.model}
@@ -189,9 +190,23 @@ export function Options() {
         )}
       </section>
 
+      <section className="space-y-3">
+        <h2 className="font-medium">
+          允许抓取的网站 <span className="text-xs font-normal text-neutral-500">（可选）</span>
+        </h2>
+        <p className="text-neutral-500 dark:text-neutral-400">
+          B 站和 YouTube 一直可用。其他网站默认不碰 —— 扩展只在这里列出的站点上读取页面的字幕轨道和
+          字幕请求。填域名就行，子域名自动包含。
+        </p>
+        <SiteList
+          sites={settings.extraSites}
+          onChange={(extraSites) => update({ extraSites })}
+        />
+      </section>
+
       <section className="space-y-2">
-        <h2 className="font-medium">General</h2>
-        <Field label="Language">
+        <h2 className="font-medium">通用</h2>
+        <Field label="语言">
           <select
             className="rounded border border-neutral-300 bg-transparent px-2 py-1 dark:border-neutral-600"
             value={settings.language}
@@ -201,21 +216,20 @@ export function Options() {
             <option value="en">English</option>
           </select>
         </Field>
-        <Field label="Appearance">
+        <Field label="外观">
           <select
             className="rounded border border-neutral-300 bg-transparent px-2 py-1 dark:border-neutral-600"
             value={settings.theme}
             onChange={(e) => {
               const theme = e.target.value as Theme;
-              // Applied at once rather than on Save — a colour scheme you
-              // cannot see until you commit it is a bad way to pick one.
+              // 立即生效，而不是等点保存 —— 配色要看得见才好挑。
               applyTheme(theme);
               update({ theme });
             }}
           >
-            <option value="system">Follow system</option>
-            <option value="light">Light</option>
-            <option value="dark">Dark</option>
+            <option value="system">跟随系统</option>
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
           </select>
         </Field>
         <label className="flex items-center gap-2">
@@ -224,17 +238,90 @@ export function Options() {
             checked={settings.autoFetchOnLoad}
             onChange={(e) => update({ autoFetchOnLoad: e.target.checked })}
           />
-          Fetch subtitles automatically when the side panel opens
+          打开侧栏时自动抓取字幕
         </label>
       </section>
 
       <div className="flex items-center gap-3">
         <button className="rounded bg-blue-600 px-4 py-1.5 text-white hover:bg-blue-500" onClick={() => void save()}>
-          Save
+          保存
         </button>
-        {saved && <span className="text-xs text-green-600 dark:text-green-400">Saved</span>}
+        {saved && <span className="text-xs text-green-600 dark:text-green-400">已保存</span>}
       </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * The allowed-site list.
+ *
+ * Kept as free text rather than parsed on every keystroke: the pattern is only
+ * built when the entry is added, and a line that cannot be parsed is rejected
+ * there instead of vanishing later.
+ */
+function SiteList({ sites, onChange }: { sites: string[]; onChange: (next: string[]) => void }) {
+  const [draft, setDraft] = useState('');
+  const [rejected, setRejected] = useState(false);
+
+  const add = () => {
+    const pattern = siteToMatchPattern(draft);
+    if (!pattern) {
+      setRejected(true);
+      return;
+    }
+    setRejected(false);
+    setDraft('');
+    if (!sites.includes(draft.trim())) onChange([...sites, draft.trim()]);
+  };
+
+  return (
+    <div className="space-y-2">
+      {sites.length > 0 && (
+        <ul className="space-y-1">
+          {sites.map((site) => (
+            <li
+              key={site}
+              className="flex items-center gap-2 rounded border border-neutral-300 px-2 py-1 dark:border-neutral-700"
+            >
+              <span className="flex-1 font-mono text-xs">{site}</span>
+              <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500">
+                {siteToMatchPattern(site)}
+              </span>
+              <button
+                className="text-xs text-red-600 hover:underline dark:text-red-400"
+                onClick={() => onChange(sites.filter((s) => s !== site))}
+              >
+                删除
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex gap-2">
+        <input
+          className="flex-1 rounded border border-neutral-300 bg-transparent px-2 py-1 font-mono text-xs dark:border-neutral-600"
+          value={draft}
+          placeholder="example.com"
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setRejected(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              add();
+            }
+          }}
+        />
+        <button
+          className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 dark:border-neutral-600 dark:hover:bg-neutral-800"
+          onClick={add}
+        >
+          添加
+        </button>
+      </div>
+      {rejected && <p className="text-xs text-red-600 dark:text-red-400">这不像一个域名。</p>}
     </div>
   );
 }

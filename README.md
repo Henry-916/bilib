@@ -63,6 +63,13 @@ Tried in order, first hit wins:
 4. **Network sniffing** — anything `.vtt`/`.srt`/`.ttml`/json3-shaped that the
    page fetched, caught by the same MAIN-world hook.
 
+Only 3 and 4 are site-agnostic, and they are not on by default anywhere. Both
+capture scripts — including the MAIN-world hook, which patches `fetch` and
+`XMLHttpRequest` in the page's own realm — are registered for YouTube and
+Bilibili plus whatever the user adds under **Settings → 允许抓取的网站**. An
+extension that rewrites the network primitives of every page you visit is a
+much bigger ask than this feature is worth.
+
 ## How the agent handles long videos
 
 Short transcripts are inlined into the system prompt. Past roughly 12k
