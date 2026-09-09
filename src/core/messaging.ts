@@ -1,16 +1,22 @@
-import type { Cue, Tid, Transcript, VideoInfo } from './transcript';
-import type { McpServer } from '@/mcp/types';
+import type {
+  Cue,
+  CueRef,
+  Tid,
+  Transcript,
+  VideoInfo,
+  VideoRef,
+} from './transcript';
+import type { KnowledgeChunk, KnowledgeDocument } from './repositories/knowledge';
 import type { McpStatus } from '@/mcp/client';
+import type { McpServer } from '@/mcp/types';
 
 /**
  * One typed union for every cross-context message. Keeping it in a single file
  * means the compiler catches a handler that forgets a case, which is the main
  * defence against the "silently dropped message" class of extension bug.
  *
- * Two transports, deliberately:
- *  - one-shot `chrome.runtime.sendMessage` for request/response (this file);
- *  - a long-lived Port for chat streaming (see `ChatPortEvent` below), which
- *    also keeps the MV3 service worker alive for the duration of a response.
+ * One-shot requests use `chrome.runtime.sendMessage`; streaming chat, ASR, and
+ * translation use the long-lived ports declared below.
  */
 
 /** sidepanel/content -> background, and background -> content. */
@@ -20,6 +26,20 @@ export type Request =
   | { type: 'SEEK'; tabId: number; ms: number }
   | { type: 'GET_SETTINGS' }
   | { type: 'SET_SETTINGS'; settings: Settings }
+  | { type: 'UPDATE_SETTINGS'; patch: Partial<Settings> }
+  | { type: 'TEST_PROVIDER'; provider: Provider }
+  | { type: 'GET_CONVERSATIONS'; videoKey?: string }
+  | { type: 'GET_CONVERSATION_MESSAGES'; conversationId: string }
+  | { type: 'CREATE_CONVERSATION'; video?: VideoRef; title?: string }
+  | { type: 'UPDATE_CONVERSATION'; conversationId: string; patch: Partial<Conversation> }
+  | { type: 'DELETE_CONVERSATION'; conversationId: string }
+  | { type: 'GET_TRANSLATION'; videoRef: VideoRef; targetLang?: string }
+  | { type: 'INDEX_TRANSCRIPT'; video: VideoRef; title: string; transcript: Transcript; url?: string }
+  | { type: 'GET_KNOWLEDGE_DOCUMENTS' }
+  | { type: 'DELETE_KNOWLEDGE_DOCUMENT'; documentId: string }
+  | { type: 'SEARCH_KNOWLEDGE'; query: string; limit?: number }
+  | { type: 'GET_STORAGE_USAGE' }
+  | { type: 'CLEAR_STORAGE_DATA'; target: 'transcripts' | 'conversations' | 'knowledge' | 'all' }
   /** MCP, all from the options page. */
   | { type: 'MCP_CONNECT'; server: McpServer }
   | { type: 'MCP_TEST'; server: McpServer }
@@ -28,23 +48,53 @@ export type Request =
   /** content-script side */
   | { type: 'CS_PROBE_VIDEO' }
   | { type: 'CS_SEEK'; ms: number }
-  | { type: 'CS_READ_TEXT_TRACKS' };
+  | { type: 'CS_READ_TEXT_TRACKS' }
+  | { type: 'CS_CAPTURE_FRAME' }
+  | { type: 'CAPTURE_FRAME'; tabId: number };
 
 export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
   ? VideoState
   : R extends 'FETCH_TRANSCRIPT'
     ? { ok: true; transcript: Transcript } | { ok: false; reason: FetchFailure }
-    : R extends 'GET_SETTINGS'
+    : R extends 'GET_SETTINGS' | 'UPDATE_SETTINGS'
       ? Settings
-      : R extends 'MCP_STATUS'
-        ? McpStatus
-        : R extends 'MCP_CONNECT' | 'MCP_TEST'
-          ? { ok: true; pending?: boolean; toolCount?: number } | { ok: false; error: string }
-          : R extends 'CS_PROBE_VIDEO'
-            ? PageVideo | null
-            : R extends 'CS_READ_TEXT_TRACKS'
-              ? { lang: string; cues: Cue[] } | null
-              : { ok: boolean };
+      : R extends 'SET_SETTINGS' | 'SEEK' | 'CS_SEEK' | 'DELETE_CONVERSATION'
+        ? { ok: boolean }
+        : R extends 'TEST_PROVIDER'
+          ? { ok: true } | { ok: false; error: string }
+          : R extends 'GET_CONVERSATIONS'
+            ? Conversation[]
+            : R extends 'GET_CONVERSATION_MESSAGES'
+              ? ConversationMessage[]
+              : R extends 'CREATE_CONVERSATION'
+                ? Conversation
+                : R extends 'UPDATE_CONVERSATION'
+                  ? Conversation | null
+                  : R extends 'GET_TRANSLATION'
+                    ? Transcript | null
+                    : R extends 'INDEX_TRANSCRIPT'
+                      ? { ok: true; document: KnowledgeDocument } | { ok: false; error: string }
+                      : R extends 'GET_KNOWLEDGE_DOCUMENTS'
+                        ? KnowledgeDocument[]
+                        : R extends 'DELETE_KNOWLEDGE_DOCUMENT'
+                          ? { ok: true }
+                          : R extends 'SEARCH_KNOWLEDGE'
+                            ? Array<KnowledgeChunk & { score: number }>
+                            : R extends 'GET_STORAGE_USAGE'
+                              ? StorageUsageInfo
+                              : R extends 'CLEAR_STORAGE_DATA'
+                                ? { ok: true } | { ok: false; error: string }
+                                : R extends 'MCP_STATUS'
+                                  ? McpStatus
+                                  : R extends 'MCP_CONNECT' | 'MCP_TEST'
+                                    ? { ok: true; pending?: boolean; toolCount?: number } | { ok: false; error: string }
+                                    : R extends 'CS_PROBE_VIDEO'
+                                      ? PageVideo | null
+                                      : R extends 'CS_READ_TEXT_TRACKS'
+                                        ? { lang: string; cues: Cue[] } | null
+                                        : R extends 'CS_CAPTURE_FRAME' | 'CAPTURE_FRAME'
+                                          ? { ok: true; dataUrl: string } | { ok: false; error: string }
+                                          : { ok: boolean };
 
 export type FetchFailure =
   | 'no-video'
@@ -87,29 +137,48 @@ export type PageMessage = {
 
 export const CHAT_PORT = 'vsub-agent:chat';
 
+export interface ChatAttachment {
+  type: 'image';
+  dataUrl: string;
+}
+
 export type ChatPortCommand =
-  | { type: 'send'; tabId: number; text: string }
-  | { type: 'summarize'; tabId: number }
-  | { type: 'abort' }
+  | {
+      type: 'send';
+      tabId: number;
+      text: string;
+      sessionId?: string;
+      turnId?: string;
+      attachments?: ChatAttachment[];
+    }
+  | { type: 'summarize'; tabId: number; sessionId?: string; turnId?: string }
+  | { type: 'abort'; sessionId?: string; turnId?: string }
+  | { type: 'attach'; sessionId: string; tabId: number }
   /** The user's answer to a tool-confirm event. */
-  | { type: 'confirm'; id: string; ok: boolean };
+  | { type: 'confirm'; id: string; ok: boolean; sessionId?: string; turnId?: string };
 
 export type ChatPortEvent =
-  | { type: 'delta'; text: string }
+  | { type: 'delta'; text: string; sessionId?: string; turnId?: string }
   /** Reasoning tokens, kept apart from `delta` so the UI can fold them away. */
-  | { type: 'reasoning'; text: string }
+  | { type: 'reasoning'; text: string; sessionId?: string; turnId?: string }
   /** `id` is the provider's tool_call_id, which is what pairs start with end. */
-  | { type: 'tool-start'; id: string; name: string; args: string }
-  | { type: 'tool-end'; id: string; ok: boolean; preview: string }
-  /**
-   * An MCP call is waiting for the user. The turn is blocked until a
-   * `confirm` command comes back, or the port closes — which counts as no.
-   */
-  | { type: 'tool-confirm'; id: string; name: string; display: string; args: string; write: boolean }
+  | { type: 'tool-start'; id: string; name: string; args: string; sessionId?: string; turnId?: string }
+  | { type: 'tool-end'; id: string; ok: boolean; preview: string; sessionId?: string; turnId?: string }
+  /** A tool call waiting for the user's confirmation. */
+  | {
+      type: 'tool-confirm';
+      id: string;
+      name: string;
+      display: string;
+      args: string;
+      write: boolean;
+      sessionId?: string;
+      turnId?: string;
+    }
   /** Map-reduce progress for the summarize command, which runs no tools. */
-  | { type: 'progress'; done: number; total: number }
-  | { type: 'done' }
-  | { type: 'error'; message: string };
+  | { type: 'progress'; done: number; total: number; sessionId?: string; turnId?: string }
+  | { type: 'done'; sessionId?: string; turnId?: string }
+  | { type: 'error'; message: string; sessionId?: string; turnId?: string };
 
 /* ------------------------------------------------------------------- asr */
 
@@ -125,6 +194,19 @@ export type AsrPortEvent =
   | { type: 'done'; transcript: Transcript }
   | { type: 'error'; message: string };
 
+/* ------------------------------------------------------------- translate */
+
+export const TRANSLATE_PORT = 'vsub-agent:translate';
+
+export type TranslatePortCommand =
+  | { type: 'start'; videoRef: VideoRef; cues: Cue[]; targetLang: string }
+  | { type: 'abort' };
+
+export type TranslatePortEvent =
+  | { type: 'progress'; done: number; total: number }
+  | { type: 'done'; transcript: Transcript }
+  | { type: 'error'; message: string };
+
 /** Tool results can be a whole transcript window; the panel only needs a hint. */
 export const TOOL_PREVIEW_CHARS = 400;
 
@@ -137,6 +219,38 @@ export interface Provider {
   baseURL: string;
   apiKey: string;
   model: string;
+  capabilities?: {
+    vision?: boolean;
+  };
+}
+
+export interface PromptPreset {
+  id: string;
+  name: string;
+  prompt: string;
+  scope: 'video' | 'selection' | 'global';
+  enabled: boolean;
+  order: number;
+}
+
+export interface ChatSettings {
+  saveHistory: boolean;
+  autoTitle: boolean;
+}
+
+export interface SubtitleSettings {
+  bilingual: boolean;
+  targetLang: string;
+  fontSize: 'sm' | 'base' | 'lg';
+}
+
+export interface ExportSettings {
+  defaultFormat: 'markdown' | 'srt' | 'vtt' | 'txt' | 'json';
+  includeTimestamps: boolean;
+}
+
+export interface KnowledgeBaseSettings {
+  autoIndex: boolean;
 }
 
 export interface AsrSettings {
@@ -146,8 +260,7 @@ export interface AsrSettings {
   model: string;
 }
 
-/** `system` follows the OS; the other two override it. The panel sits next to
- * the page, so following the OS is not always what the user wants. */
+/** `system` follows the OS; the other two override it. */
 export type Theme = 'system' | 'light' | 'dark';
 
 export interface Settings {
@@ -157,15 +270,67 @@ export interface Settings {
   language: 'zh-CN' | 'en';
   autoFetchOnLoad: boolean;
   theme: Theme;
-  /** Configured MCP servers. The tokens they earn live elsewhere — see mcp/types.ts. */
+  /** Configured MCP servers. The tokens they earn live elsewhere. */
   mcpServers: McpServer[];
-  /**
-   * Extra sites the user has allowed the capture scripts onto, as typed.
-   * Empty by default: out of the box nothing is injected beyond YouTube and
-   * Bilibili. See `core/sites.ts`.
-   */
+  /** Extra sites the user has allowed capture scripts onto. */
   extraSites: string[];
+  chat: ChatSettings;
+  subtitle: SubtitleSettings;
+  export: ExportSettings;
+  knowledgeBase: KnowledgeBaseSettings;
+  quickPrompts: PromptPreset[];
 }
+
+export const DEFAULT_QUICK_PROMPTS: PromptPreset[] = [
+  {
+    id: 'preset-summary',
+    name: '章节总结',
+    prompt: '请根据当前视频字幕，将视频总结为结构清晰的章节大纲，并带上时间戳。',
+    scope: 'video',
+    enabled: true,
+    order: 0,
+  },
+  {
+    id: 'preset-keypoints',
+    name: '核心观点',
+    prompt: '请提炼这个视频的 5 个最核心的观点或关键结论。',
+    scope: 'video',
+    enabled: true,
+    order: 1,
+  },
+  {
+    id: 'preset-mindmap',
+    name: '思维导图',
+    prompt: '请将视频的主要内容整理成 Markdown 格式的思维导图（树状结构或 Mermaid 格式）。',
+    scope: 'video',
+    enabled: true,
+    order: 2,
+  },
+  {
+    id: 'preset-steps',
+    name: '提取步骤/代码',
+    prompt: '如果视频中涉及实操步骤、代码或方法技巧，请按序条理清晰地整理出来。',
+    scope: 'video',
+    enabled: true,
+    order: 3,
+  },
+  {
+    id: 'preset-quiz',
+    name: '随堂测验',
+    prompt: '基于本视频内容，为我设计 3 道理解测验题并附带答案解析，帮助我检验学习效果。',
+    scope: 'video',
+    enabled: true,
+    order: 4,
+  },
+  {
+    id: 'preset-explain-selection',
+    name: '解释选中内容',
+    prompt: '请详细解释选中的内容："{{selection}}"，结合视频前后上下文帮助我透彻理解。',
+    scope: 'selection',
+    enabled: true,
+    order: 5,
+  },
+];
 
 export const DEFAULT_SETTINGS: Settings = {
   providers: [],
@@ -176,12 +341,61 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: 'system',
   mcpServers: [],
   extraSites: [],
+  chat: { saveHistory: true, autoTitle: true },
+  subtitle: { bilingual: false, targetLang: 'zh-CN', fontSize: 'sm' },
+  export: { defaultFormat: 'markdown', includeTimestamps: true },
+  knowledgeBase: { autoIndex: false },
+  quickPrompts: DEFAULT_QUICK_PROMPTS,
 };
 
+/* -------------------------------------------------------- conversation & ops */
+
+export interface Conversation {
+  id: string;
+  title: string;
+  scope: 'video' | 'global';
+  video?: VideoRef | null;
+  videoKey?: string | null;
+  createdAt: number;
+  updatedAt: number;
+  status: 'active' | 'archived' | 'deleted';
+}
+
+export interface ConversationMessage {
+  id: string;
+  conversationId: string;
+  turnId: string;
+  role: 'user' | 'assistant' | 'tool';
+  content: string;
+  reasoning?: string;
+  toolName?: string;
+  toolPreview?: string;
+  status: 'complete' | 'interrupted' | 'failed';
+  createdAt: number;
+  references?: CueRef[];
+}
+
+export interface StorageUsageInfo {
+  transcriptsCount: number;
+  conversationsCount: number;
+  messagesCount: number;
+  knowledgeDocumentsCount?: number;
+  knowledgeChunksCount?: number;
+  estimatedBytes: number;
+}
+
+export type OperationStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface OperationState {
+  operationId: string;
+  status: OperationStatus;
+  progress?: { done: number; total: number };
+  error?: string;
+  updatedAt: number;
+}
+
 /** Typed wrapper so callers get the right response type without casting. */
-export async function send<R extends Request>(
-  message: R,
-): Promise<Response<R['type']>> {
+export async function send<R extends Request>(message: R): Promise<Response<R['type']>> {
   return (await chrome.runtime.sendMessage(message)) as Response<R['type']>;
 }
 

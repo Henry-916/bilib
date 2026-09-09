@@ -1,0 +1,432 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { send, type Conversation } from '@/core/messaging';
+import { videoKey as makeVideoKey, type VideoRef } from '@/core/transcript';
+
+export type ConversationPersistenceOperation =
+  | 'CREATE_CONVERSATION'
+  | 'UPDATE_CONVERSATION'
+  | 'DELETE_CONVERSATION';
+
+/** History-disabled sessions must never write any conversation mutation. */
+export function shouldPersistConversationOperation(
+  saveHistory: boolean | null,
+  _operation: ConversationPersistenceOperation,
+): boolean {
+  return saveHistory === true;
+}
+
+interface DurableListRequest {
+  key: string;
+  promise: Promise<Conversation[]>;
+}
+
+function makeTemporaryConversation(video: VideoRef | null, videoKey: string | undefined, title: string) {
+  const now = Date.now();
+  return {
+    id: crypto.randomUUID(),
+    title,
+    scope: video ? ('video' as const) : ('global' as const),
+    video,
+    videoKey: videoKey ?? null,
+    createdAt: now,
+    updatedAt: now,
+    status: 'active' as const,
+  } satisfies Conversation;
+}
+
+/**
+ * Conversation state for the side panel.
+ *
+ * `ensureActive` is deliberately separate from `create`: it is the gate used
+ * by chat actions. A direct first interaction can arrive before the initial
+ * conversation list has loaded, so all such actions share one list/create
+ * promise and receive the same durable session.
+ */
+export function useConversations(
+  videoRef: VideoRef | null,
+  options?: boolean | { saveHistory?: boolean },
+) {
+  const configuredSaveHistory =
+    typeof options === 'boolean' ? options : options?.saveHistory;
+  const saveHistory = configuredSaveHistory ?? null;
+
+  // VideoInfo is refreshed by useVideoState, so keep the ref stable based on
+  // its identity fields rather than on the whole object.
+  const stableVideo = useMemo<VideoRef | null>(
+    () => (videoRef ? { tid: videoRef.tid, vid: videoRef.vid } : null),
+    [videoRef?.tid, videoRef?.vid],
+  );
+  const vKey = stableVideo ? makeVideoKey(stableVideo) : undefined;
+
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  // Refs make the async guards independent of which render created the
+  // promise. This is what prevents a CREATE that started under true from
+  // selecting a durable session after the user has switched history off.
+  const saveHistoryRef = useRef<boolean | null>(saveHistory);
+  const stableVideoRef = useRef<VideoRef | null>(stableVideo);
+  const videoKeyRef = useRef<string | undefined>(vKey);
+  const conversationsRef = useRef(conversations);
+  const activeIdRef = useRef(activeId);
+  const temporaryIdsRef = useRef(new Set<string>());
+  const durableListRef = useRef<DurableListRequest | null>(null);
+  const ensureRef = useRef<{ key: string; promise: Promise<Conversation | null> } | null>(null);
+  const lifecycleKey = `${saveHistory == null ? 'pending' : saveHistory ? 'durable' : 'temporary'}:${vKey ?? ''}`;
+  const lifecycleKeyRef = useRef(lifecycleKey);
+  const generationRef = useRef(0);
+
+  // Invalidate asynchronous work during render, before effects for the new
+  // mode/video have a chance to run.
+  if (lifecycleKeyRef.current !== lifecycleKey) {
+    lifecycleKeyRef.current = lifecycleKey;
+    generationRef.current += 1;
+    durableListRef.current = null;
+    ensureRef.current = null;
+  }
+
+  saveHistoryRef.current = saveHistory;
+  stableVideoRef.current = stableVideo;
+  videoKeyRef.current = vKey;
+  conversationsRef.current = conversations;
+  activeIdRef.current = activeId;
+
+  const getDurableList = useCallback((key: string, videoKey: string | undefined) => {
+    const previous = durableListRef.current;
+    if (previous?.key === key) return previous.promise;
+
+    const promise = send({ type: 'GET_CONVERSATIONS', videoKey });
+    const request: DurableListRequest = { key, promise };
+    durableListRef.current = request;
+    void promise.then(
+      () => {
+        if (durableListRef.current === request) durableListRef.current = null;
+      },
+      () => {
+        if (durableListRef.current === request) durableListRef.current = null;
+      },
+    );
+    return promise;
+  }, []);
+
+  const compensateCreate = useCallback(async (id: string) => {
+    try {
+      await send({ type: 'DELETE_CONVERSATION', conversationId: id });
+    } catch (error) {
+      console.error('[vsub] failed to compensate stale conversation', error);
+    }
+  }, []);
+
+  const createDurable = useCallback(
+    async (
+      video: VideoRef | null,
+      title: string,
+      generation: number,
+      expectedVideoKey: string | undefined,
+    ): Promise<Conversation | null> => {
+      const created = await send({
+        type: 'CREATE_CONVERSATION',
+        video: video ?? undefined,
+        title,
+      });
+      const stillCurrent =
+        generationRef.current === generation &&
+        saveHistoryRef.current === true &&
+        videoKeyRef.current === expectedVideoKey &&
+        stableVideoRef.current?.tid === video?.tid &&
+        stableVideoRef.current?.vid === video?.vid;
+      if (!stillCurrent) {
+        await compensateCreate(created.id);
+        return null;
+      }
+      return created;
+    },
+    [compensateCreate],
+  );
+
+  const loadDurable = useCallback(
+    async (isCurrent: () => boolean = () => true) => {
+      if (saveHistory !== true) return;
+      const operationGeneration = generationRef.current;
+
+      if (!stableVideo) {
+        setConversations([]);
+        setActiveId(null);
+        setLoading(false);
+        return;
+      }
+
+      const listKey = vKey ?? '__all__';
+      setLoading(true);
+      try {
+        const list = await getDurableList(listKey, vKey);
+        if (!isCurrent() || generationRef.current !== operationGeneration) return;
+        setConversations(list);
+        setActiveId((previous) => {
+          if (
+            previous &&
+            !temporaryIdsRef.current.has(previous) &&
+            list.some((conversation) => conversation.id === previous)
+          ) {
+            return previous;
+          }
+          return list[0]?.id ?? null;
+        });
+        temporaryIdsRef.current.clear();
+      } catch (error) {
+        if (isCurrent() && generationRef.current === operationGeneration) {
+          console.error('[vsub] failed to load conversations', error);
+        }
+      } finally {
+        if (isCurrent() && generationRef.current === operationGeneration) setLoading(false);
+      }
+    },
+    [getDurableList, saveHistory, stableVideo, vKey],
+  );
+
+  useEffect(() => {
+    if (saveHistory == null) {
+      setConversations([]);
+      setActiveId(null);
+      setLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+
+    if (!stableVideo) {
+      setConversations([]);
+      setActiveId(null);
+      setLoading(false);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (saveHistory === false) {
+      // These sessions intentionally exist only in React state. In particular,
+      // do not replace `video`/`videoKey` with a made-up `videos` field: useChat
+      // uses the session id while the conversation drawer uses Conversation.
+      const temporary = makeTemporaryConversation(stableVideo, vKey, '新会话');
+      temporaryIdsRef.current = new Set([temporary.id]);
+      conversationsRef.current = [temporary];
+      activeIdRef.current = temporary.id;
+      setConversations([temporary]);
+      setActiveId(temporary.id);
+      setLoading(false);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    void loadDurable(() => !cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [loadDurable, saveHistory, stableVideo, vKey]);
+
+  const createTemporary = useCallback((title: string) => {
+    const temporary = makeTemporaryConversation(
+      stableVideoRef.current,
+      videoKeyRef.current,
+      title,
+    );
+    temporaryIdsRef.current.add(temporary.id);
+    conversationsRef.current = [temporary, ...conversationsRef.current];
+    activeIdRef.current = temporary.id;
+    setConversations((previous) => [temporary, ...previous]);
+    setActiveId(temporary.id);
+    return temporary;
+  }, []);
+
+  const ensureActive = useCallback(async (): Promise<Conversation | null> => {
+    if (saveHistoryRef.current == null) return null;
+
+    if (saveHistoryRef.current !== true) {
+      const current = conversationsRef.current.find(
+        (conversation) => conversation.id === activeIdRef.current,
+      );
+      if (current && temporaryIdsRef.current.has(current.id)) return current;
+      return createTemporary('新会话');
+    }
+
+    const video = stableVideoRef.current;
+    const videoKey = videoKeyRef.current;
+    if (!video || !videoKey) return null;
+
+    const current = conversationsRef.current.find(
+      (conversation) => conversation.id === activeIdRef.current,
+    );
+    if (
+      current &&
+      !temporaryIdsRef.current.has(current.id) &&
+      current.videoKey === videoKey
+    ) {
+      return current;
+    }
+
+    const ensureKey = videoKey;
+    const ensureGeneration = generationRef.current;
+    const previous = ensureRef.current;
+    if (previous?.key === ensureKey) return previous.promise;
+
+    const promise = (async () => {
+      const list = await getDurableList(ensureKey, videoKey);
+      if (
+        generationRef.current !== ensureGeneration ||
+        saveHistoryRef.current !== true ||
+        videoKeyRef.current !== ensureKey ||
+        stableVideoRef.current == null
+      ) {
+        return null;
+      }
+
+      let selected = list[0];
+      if (!selected) {
+        // Check immediately before CREATE as well as after GET. A settings
+        // change can happen while the list request is in flight.
+        if (
+          generationRef.current !== ensureGeneration ||
+          saveHistoryRef.current !== true ||
+          videoKeyRef.current !== ensureKey
+        ) return null;
+        const created = await createDurable(
+          stableVideoRef.current,
+          '新会话',
+          ensureGeneration,
+          ensureKey,
+        );
+        if (!created) return null;
+        selected = created;
+      }
+
+      if (
+        generationRef.current !== ensureGeneration ||
+        saveHistoryRef.current !== true ||
+        videoKeyRef.current !== ensureKey ||
+        stableVideoRef.current == null
+      ) {
+        return null;
+      }
+
+      const nextList = list.some((conversation) => conversation.id === selected!.id)
+        ? list
+        : [selected!, ...list];
+      temporaryIdsRef.current.clear();
+      conversationsRef.current = nextList;
+      activeIdRef.current = selected!.id;
+      setConversations(nextList);
+      setActiveId(selected!.id);
+      return selected!;
+    })();
+
+    const request = { key: ensureKey, promise };
+    ensureRef.current = request;
+    void promise.then(
+      () => {
+        if (ensureRef.current === request) ensureRef.current = null;
+      },
+      () => {
+        if (ensureRef.current === request) ensureRef.current = null;
+      },
+    );
+    return promise;
+  }, [createDurable, createTemporary, getDurableList]);
+
+  const refresh = useCallback(() => loadDurable(), [loadDurable]);
+
+  const create = useCallback(
+    async (title?: string) => {
+      const nextTitle = title?.trim() || '新会话';
+
+      if (saveHistoryRef.current !== true) return createTemporary(nextTitle);
+
+      const video = stableVideoRef.current;
+      const videoKey = videoKeyRef.current;
+      const generation = generationRef.current;
+      const created = await createDurable(video, nextTitle, generation, videoKey);
+      if (!created) return null;
+
+      // Do not let a request that crossed the toggle boundary resurrect a
+      // durable session in the temporary-only UI.
+      if (
+        generationRef.current === generation &&
+        saveHistoryRef.current === true &&
+        videoKeyRef.current === videoKey &&
+        stableVideoRef.current === video
+      ) {
+        temporaryIdsRef.current.delete(created.id);
+        conversationsRef.current = [created, ...conversationsRef.current];
+        setConversations((previous) => [created, ...previous]);
+        activeIdRef.current = created.id;
+        setActiveId(created.id);
+      }
+      return created;
+    },
+    [createDurable, createTemporary],
+  );
+
+  const rename = useCallback(async (id: string, newTitle: string) => {
+    const title = newTitle.trim();
+    if (!title) return;
+
+    if (
+      saveHistoryRef.current !== true ||
+      temporaryIdsRef.current.has(id)
+    ) {
+      setConversations((previous) =>
+        previous.map((conversation) =>
+          conversation.id === id ? { ...conversation, title, updatedAt: Date.now() } : conversation,
+        ),
+      );
+      return;
+    }
+
+    const updated = await send({
+      type: 'UPDATE_CONVERSATION',
+      conversationId: id,
+      patch: { title },
+    });
+    if (updated) {
+      conversationsRef.current = conversationsRef.current.map((conversation) =>
+        conversation.id === id ? updated : conversation,
+      );
+      setConversations(conversationsRef.current);
+    }
+  }, []);
+
+  const remove = useCallback(async (id: string) => {
+    if (
+      saveHistoryRef.current === true &&
+      !temporaryIdsRef.current.has(id)
+    ) {
+      await send({ type: 'DELETE_CONVERSATION', conversationId: id });
+    }
+
+    const next = conversationsRef.current.filter((conversation) => conversation.id !== id);
+    conversationsRef.current = next;
+    const nextActive = activeIdRef.current === id ? next[0]?.id ?? null : activeIdRef.current;
+    activeIdRef.current = nextActive;
+    temporaryIdsRef.current.delete(id);
+    setConversations(next);
+    setActiveId(nextActive);
+  }, []);
+
+  const activeConversation =
+    conversations.find((conversation) => conversation.id === activeId) ?? null;
+
+  return {
+    conversations,
+    activeId,
+    activeConversation,
+    loading,
+    saveHistory,
+    select: setActiveId,
+    create,
+    ensureActive,
+    rename,
+    remove,
+    refresh,
+  };
+}

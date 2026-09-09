@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   activeCueIndex,
+  alignCues,
   cuesInRange,
   cuesToText,
   estimateTokens,
@@ -94,5 +95,31 @@ describe('estimateTokens', () => {
   it('counts CJK heavier than latin', () => {
     expect(estimateTokens('你好世界')).toBe(4);
     expect(estimateTokens('abcd')).toBe(1);
+  });
+});
+
+describe('alignCues', () => {
+  it('handles empty or missing translation', () => {
+    const orig = [cue(0, 0, 1000, 'Hello')];
+    const aligned = alignCues(orig);
+    expect(aligned).toHaveLength(1);
+    expect(aligned[0]?.originalCue.content).toBe('Hello');
+    expect(aligned[0]?.translatedCue).toBeUndefined();
+  });
+
+  it('aligns matching index cues', () => {
+    const orig = [cue(0, 0, 1000, 'Hello'), cue(1, 1000, 2000, 'World')];
+    const trans = [cue(0, 0, 1000, '你好'), cue(1, 1000, 2000, '世界')];
+    const aligned = alignCues(orig, trans);
+    expect(aligned).toHaveLength(2);
+    expect(aligned[0]?.translatedCue?.content).toBe('你好');
+    expect(aligned[1]?.translatedCue?.content).toBe('世界');
+  });
+
+  it('aligns by overlapping timestamp when index differs', () => {
+    const orig = [cue(0, 500, 1500, 'Overlapping')];
+    const trans = [cue(99, 400, 1600, '重叠翻译')];
+    const aligned = alignCues(orig, trans);
+    expect(aligned[0]?.translatedCue?.content).toBe('重叠翻译');
   });
 });

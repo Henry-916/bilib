@@ -1,6 +1,12 @@
-import { TOOL_PREVIEW_CHARS, type ChatPortEvent, type Provider } from '@/core/messaging';
-import { windowCues, cuesToText, type Transcript } from '@/core/transcript';
-import { streamChat, type ChatMessage, type ToolCall, type ToolSchema } from './openai-compat';
+import { TOOL_PREVIEW_CHARS, type ChatAttachment, type ChatPortEvent, type Provider } from '@/core/messaging';
+import { cuesToText, type Transcript, windowCues } from '@/core/transcript';
+import {
+  streamChat,
+  type ChatMessage,
+  type ChatMessageContentPart,
+  type ToolCall,
+  type ToolSchema,
+} from './openai-compat';
 import {
   buildChapterMapPrompt,
   buildChapterReducePrompt,
@@ -12,17 +18,9 @@ import { TOOL_SCHEMAS, runTool, type ToolContext } from './tools';
 /** Stops a runaway loop from burning the user's credits on a stuck model. */
 const MAX_TOOL_ROUNDS = 6;
 
-/**
- * Everything MCP, behind an interface.
- *
- * The agent loop should not know how an MCP server is reached, and keeping the
- * dependency this way round means the loop stays testable without one.
- */
 export interface McpBridge {
-  /** Schemas to offer alongside the built-in tools. */
   schemas: ToolSchema[];
   owns: (name: string) => boolean;
-  /** True when this call has to be shown to the user first. */
   needsConfirm: (name: string) => boolean;
   describe: (name: string) => { display: string; write: boolean };
   call: (name: string, args: string) => Promise<string>;
@@ -45,20 +43,36 @@ export interface AgentDeps {
   }) => Promise<boolean>;
 }
 
+export type RunTurnResult = { status: 'complete' } | { status: 'failed' };
+
 /**
- * One user turn: stream a reply, execute any tool calls, repeat until the
- * model stops asking for tools. `history` is mutated in place so the caller
- * keeps the full conversation including tool traffic.
+ * Stream one user turn, execute tool calls, and repeat until the model gives a
+ * final answer. The user message is appended exactly once, even for image
+ * attachments; multimodal content is represented by one content-part array.
  */
 export async function runTurn(
   history: ChatMessage[],
   userText: string,
   deps: AgentDeps,
-): Promise<void> {
+  attachments?: ChatAttachment[],
+): Promise<RunTurnResult> {
   const { provider, prompt, tools, emit, signal, mcp } = deps;
   const schemas = mcp ? [...TOOL_SCHEMAS, ...mcp.schemas] : TOOL_SCHEMAS;
 
-  history.push({ role: 'user', content: userText });
+  if (attachments && attachments.length > 0) {
+    const parts: ChatMessageContentPart[] = [{ type: 'text', text: userText }];
+    for (const attachment of attachments) {
+      if (attachment.type === 'image') {
+        parts.push({
+          type: 'image_url',
+          image_url: { url: attachment.dataUrl, detail: 'auto' },
+        });
+      }
+    }
+    history.push({ role: 'user', content: parts });
+  } else {
+    history.push({ role: 'user', content: userText });
+  }
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     const messages: ChatMessage[] = [
@@ -80,11 +94,10 @@ export async function runTurn(
 
     if (completion.toolCalls.length === 0) {
       emit({ type: 'done' });
-      return;
+      return { status: 'complete' };
     }
 
-    // Run them in parallel and append every result in order — a dropped
-    // tool_result leaves the conversation in a state most gateways reject.
+    // Run calls in parallel, then append every result in provider order.
     const results = await Promise.all(
       completion.toolCalls.map(async (call) => {
         emit({
@@ -93,16 +106,19 @@ export async function runTurn(
           name: call.function.name,
           args: call.function.arguments,
         });
+
         try {
           const output = await execute(call, deps);
-          // Tools report their own failures as an `Error: ...` string so the
-          // model can recover; surface that as a failed step rather than a
-          // green tick the user has to read to distrust.
-          const ok = !output.startsWith('Error:');
-          emit({ type: 'tool-end', id: call.id, ok, preview: preview(output) });
+          emit({
+            type: 'tool-end',
+            id: call.id,
+            ok: !output.startsWith('Error:'),
+            preview: preview(output),
+          });
           return { call, output };
-        } catch (error) {
-          const output = `Error: ${(error as Error).message}`;
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : String(error);
+          const output = `Error: ${message}`;
           emit({ type: 'tool-end', id: call.id, ok: false, preview: output });
           return { call, output };
         }
@@ -123,12 +139,11 @@ export async function runTurn(
     type: 'error',
     message: `Stopped after ${MAX_TOOL_ROUNDS} rounds of tool calls without a final answer.`,
   });
+  return { status: 'failed' };
 }
 
-/** Window size for the map step — long enough to hold a topic, short enough
- * that a slow gateway still returns each one promptly. */
+/** Window size for the map step. */
 const CHAPTER_WINDOW_MS = 8 * 60 * 1000;
-
 /** How many map calls to have in flight at once. */
 const MAP_CONCURRENCY = 3;
 
@@ -136,43 +151,37 @@ export interface ChapterResult {
   raw: string;
 }
 
-/**
- * Map-reduce over the transcript to produce chapters plus a summary.
- * Separate from the chat loop: it is a one-shot command, and running it as a
- * chat turn would bury the transcript windows in the conversation history.
- */
+/** Map-reduce over the transcript to produce chapters plus a summary. */
 export async function summarize(
   transcript: Transcript,
   deps: Omit<AgentDeps, 'tools' | 'prompt'> & { language: string },
 ): Promise<ChapterResult> {
   const { provider, emit, signal, language } = deps;
   const windows = windowCues(transcript.cues, CHAPTER_WINDOW_MS);
-
   const mapped: string[] = new Array(windows.length).fill('');
   let next = 0;
   let finished = 0;
 
   emit({ type: 'progress', done: 0, total: windows.length });
 
-  const worker = async () => {
+  const worker = async (): Promise<void> => {
     for (;;) {
-      const i = next++;
-      if (i >= windows.length) return;
-      if (signal.aborted) return;
+      const index = next++;
+      if (index >= windows.length || signal.aborted) return;
 
       const completion = await streamChat(
         provider,
-        [{ role: 'user', content: buildChapterMapPrompt(cuesToText(windows[i]!)) }],
+        [{ role: 'user', content: buildChapterMapPrompt(cuesToText(windows[index]!)) }],
         [],
         { signal },
       );
-      mapped[i] = completion.content;
+      mapped[index] = completion.content;
       emit({ type: 'progress', done: ++finished, total: windows.length });
     }
   };
 
   await Promise.all(
-    Array.from({ length: Math.min(MAP_CONCURRENCY, windows.length) }, worker),
+    Array.from({ length: Math.min(MAP_CONCURRENCY, windows.length) }, () => worker()),
   );
 
   const completion = await streamChat(
@@ -186,25 +195,20 @@ export async function summarize(
   return { raw: completion.content };
 }
 
-/**
- * Routes one call: built-in tools run directly, MCP tools may need a yes first.
- */
+/** Route built-in tools directly and MCP tools through confirmation when needed. */
 async function execute(call: ToolCall, deps: AgentDeps): Promise<string> {
   const { mcp, confirm, tools } = deps;
   const { name, arguments: args } = call.function;
   if (!mcp?.owns(name)) return runTool(name, args, tools);
 
+  const description = mcp.describe(name);
   if (mcp.needsConfirm(name)) {
-    // No way to ask means no consent, so the call does not happen.
     const approved = confirm
-      ? await confirm({ id: call.id, name, args, ...mcp.describe(name) })
+      ? await confirm({ id: call.id, name, args, ...description })
       : false;
     if (!approved) {
-      // Say plainly that the *user* refused. Left to guess, the model treats it
-      // as a transient fault and tries again with different arguments, and the
-      // user has to refuse the same thing several times over.
       return (
-        `Error: 用户拒绝了这次「${mcp.describe(name).display}」调用。` +
+        `Error: 用户拒绝了这次「${description.display}」调用。` +
         '不要重试，也不要换个写法再来一次；把你打算做的事说给用户听，等他明确同意后再调用。'
       );
     }

@@ -49,6 +49,10 @@ export default defineContentScript({
           });
           return true;
 
+        case 'CS_CAPTURE_FRAME':
+          sendResponse(captureVideoFrame());
+          return false;
+
         default:
           return false;
       }
@@ -80,6 +84,34 @@ function findVideo(): HTMLVideoElement | null {
   );
   if (videos.length === 0) return null;
   return videos.sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0]!;
+}
+
+function captureVideoFrame(): { ok: boolean; dataUrl?: string; error?: string } {
+  const video = findVideo();
+  if (!video) return { ok: false, error: '未找到正在播放的视频' };
+
+  try {
+    const width = video.videoWidth || video.clientWidth;
+    const height = video.videoHeight || video.clientHeight;
+    if (!width || !height) return { ok: false, error: '视频尺寸无效' };
+
+    const maxDim = 1280;
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    const targetW = Math.round(width * scale);
+    const targetH = Math.round(height * scale);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return { ok: false, error: '无法创建画布上下文' };
+
+    ctx.drawImage(video, 0, 0, targetW, targetH);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    return { ok: true, dataUrl };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
 }
 
 function probeVideo(): PageVideo | null {

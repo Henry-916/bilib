@@ -1,18 +1,58 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { activeCueIndex, formatTimestamp } from '@/core/transcript';
-import { send, type FetchFailure, type Theme } from '@/core/messaging';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { searchTranscript } from '@/core/search';
+import {
+  send,
+  type ChatAttachment,
+  type FetchFailure,
+  type PromptPreset,
+  type Settings,
+  type Theme,
+} from '@/core/messaging';
+import type { KnowledgeChunk } from '@/core/repositories/knowledge';
+import {
+  activeCueIndex,
+  formatTimestamp,
+  type Cue,
+  type CueAlignment,
+  type Transcript,
+  type VideoInfo,
+  videoKey as makeVideoKey,
+} from '@/core/transcript';
+import {
+  downloadFile,
+  exportBilingualToMarkdown,
+  exportBilingualToSrt,
+  exportBilingualToTxt,
+  exportConversationMarkdown,
+  exportToJson,
+  exportToMarkdown,
+  exportToSrt,
+  exportToTxt,
+  exportToVtt,
+} from '@/core/export';
 import { useTheme } from '@/ui/useTheme';
-import { useVideoState } from './useVideoState';
-import { useChat, type ChatEntry, type ToolRun } from './useChat';
+import { ConversationDrawer } from './ConversationDrawer';
+import { MarkdownMessage } from './MarkdownMessage';
 import { useAsr } from './useAsr';
+import { useChat, type ChatEntry, type ToolRun } from './useChat';
+import { useConversations } from './useConversations';
+import { useTranslation } from './useTranslation';
+import { useVideoState } from './useVideoState';
 import {
   AlertCircleIcon,
   AudioWaveIcon,
+  BookIcon,
+  CameraIcon,
   CheckIcon,
   ChevronRightIcon,
+  CopyIcon,
+  DownloadIcon,
+  HistoryIcon,
   InfoIcon,
   MoonIcon,
+  PlusIcon,
   RefreshIcon,
+  SearchIcon,
   SendIcon,
   SettingsIcon,
   StopIcon,
@@ -20,45 +60,253 @@ import {
   SystemIcon,
   XIcon,
 } from './icons';
-import { MarkdownMessage } from './MarkdownMessage';
 
 type Tab = 'chat' | 'transcript';
-
 const TAB_LABEL: Record<Tab, string> = { chat: '对话', transcript: '字幕' };
+type ChatAction = (chat: ReturnType<typeof useChat>) => void;
+type PendingChatAction = {
+  action: ChatAction;
+  persistence: boolean | null;
+  videoKey: string | null;
+  sessionId: string | null;
+  rebindSession: boolean;
+  baselineEntries: number;
+  baselineError: string | null;
+};
+type InFlightChatAction = {
+  pending: PendingChatAction;
+  sessionId: string;
+  observedStreaming: boolean;
+};
 
 export function App() {
   const { tabId, state, loading, failure, refresh, fetchTranscript, seek } = useVideoState();
-  const chat = useChat();
   const asr = useAsr(refresh);
   const [theme, setTheme] = useTheme();
   const [tab, setTab] = useState<Tab>('chat');
   const [autoFetch, setAutoFetch] = useState(false);
   const [asrEnabled, setAsrEnabled] = useState(false);
+  const [saveHistory, setSaveHistory] = useState<boolean | null>(null);
+  const [quickPrompts, setQuickPrompts] = useState<PromptPreset[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
+  const attempted = useRef<string | null>(null);
+  const saveHistoryRef = useRef<boolean | null>(saveHistory);
+  const storageSaveHistoryRef = useRef<boolean | undefined>(undefined);
+  const pendingChatActionsRef = useRef<PendingChatAction[]>([]);
+  const flushingActionsRef = useRef(false);
+  const inFlightChatActionRef = useRef<InFlightChatAction | null>(null);
+  const [queuedActionVersion, setQueuedActionVersion] = useState(0);
+
+  saveHistoryRef.current = saveHistory;
+
+  useEffect(() => {
+    let active = true;
+    const onStorage = (changes: Record<string, chrome.storage.StorageChange>) => {
+      const nextSettings = changes.settings?.newValue as Partial<Settings> | undefined;
+      const nextSaveHistory = nextSettings?.chat?.saveHistory;
+      if (typeof nextSaveHistory !== 'boolean') return;
+      storageSaveHistoryRef.current = nextSaveHistory;
+      saveHistoryRef.current = nextSaveHistory;
+      setSaveHistory(nextSaveHistory);
+    };
+
+    chrome.storage.local.onChanged.addListener(onStorage);
+    void send({ type: 'GET_SETTINGS' })
+      .then((settings: Settings) => {
+        if (!active) return;
+        setAutoFetch(settings.autoFetchOnLoad);
+        setAsrEnabled(settings.asr.enabled);
+        if (storageSaveHistoryRef.current === undefined) {
+          setSaveHistory(settings.chat.saveHistory);
+        }
+        setQuickPrompts(settings.quickPrompts ?? []);
+      })
+      .catch((error: unknown) => {
+        if (active) console.error('[vsub] failed to load side panel settings', error);
+      });
+
+    return () => {
+      active = false;
+      chrome.storage.local.onChanged.removeListener(onStorage);
+    };
+  }, []);
+
+  const conversations = useConversations(
+    state.video,
+    saveHistory == null ? undefined : { saveHistory },
+  );
+  // Keep this call exactly once. Temporary conversation ids are valid chat
+  // session ids and allow useChat/background to retain in-memory history.
+  const chat = useChat(conversations.activeId, tabId);
+  const chatRef = useRef(chat);
+  chatRef.current = chat;
+  const activeConversationIdRef = useRef(conversations.activeId);
+  activeConversationIdRef.current = conversations.activeId;
+  const videoKey = state.video ? makeVideoKey(state.video) : null;
+  const videoKeyRef = useRef<string | null>(videoKey);
+  videoKeyRef.current = videoKey;
+  const previousVideoKeyRef = useRef(videoKey);
+  if (previousVideoKeyRef.current !== videoKey) {
+    previousVideoKeyRef.current = videoKey;
+    pendingChatActionsRef.current = pendingChatActionsRef.current.filter(
+      (pending) => pending.videoKey === videoKey,
+    );
+    inFlightChatActionRef.current = null;
+  }
+
+  const queueChatAction = useCallback(
+    (action: ChatAction) => {
+      pendingChatActionsRef.current.push({
+        action,
+        persistence: saveHistoryRef.current,
+        videoKey: videoKeyRef.current,
+        sessionId: activeConversationIdRef.current,
+        rebindSession: false,
+        baselineEntries: chatRef.current.entries.length,
+        baselineError: chatRef.current.error,
+      });
+      setQueuedActionVersion((version) => version + 1);
+    },
+    [],
+  );
+
+  const flushChatActions = useCallback(async () => {
+    if (flushingActionsRef.current || pendingChatActionsRef.current.length === 0) return;
+    flushingActionsRef.current = true;
+
+    const flush = async () => {
+      while (pendingChatActionsRef.current.length > 0) {
+        if (inFlightChatActionRef.current) return;
+        const pending = pendingChatActionsRef.current[0]!;
+        if (videoKeyRef.current !== pending.videoKey) {
+          pendingChatActionsRef.current.shift();
+          continue;
+        }
+        if (saveHistoryRef.current !== pending.persistence) {
+          pending.persistence = saveHistoryRef.current;
+          pending.sessionId = activeConversationIdRef.current;
+          pending.rebindSession = true;
+        } else if (
+          pending.sessionId !== null &&
+          activeConversationIdRef.current !== pending.sessionId &&
+          !pending.rebindSession
+        ) {
+          pendingChatActionsRef.current.shift();
+          continue;
+        }
+        const session = await conversations.ensureActive();
+        if (!session) return;
+        if (videoKeyRef.current !== pending.videoKey) {
+          pendingChatActionsRef.current.shift();
+          continue;
+        }
+        if (saveHistoryRef.current !== pending.persistence) {
+          // The action itself is still valid; only its persistence mode is
+          // stale. Rebind it to the current mode and retry the same FIFO head.
+          pending.persistence = saveHistoryRef.current;
+          pending.sessionId = activeConversationIdRef.current;
+          pending.rebindSession = true;
+          continue;
+        }
+        if (
+          pending.sessionId !== null &&
+          activeConversationIdRef.current !== pending.sessionId &&
+          !pending.rebindSession
+        ) {
+          pendingChatActionsRef.current.shift();
+          continue;
+        }
+        // Both activeId and ready are reactive. Returning here preserves the
+        // FIFO head; the effect runs again when the selected session finishes
+        // GET_CONVERSATION_MESSAGES instead of polling or dropping the action.
+        if (activeConversationIdRef.current !== session.id || !chatRef.current.ready) return;
+        if (chatRef.current.streaming) return;
+        if (pending.rebindSession || pending.sessionId === null) {
+          pending.sessionId = session.id;
+          pending.rebindSession = false;
+        }
+        pending.baselineEntries = chatRef.current.entries.length;
+        pending.baselineError = chatRef.current.error;
+        inFlightChatActionRef.current = { pending, sessionId: session.id, observedStreaming: false };
+        pending.action(chatRef.current);
+        return;
+      }
+    };
+    try {
+      await flush();
+    } finally {
+      flushingActionsRef.current = false;
+    }
+  }, [conversations.ensureActive, chat.ready]);
+
+  useEffect(() => {
+    const inFlight = inFlightChatActionRef.current;
+    if (inFlight) {
+      if (
+        videoKeyRef.current !== inFlight.pending.videoKey ||
+        activeConversationIdRef.current !== inFlight.sessionId
+      ) {
+        if (pendingChatActionsRef.current[0] === inFlight.pending) pendingChatActionsRef.current.shift();
+        inFlightChatActionRef.current = null;
+        setQueuedActionVersion((version) => version + 1);
+      } else {
+        if (chat.streaming) inFlight.observedStreaming = true;
+        const accepted =
+          chat.streaming ||
+          chat.entries.length > inFlight.pending.baselineEntries ||
+          chat.error !== inFlight.pending.baselineError;
+        if (accepted && !chat.streaming || inFlight.observedStreaming && !chat.streaming) {
+          if (pendingChatActionsRef.current[0] === inFlight.pending) pendingChatActionsRef.current.shift();
+          inFlightChatActionRef.current = null;
+          setQueuedActionVersion((version) => version + 1);
+        }
+      }
+    }
+    void flushChatActions();
+  }, [
+    flushChatActions,
+    conversations.activeId,
+    chat.ready,
+    chat.streaming,
+    chat.entries.length,
+    chat.error,
+    queuedActionVersion,
+    saveHistory,
+    videoKey,
+  ]);
+
+  const sendChat = useCallback(
+    (text: string, attachments?: ChatAttachment[]) => {
+      if (tabId == null) return;
+      void queueChatAction((currentChat) => currentChat.send(tabId, text, attachments));
+    },
+    [queueChatAction, tabId],
+  );
+
+  const summarizeChat = useCallback(() => {
+    if (tabId == null) return;
+    void queueChatAction((currentChat) => currentChat.summarize(tabId));
+  }, [queueChatAction, tabId]);
 
   const hasVideo = state.video != null;
 
   useEffect(() => {
-    void send({ type: 'GET_SETTINGS' }).then((s) => {
-      setAutoFetch(s.autoFetchOnLoad);
-      setAsrEnabled(s.asr.enabled);
-    });
-  }, []);
-
-  // Honour the "fetch automatically" setting: once per video, and only when
-  // nothing is cached and the last attempt did not already fail.
-  const attempted = useRef<string | null>(null);
-  useEffect(() => {
     const vid = state.video?.vid;
-    // tabId matters: fetchTranscript early-returns without it, and marking the
-    // video attempted before that would burn its one automatic try.
+    // Do not mark a video attempted until a usable tab id exists. A failure
+    // also stops this effect, allowing the user to retry explicitly.
     if (!autoFetch || !vid || tabId == null || state.transcript || loading || failure) return;
     if (attempted.current === vid) return;
     attempted.current = vid;
     void fetchTranscript();
-  }, [autoFetch, tabId, state.video?.vid, state.transcript, loading, failure, fetchTranscript]);
+  }, [autoFetch, failure, fetchTranscript, loading, state.transcript, state.video?.vid, tabId]);
+
+  const handleAskSelection = (text: string) => {
+    setTab('chat');
+    sendChat(`请结合视频上下文，解释这段字幕内容：\n"${text}"`);
+  };
 
   return (
-    <div className="flex h-screen flex-col bg-white text-sm text-neutral-900 dark:bg-neutral-900 dark:text-neutral-100">
+    <div className="relative flex h-screen flex-col bg-white text-sm text-neutral-900 dark:bg-neutral-900 dark:text-neutral-100">
       <header className="border-b border-neutral-200/80 px-3 py-2 dark:border-neutral-800">
         <div className="flex items-center justify-between gap-2">
           <div
@@ -70,12 +318,13 @@ export function App() {
           <div className="flex shrink-0 items-center gap-0.5">
             <ThemeToggle theme={theme} onChange={setTheme} />
             <button
+              type="button"
               className="flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
               title="打开设置"
               aria-label="打开设置"
               onClick={() => void chrome.runtime.openOptionsPage()}
             >
-              <SettingsIcon className="w-4 h-4" />
+              <SettingsIcon className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -88,18 +337,18 @@ export function App() {
           </span>
           <div className="ml-auto flex items-center gap-1.5">
             <button
+              type="button"
               className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-2 py-1 text-xs font-medium text-neutral-700 transition-colors hover:bg-neutral-200 disabled:opacity-40 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
               onClick={() => void fetchTranscript(state.transcript != null)}
               disabled={!hasVideo || loading}
               title={state.transcript ? '重新从当前视频抓取字幕' : '抓取当前视频字幕'}
             >
-              <RefreshIcon
-                className={`w-3 h-3 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`}
-              />
+              <RefreshIcon className={`h-3 w-3 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
               <span>{loading ? '加载中…' : state.transcript ? '重新抓取' : '抓取字幕'}</span>
             </button>
             {asrEnabled && (
               <button
+                type="button"
                 className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors disabled:opacity-40 ${
                   asr.running
                     ? 'bg-red-50 text-red-700 hover:bg-red-100 dark:bg-red-950/60 dark:text-red-300'
@@ -110,9 +359,7 @@ export function App() {
                 title="没有字幕的视频，用语音识别转一份出来"
               >
                 <AudioWaveIcon
-                  className={`w-3 h-3 ${
-                    asr.running ? 'animate-pulse text-red-500 motion-reduce:animate-none' : ''
-                  }`}
+                  className={`h-3 w-3 ${asr.running ? 'animate-pulse text-red-500 motion-reduce:animate-none' : ''}`}
                 />
                 <span>{asr.running ? '停止识别' : '语音识别'}</span>
               </button>
@@ -122,14 +369,11 @@ export function App() {
 
         {asr.error && <Note kind="error">{asr.error}</Note>}
         {asr.stage && <Note kind="info">{asr.stage}</Note>}
-
         {failure ? (
           <Note kind="error">{FAILURE_MESSAGE[failure]}</Note>
         ) : (
           state.video?.needLoginSubtitle &&
-          !state.transcript && (
-            <Note kind="warning">上次抓这个视频的字幕时需要登录 B 站。</Note>
-          )
+          !state.transcript && <Note kind="warning">上次抓这个视频的字幕时需要登录 B 站。</Note>
         )}
       </header>
 
@@ -139,6 +383,7 @@ export function App() {
             const active = tab === name;
             return (
               <button
+                type="button"
                 key={name}
                 role="tab"
                 aria-selected={active}
@@ -156,15 +401,79 @@ export function App() {
         </div>
       </nav>
 
+      {tab === 'chat' && (
+        <div className="flex items-center justify-between border-b border-neutral-200/80 px-3 py-1.5 dark:border-neutral-800">
+          <button
+            type="button"
+            onClick={() => setShowHistory(true)}
+            className="flex max-w-[200px] items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-neutral-700 transition hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+            title="查看历史会话"
+          >
+            <HistoryIcon className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+            <span className="truncate font-medium">
+              {conversations.activeConversation?.title || '新会话'}
+            </span>
+          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={chat.entries.length === 0}
+              onClick={() => {
+                if (chat.entries.length === 0) return;
+                const title = conversations.activeConversation?.title || '会话记录';
+                const safeTitle = title.replace(/[/\\?%*:|"<>]/g, '_');
+                const markdown = exportConversationMarkdown(
+                  { title, createdAt: conversations.activeConversation?.createdAt },
+                  chat.entries.map((entry) => ({ role: entry.role, content: entry.text })),
+                );
+                downloadFile(markdown, `${safeTitle}.md`, 'text/markdown;charset=utf-8');
+              }}
+              className="inline-flex items-center rounded-md px-1.5 py-1 text-xs text-neutral-500 hover:bg-neutral-100 disabled:opacity-30 dark:text-neutral-400 dark:hover:bg-neutral-800"
+              title="导出会话记录 (Markdown)"
+            >
+              <DownloadIcon className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void conversations.create()}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-blue-600 transition hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40"
+              title="新建会话"
+            >
+              <PlusIcon className="h-3.5 w-3.5" />
+              <span>新会话</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {tab === 'chat' ? (
-        <ChatPane chat={chat} tabId={tabId} onSeek={seek} hasTranscript={state.transcript != null} />
+        <ChatPane
+          chat={chat}
+          tabId={tabId}
+          onSeek={seek}
+          hasTranscript={state.transcript != null}
+          quickPrompts={quickPrompts}
+          onSend={sendChat}
+          onSummarize={summarizeChat}
+        />
       ) : (
         <TranscriptPane
+          video={state.video}
+          title={state.video?.title}
+          primaryLang={state.transcript?.lang}
           cues={state.transcript?.cues ?? asr.cues}
+          transcript={state.transcript}
           currentMs={state.currentMs}
           onSeek={seek}
+          onAskSelection={handleAskSelection}
         />
       )}
+
+      <ConversationDrawer
+        isOpen={showHistory}
+        onClose={() => setShowHistory(false)}
+        convs={conversations}
+      />
     </div>
   );
 }
@@ -175,17 +484,18 @@ const THEME_LABEL: Record<Theme, string> = { system: '跟随系统', light: '浅
 function ThemeToggle({ theme, onChange }: { theme: Theme; onChange: (next: Theme) => void }) {
   return (
     <button
+      type="button"
       className="flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
       title={`主题：${THEME_LABEL[theme]}，点击切换`}
       aria-label={`主题：${THEME_LABEL[theme]}`}
       onClick={() => onChange(THEME_CYCLE[theme])}
     >
       {theme === 'light' ? (
-        <SunIcon className="w-4 h-4" />
+        <SunIcon className="h-4 w-4" />
       ) : theme === 'dark' ? (
-        <MoonIcon className="w-4 h-4" />
+        <MoonIcon className="h-4 w-4" />
       ) : (
-        <SystemIcon className="w-4 h-4" />
+        <SystemIcon className="h-4 w-4" />
       )}
     </button>
   );
@@ -201,25 +511,24 @@ const FAILURE_MESSAGE: Record<FetchFailure, string> = {
 
 type NoteKind = 'error' | 'warning' | 'info';
 
-function Note({ children, kind = 'info' }: { children: React.ReactNode; kind?: NoteKind }) {
-  const styles: Record<NoteKind, { container: string; icon: JSX.Element }> = {
+function Note({ children, kind = 'info' }: { children: ReactNode; kind?: NoteKind }) {
+  const styles: Record<NoteKind, { container: string; icon: ReactNode }> = {
     error: {
       container:
         'border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300',
-      icon: <AlertCircleIcon className="w-3.5 h-3.5 shrink-0 text-red-500 dark:text-red-400" />,
+      icon: <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-red-500 dark:text-red-400" />,
     },
     warning: {
       container:
         'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-300',
-      icon: <InfoIcon className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />,
+      icon: <InfoIcon className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />,
     },
     info: {
       container:
         'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-300',
-      icon: <InfoIcon className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />,
+      icon: <InfoIcon className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />,
     },
   };
-
   const style = styles[kind];
   return (
     <div className={`mt-1.5 flex items-start gap-1.5 rounded-md border px-2 py-1 text-xs ${style.container}`}>
@@ -236,13 +545,20 @@ function ChatPane({
   tabId,
   onSeek,
   hasTranscript,
+  quickPrompts,
+  onSend,
+  onSummarize,
 }: {
   chat: ReturnType<typeof useChat>;
   tabId: number | null;
   onSeek: (ms: number) => void;
   hasTranscript: boolean;
+  quickPrompts: PromptPreset[];
+  onSend: (text: string, attachments?: ChatAttachment[]) => void;
+  onSummarize: () => void;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
+  const enabledPrompts = quickPrompts.filter((prompt) => prompt.enabled);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -253,101 +569,202 @@ function ChatPane({
       <div className="flex-1 space-y-3 overflow-y-auto p-3">
         {chat.entries.length === 0 && (
           <div className="space-y-3 p-2 text-neutral-500 dark:text-neutral-400">
-            <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/70 p-3 text-center dark:border-neutral-800 dark:bg-neutral-800/40">
-              <p className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
+            <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/70 p-4 text-center dark:border-neutral-800 dark:bg-neutral-800/40">
+              <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
                 关于这个视频，问点什么。
               </p>
               <p className="mt-1 text-[11px] text-neutral-400 dark:text-neutral-500">
                 支持精确定位、内容答疑、提取要点与章节总结
               </p>
               <button
+                type="button"
                 className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs font-medium text-neutral-700 shadow-sm transition-colors hover:bg-neutral-50 disabled:opacity-40 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
-                onClick={() => tabId != null && chat.summarize(tabId)}
-                disabled={!hasTranscript || tabId == null}
+                onClick={onSummarize}
+                disabled={!hasTranscript || tabId == null || chat.streaming}
               >
-                <span>总结成章节</span>
+                总结成章节
               </button>
+              <div className="mt-3.5 flex flex-wrap justify-center gap-1.5">
+                {enabledPrompts.map((prompt) => (
+                  <button
+                    type="button"
+                    key={prompt.id}
+                    className="inline-flex items-center rounded-lg border border-neutral-200 bg-white px-2.5 py-1 text-xs font-medium text-neutral-700 shadow-sm disabled:opacity-40 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
+                    onClick={() => runPrompt(chat, tabId, prompt, onSend, onSummarize)}
+                    disabled={!hasTranscript || tabId == null || chat.streaming}
+                  >
+                    {prompt.name}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         )}
 
-        {chat.entries.map((entry, i) => (
-          <Bubble key={i} entry={entry} onSeek={onSeek} onConfirm={chat.answerConfirm} />
+        {chat.entries.map((entry, index) => (
+          <Bubble key={`${entry.role}-${index}`} entry={entry} onSeek={onSeek} onConfirm={chat.answerConfirm} />
         ))}
 
         {chat.error && (
           <div className="flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
-            <AlertCircleIcon className="w-3.5 h-3.5 shrink-0 text-red-500" />
+            <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-red-500" />
             <span className="break-words">{chat.error}</span>
           </div>
         )}
         <div ref={bottomRef} />
       </div>
 
-      <ChatInput chat={chat} tabId={tabId} />
+      <ChatInput
+        chat={chat}
+        tabId={tabId}
+        quickPrompts={enabledPrompts}
+        onSend={onSend}
+        onSummarize={onSummarize}
+      />
     </div>
   );
+}
+
+function runPrompt(
+  chat: ReturnType<typeof useChat>,
+  tabId: number | null,
+  prompt: PromptPreset,
+  onSend: (text: string, attachments?: ChatAttachment[]) => void,
+  onSummarize: () => void,
+) {
+  if (tabId == null) return;
+  if (prompt.id === 'preset-summary') onSummarize();
+  else onSend(prompt.prompt);
 }
 
 function ChatInput({
   chat,
   tabId,
+  quickPrompts,
+  onSend,
+  onSummarize,
 }: {
   chat: ReturnType<typeof useChat>;
   tabId: number | null;
+  quickPrompts: PromptPreset[];
+  onSend: (text: string, attachments?: ChatAttachment[]) => void;
+  onSummarize: () => void;
 }) {
   const [draft, setDraft] = useState('');
+  const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
+  const [capturing, setCapturing] = useState(false);
 
-  const submit = () => {
-    if (!draft.trim() || tabId == null || chat.streaming) return;
-    chat.send(tabId, draft.trim());
-    setDraft('');
+  const captureFrame = async () => {
+    if (tabId == null || capturing) return;
+    setCapturing(true);
+    try {
+      const result = await send({ type: 'CAPTURE_FRAME', tabId });
+      if (result.ok) setAttachment({ type: 'image', dataUrl: result.dataUrl });
+    } catch (error) {
+      console.error('[vsub] frame capture failed', error);
+    } finally {
+      setCapturing(false);
+    }
   };
 
-  const canSubmit = draft.trim().length > 0 && tabId != null && !chat.streaming;
+  const submit = () => {
+    const text = draft.trim();
+    if ((!text && !attachment) || tabId == null || chat.streaming) return;
+    onSend(text || '请根据画面内容进行分析。', attachment ? [attachment] : undefined);
+    setDraft('');
+    setAttachment(null);
+  };
+
+  const canSubmit = (draft.trim().length > 0 || attachment != null) && tabId != null && !chat.streaming;
 
   return (
     <div className="border-t border-neutral-200/80 p-2 dark:border-neutral-800">
       <div className="relative rounded-2xl border border-neutral-200 bg-neutral-50/90 p-2 transition-all focus-within:border-blue-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500/20 dark:border-neutral-700/60 dark:bg-neutral-800/60 dark:focus-within:border-blue-500 dark:focus-within:bg-neutral-800">
+        {quickPrompts.length > 0 && !chat.streaming && (
+          <div className="mb-1.5 flex items-center gap-1 overflow-x-auto pb-0.5">
+            {quickPrompts.map((prompt) => (
+              <button
+                type="button"
+                key={prompt.id}
+                className="shrink-0 rounded-full border border-neutral-200 bg-white px-2 py-0.5 text-[10px] font-medium text-neutral-600 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
+                disabled={tabId == null}
+                onClick={() => runPrompt(chat, tabId, prompt, onSend, onSummarize)}
+              >
+                {prompt.name}
+              </button>
+            ))}
+          </div>
+        )}
+        {attachment && (
+          <div className="relative mb-1.5 inline-block">
+            <img
+              src={attachment.dataUrl}
+              alt="视频画面截图"
+              className="h-16 max-w-[120px] rounded-lg border border-neutral-200 object-cover dark:border-neutral-700"
+            />
+            <button
+              type="button"
+              onClick={() => setAttachment(null)}
+              className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-neutral-800 text-[10px] text-white"
+              title="移除截图"
+            >
+              ×
+            </button>
+          </div>
+        )}
         <textarea
           className="w-full resize-none bg-transparent pr-8 text-xs leading-relaxed text-neutral-800 placeholder:text-neutral-400 outline-none dark:text-neutral-100 dark:placeholder:text-neutral-500"
           rows={2}
           value={draft}
-          placeholder="问点关于这个视频的…"
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
+          placeholder="问点关于这个视频的，或截屏提问…"
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault();
               submit();
             }
           }}
         />
         <div className="flex items-center justify-between pt-1">
-          <span className="text-[10px] text-neutral-400 dark:text-neutral-500">
-            Enter 发送 · Shift+Enter 换行
-          </span>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] text-neutral-400 dark:text-neutral-500">
+              Enter 发送 · Shift+Enter 换行
+            </span>
+            <button
+              type="button"
+              onClick={() => void captureFrame()}
+              disabled={tabId == null || capturing}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-neutral-500 disabled:opacity-40"
+              title="截取当前播放的视频帧画面"
+            >
+              <CameraIcon className={`h-3 w-3 ${capturing ? 'animate-pulse text-blue-500' : ''}`} />
+              <span>{capturing ? '截图中…' : '截图'}</span>
+            </button>
+          </div>
           {chat.streaming ? (
             <button
-              className="flex h-6 w-6 items-center justify-center rounded-full bg-neutral-800 text-white transition-transform hover:bg-neutral-900 motion-safe:active:scale-95 motion-reduce:transform-none dark:bg-neutral-200 dark:text-neutral-900 dark:hover:bg-white"
+              type="button"
+              className="flex h-6 w-6 items-center justify-center rounded-full bg-neutral-800 text-white transition-transform hover:bg-neutral-900 dark:bg-neutral-200 dark:text-neutral-900"
               onClick={chat.abort}
               aria-label="停止"
               title="停止"
             >
-              <StopIcon className="w-2.5 h-2.5" />
+              <StopIcon className="h-2.5 w-2.5" />
             </button>
           ) : (
             <button
+              type="button"
               className={`flex h-6 w-6 items-center justify-center rounded-full transition-all ${
                 canSubmit
-                  ? 'bg-blue-600 text-white shadow-sm hover:bg-blue-500 motion-safe:active:scale-95 motion-reduce:transform-none'
-                  : 'bg-neutral-200 text-neutral-400 dark:bg-neutral-700 dark:text-neutral-500 cursor-not-allowed'
+                  ? 'bg-blue-600 text-white shadow-sm hover:bg-blue-500'
+                  : 'cursor-not-allowed bg-neutral-200 text-neutral-400 dark:bg-neutral-700 dark:text-neutral-500'
               }`}
               onClick={submit}
               disabled={!canSubmit}
               aria-label="发送"
               title="发送"
             >
-              <SendIcon className="w-3 h-3" />
+              <SendIcon className="h-3 w-3" />
             </button>
           )}
         </div>
@@ -369,27 +786,29 @@ function Bubble({
     return (
       <div className="text-right">
         <div className="inline-block max-w-[85%] break-words rounded-2xl rounded-br-sm bg-blue-600 px-3 py-2 text-left text-xs leading-relaxed text-white shadow-sm">
+          {entry.attachments?.map((attachment, index) => (
+            <img
+              key={index}
+              src={attachment.dataUrl}
+              alt="截图"
+              className="mb-1.5 max-h-32 rounded-lg border border-white/20 object-cover"
+            />
+          ))}
           {entry.text}
         </div>
       </div>
     );
   }
 
-  // Nothing has come back yet: the request is in flight.
   const idle = entry.pending && !entry.text && !entry.reasoning && entry.tools.length === 0;
-
   return (
     <div className="space-y-1.5">
       {entry.reasoning && <Reasoning text={entry.reasoning} answering={entry.text !== ''} />}
-
       {entry.tools.map((tool) => (
         <ToolStep key={tool.id} tool={tool} onConfirm={onConfirm} />
       ))}
-
       {entry.progress && entry.pending && <Progress {...entry.progress} />}
-
       {idle && <Waiting />}
-
       {entry.text && (
         <div className="inline-block max-w-[92%] break-words rounded-2xl rounded-tl-sm border border-neutral-200/70 bg-neutral-100 px-3 py-2 text-left text-xs leading-relaxed text-neutral-800 shadow-sm dark:border-neutral-700/50 dark:bg-neutral-800 dark:text-neutral-100">
           <MarkdownMessage content={entry.text} pending={entry.pending} onSeek={onSeek} />
@@ -403,42 +822,32 @@ function Waiting() {
   return (
     <div className="flex items-center gap-2 py-1 text-xs text-neutral-400 dark:text-neutral-500">
       <div className="flex items-center gap-1">
-        <span className="h-1.5 w-1.5 rounded-full bg-blue-500 animate-dot-1" />
-        <span className="h-1.5 w-1.5 rounded-full bg-blue-500 animate-dot-2" />
-        <span className="h-1.5 w-1.5 rounded-full bg-blue-500 animate-dot-3" />
+        <span className="h-1.5 w-1.5 animate-dot-1 rounded-full bg-blue-500" />
+        <span className="h-1.5 w-1.5 animate-dot-2 rounded-full bg-blue-500" />
+        <span className="h-1.5 w-1.5 animate-dot-3 rounded-full bg-blue-500" />
       </div>
       <span>正在思考…</span>
     </div>
   );
 }
 
-/**
- * Reasoning tokens.
- *
- * Open while they are the only thing happening, folded once the real answer
- * starts — the thought process is worth watching live but not worth scrolling
- * past afterwards. A manual toggle wins over both.
- */
 function Reasoning({ text, answering }: { text: string; answering: boolean }) {
   const [override, setOverride] = useState<boolean | null>(null);
   const open = override ?? !answering;
-
   const bodyRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     if (open) bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight });
-  }, [text, open]);
+  }, [open, text]);
 
   return (
     <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/80 text-xs dark:border-neutral-800 dark:bg-neutral-800/60">
       <button
+        type="button"
         className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
         onClick={() => setOverride(!open)}
       >
-        <ChevronRightIcon
-          className={`w-3.5 h-3.5 text-neutral-400 motion-safe:transition-transform motion-reduce:transition-none ${
-            open ? 'rotate-90' : ''
-          }`}
-        />
+        <ChevronRightIcon className={`h-3.5 w-3.5 text-neutral-400 ${open ? 'rotate-90' : ''}`} />
         <span className="font-medium">{answering ? '思考过程' : '正在思考…'}</span>
       </button>
       {open && (
@@ -453,7 +862,6 @@ function Reasoning({ text, answering }: { text: string; answering: boolean }) {
   );
 }
 
-/** One tool call: what was asked, and what came back. */
 function ToolStep({
   tool,
   onConfirm,
@@ -464,23 +872,19 @@ function ToolStep({
   const waiting = tool.status === 'confirm';
   const [open, setOpen] = useState(false);
 
-  // A call waiting for an answer opens itself: the arguments are the thing
-  // being consented to, and consenting to a folded-away blob is not consent.
-  // It stays open afterwards — collapsing it the instant the user clicks would
-  // hide what they just agreed to.
   useEffect(() => {
     if (waiting) setOpen(true);
   }, [waiting]);
 
   const statusIcon =
     tool.status === 'error' ? (
-      <XIcon className="w-3.5 h-3.5 text-red-500" />
+      <XIcon className="h-3.5 w-3.5 text-red-500" />
     ) : tool.status === 'running' ? (
-      <span className="h-2 w-2 rounded-full bg-blue-500 animate-pulse motion-reduce:animate-none" />
+      <span className="h-2 w-2 animate-pulse rounded-full bg-blue-500" />
     ) : waiting ? (
-      <AlertCircleIcon className="w-3.5 h-3.5 text-amber-500" />
+      <AlertCircleIcon className="h-3.5 w-3.5 text-amber-500" />
     ) : (
-      <CheckIcon className="w-3.5 h-3.5 text-emerald-500" />
+      <CheckIcon className="h-3.5 w-3.5 text-emerald-500" />
     );
 
   return (
@@ -492,6 +896,7 @@ function ToolStep({
       }`}
     >
       <button
+        type="button"
         className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left hover:bg-neutral-100/70 dark:hover:bg-neutral-800/60"
         onClick={() => setOpen(!open)}
       >
@@ -502,36 +907,30 @@ function ToolStep({
         <span className="truncate text-[11px] text-neutral-400 dark:text-neutral-500">
           {summarizeArgs(tool.args)}
         </span>
-        <span className="ml-auto shrink-0 text-neutral-400 dark:text-neutral-500">
-          <ChevronRightIcon
-            className={`w-3 h-3 motion-safe:transition-transform motion-reduce:transition-none ${
-              open ? 'rotate-90' : ''
-            }`}
-          />
-        </span>
+        <ChevronRightIcon className={`ml-auto h-3 w-3 ${open ? 'rotate-90' : ''}`} />
       </button>
-
       {open && (
         <div className="space-y-1.5 border-t border-neutral-200/60 px-2.5 py-2 font-mono text-xs leading-normal break-all dark:border-neutral-800">
           <Snippet label="参数" body={prettyJson(tool.args)} />
           {tool.preview != null && <Snippet label="结果" body={tool.preview} />}
         </div>
       )}
-
       {waiting && (
         <div className="border-t border-amber-200/80 p-2 dark:border-amber-800/80">
-          <p className="text-xs text-amber-900 leading-snug dark:text-amber-200">
+          <p className="text-xs leading-snug text-amber-900 dark:text-amber-200">
             {tool.write ? '这个调用会改动对方的数据，确定执行？' : '确定执行这个调用？'}
           </p>
           <div className="mt-2 flex items-center justify-end gap-2">
             <button
-              className="shrink-0 rounded-md border border-neutral-300 px-2.5 py-1 text-xs text-neutral-700 hover:bg-neutral-100 active:bg-neutral-200 dark:border-neutral-600 dark:text-neutral-300 dark:hover:bg-neutral-800"
+              type="button"
+              className="shrink-0 rounded-md border border-neutral-300 px-2.5 py-1 text-xs text-neutral-700 hover:bg-neutral-100 dark:border-neutral-600 dark:text-neutral-300 dark:hover:bg-neutral-800"
               onClick={() => onConfirm(tool.id, false)}
             >
               拒绝
             </button>
             <button
-              className="shrink-0 rounded-md bg-amber-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-amber-500 active:bg-amber-700"
+              type="button"
+              className="shrink-0 rounded-md bg-amber-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-amber-500"
               onClick={() => onConfirm(tool.id, true)}
             >
               允许
@@ -546,9 +945,7 @@ function ToolStep({
 function Snippet({ label, body }: { label: string; body: string }) {
   return (
     <div>
-      <div className="text-[10px] uppercase tracking-wide text-neutral-400 dark:text-neutral-500">
-        {label}
-      </div>
+      <div className="text-[10px] uppercase tracking-wide text-neutral-400 dark:text-neutral-500">{label}</div>
       <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-neutral-600 dark:text-neutral-300">
         {body}
       </pre>
@@ -556,32 +953,24 @@ function Snippet({ label, body }: { label: string; body: string }) {
   );
 }
 
-/** Map-reduce progress for the summarize command. */
 function Progress({ done, total }: { done: number; total: number }) {
   const pct = total === 0 ? 0 : Math.round((done / total) * 100);
   return (
     <div className="space-y-1 text-xs text-neutral-500 dark:text-neutral-400">
-      <div>
-        正在通读字幕 —— 第 {Math.min(done + 1, total)} 段，共 {total} 段
-      </div>
+      <div>正在通读字幕 —— 第 {Math.min(done + 1, total)} 段，共 {total} 段</div>
       <div className="h-1.5 overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-800">
-        <div
-          className="h-full rounded-full bg-blue-500 transition-all motion-reduce:transition-none"
-          style={{ width: `${pct}%` }}
-        />
+        <div className="h-full rounded-full bg-blue-500 transition-all" style={{ width: `${pct}%` }} />
       </div>
     </div>
   );
 }
 
-/** A one-line hint of what the model asked for, without expanding. */
 function summarizeArgs(raw: string): string {
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const values = Object.values(parsed).filter((v) => v !== '' && v != null);
+    const values = Object.values(parsed).filter((value) => value !== '' && value != null);
     return values.length === 0 ? '' : values.map(String).join(' → ');
   } catch {
-    // Arguments only ever arrive complete, but a truncated stream would land here.
     return raw.slice(0, 40);
   }
 }
@@ -593,8 +982,6 @@ function prettyJson(raw: string): string {
     return raw;
   }
 }
-
-
 
 /* ----------------------------------------------------------- transcript */
 
@@ -614,85 +1001,478 @@ function Switch({
           type="checkbox"
           role="switch"
           checked={checked}
-          onChange={(e) => onChange(e.target.checked)}
+          onChange={(event) => onChange(event.target.checked)}
           className="peer sr-only"
         />
-        <span className="h-4 w-7 rounded-full bg-neutral-300 transition-colors peer-checked:bg-blue-600 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500/40 dark:bg-neutral-700 dark:peer-checked:bg-blue-500" />
-        <span className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white motion-safe:transition-transform motion-reduce:transition-none peer-checked:translate-x-3 dark:bg-neutral-100" />
+        <span className="h-4 w-7 rounded-full bg-neutral-300 transition-colors peer-checked:bg-blue-600 dark:bg-neutral-700 dark:peer-checked:bg-blue-500" />
+        <span className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white transition-transform peer-checked:translate-x-3 dark:bg-neutral-100" />
       </span>
       <span className="text-xs text-neutral-600 dark:text-neutral-400">{label}</span>
     </label>
   );
 }
 
-function TranscriptPane({
+type TranscriptExportFormat = 'srt' | 'vtt' | 'txt' | 'md' | 'json' | 'bi-srt' | 'bi-md' | 'bi-txt';
+
+function ExportTranscriptMenu({
+  title,
+  video,
+  transcript,
   cues,
-  currentMs,
-  onSeek,
+  alignments,
+  primaryLang,
+  targetLang,
 }: {
-  cues: Array<{ idx: number; fromMs: number; content: string }>;
-  currentMs: number;
-  onSeek: (ms: number) => void;
+  title?: string;
+  video?: VideoInfo | null;
+  transcript?: Transcript | null;
+  cues: Cue[];
+  alignments: CueAlignment[];
+  primaryLang?: string;
+  targetLang?: string;
 }) {
-  const activeIdx = useMemo(
-    () => activeCueIndex(cues as never, currentMs),
-    [cues, currentMs],
-  );
-  const [follow, setFollow] = useState(true);
-  const activeRef = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (follow) activeRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  }, [activeIdx, follow]);
+    if (!open) return;
+    const close = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
 
-  if (cues.length === 0) {
-    return <p className="p-3 text-xs text-neutral-500 dark:text-neutral-400">还没有加载字幕。</p>;
-  }
+  const safeTitle = (title || 'transcript').replace(/[/\\?%*:|"<>]/g, '_');
+  const exportTranscript = transcript ?? {
+    tid: video?.tid ?? 'generic',
+    vid: video?.vid ?? '',
+    source: 'asr' as const,
+    lang: primaryLang || 'unknown',
+    cues,
+    fetchedAt: Date.now(),
+  };
+
+  const exportFile = (format: TranscriptExportFormat) => {
+    setOpen(false);
+    if (format === 'srt') downloadFile(exportToSrt(cues), `${safeTitle}.srt`, 'text/plain;charset=utf-8');
+    if (format === 'vtt') downloadFile(exportToVtt(cues), `${safeTitle}.vtt`, 'text/vtt;charset=utf-8');
+    if (format === 'txt') downloadFile(exportToTxt(cues), `${safeTitle}.txt`, 'text/plain;charset=utf-8');
+    if (format === 'md') {
+      downloadFile(exportToMarkdown(exportTranscript, { title, url: video?.url }), `${safeTitle}.md`, 'text/markdown;charset=utf-8');
+    }
+    if (format === 'json') {
+      downloadFile(exportToJson({ ...exportTranscript }, { title }), `${safeTitle}.json`, 'application/json;charset=utf-8');
+    }
+    if (format === 'bi-srt') {
+      downloadFile(exportBilingualToSrt(alignments), `${safeTitle}.bilingual.srt`, 'text/plain;charset=utf-8');
+    }
+    if (format === 'bi-txt') {
+      downloadFile(exportBilingualToTxt(alignments, true), `${safeTitle}.bilingual.txt`, 'text/plain;charset=utf-8');
+    }
+    if (format === 'bi-md') {
+      const bundle = {
+        primary: exportTranscript,
+        targetLang: targetLang || 'zh-CN',
+        alignments,
+      };
+      downloadFile(exportBilingualToMarkdown(bundle, { title, url: video?.url }), `${safeTitle}.bilingual.md`, 'text/markdown;charset=utf-8');
+    }
+  };
+
+  const options: Array<[TranscriptExportFormat, string]> = [
+    ['srt', 'SRT 字幕 (.srt)'],
+    ['vtt', 'VTT 字幕 (.vtt)'],
+    ['txt', '纯文本 (.txt)'],
+    ['md', 'Markdown (.md)'],
+    ['json', 'JSON 数据 (.json)'],
+  ];
+  const hasTranslation = alignments.some((alignment) => alignment.translatedCue);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center justify-between border-b border-neutral-200/80 px-3 py-1.5 dark:border-neutral-800">
-        <Switch checked={follow} onChange={setFollow} label="跟随播放" />
-        <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
-          共 {cues.length} 句
-        </span>
-      </div>
-      <div className="flex-1 overflow-y-auto">
-        {cues.map((cue) => {
-          const isActive = cue.idx === activeIdx;
-          return (
+    <div className="relative" ref={menuRef}>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-neutral-500"
+        title="导出字幕"
+      >
+        <DownloadIcon className="h-3.5 w-3.5" />
+        <span className="text-[11px]">导出</span>
+      </button>
+      {open && (
+        <div className="absolute right-0 top-full z-20 mt-1 w-36 rounded-lg border border-neutral-200 bg-white py-1 shadow-lg dark:border-neutral-700 dark:bg-neutral-800">
+          {options.map(([format, label]) => (
             <button
-              key={cue.idx}
-              ref={isActive ? activeRef : undefined}
-              className={`flex w-full items-start gap-2.5 px-3 py-1.5 text-left transition-colors hover:bg-neutral-100/80 dark:hover:bg-neutral-800/70 ${
-                isActive
-                  ? 'border-l-[3px] border-blue-600 bg-blue-50/70 dark:border-blue-400 dark:bg-blue-950/40'
-                  : 'border-l-[3px] border-transparent'
-              }`}
-              onClick={() => onSeek(cue.fromMs)}
+              type="button"
+              key={format}
+              onClick={() => exportFile(format)}
+              className="flex w-full items-center px-3 py-1.5 text-left text-xs hover:bg-neutral-100 dark:hover:bg-neutral-700"
             >
-              <span
-                className={`shrink-0 font-mono text-xs ${
-                  isActive
-                    ? 'font-semibold text-blue-600 dark:text-blue-400'
-                    : 'text-neutral-400 dark:text-neutral-500'
-                }`}
-              >
-                {formatTimestamp(cue.fromMs)}
-              </span>
-              <span
-                className={`text-xs leading-relaxed ${
-                  isActive
-                    ? 'font-medium text-neutral-900 dark:text-neutral-100'
-                    : 'text-neutral-700 dark:text-neutral-300'
-                }`}
-              >
-                {cue.content}
-              </span>
+              {label}
             </button>
-          );
-        })}
+          ))}
+          {hasTranslation && (
+            <>
+              <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
+              {(
+                [
+                  ['bi-srt', '双语 SRT (.srt)'],
+                  ['bi-md', '双语 Markdown (.md)'],
+                  ['bi-txt', '双语纯文本 (.txt)'],
+                ] as const
+              ).map(([format, label]) => (
+                <button
+                  type="button"
+                  key={format}
+                  onClick={() => exportFile(format)}
+                  className="flex w-full items-center px-3 py-1.5 text-left text-xs font-medium text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40"
+                >
+                  {label}
+                </button>
+              ))}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function HighlightedText({ text, matchIndices }: { text: string; matchIndices?: Array<[number, number]> }) {
+  if (!matchIndices?.length) return <span>{text}</span>;
+  const parts: ReactNode[] = [];
+  let last = 0;
+  matchIndices.forEach(([start, end], index) => {
+    if (start > last) parts.push(text.slice(last, start));
+    parts.push(
+      <mark key={index} className="rounded bg-amber-200 px-0.5 text-neutral-900">
+        {text.slice(start, end)}
+      </mark>,
+    );
+    last = end;
+  });
+  if (last < text.length) parts.push(text.slice(last));
+  return <span>{parts}</span>;
+}
+
+function TranscriptPane({
+  video,
+  title,
+  primaryLang,
+  cues,
+  transcript,
+  currentMs,
+  onSeek,
+  onAskSelection,
+}: {
+  video?: VideoInfo | null;
+  title?: string;
+  primaryLang?: string;
+  cues: Cue[];
+  transcript?: Transcript | null;
+  currentMs: number;
+  onSeek: (ms: number) => void;
+  onAskSelection?: (text: string) => void;
+}) {
+  const [query, setQuery] = useState('');
+  const [follow, setFollow] = useState(true);
+  const [selection, setSelection] = useState<string | null>(null);
+  const [selectionPos, setSelectionPos] = useState<{ x: number; y: number } | null>(null);
+  const [indexState, setIndexState] = useState<'idle' | 'indexing' | 'indexed' | 'error'>('idle');
+  const [knowledgeQuery, setKnowledgeQuery] = useState('');
+  const [knowledgeResults, setKnowledgeResults] = useState<Array<KnowledgeChunk & { score: number }>>([]);
+  const [knowledgeLoading, setKnowledgeLoading] = useState(false);
+  const activeRef = useRef<HTMLButtonElement>(null);
+  const translation = useTranslation(video ?? null, cues);
+  const activeIdx = useMemo(() => activeCueIndex(cues, currentMs), [cues, currentMs]);
+  const searchResults = useMemo(
+    () => (query.trim() ? searchTranscript(cues, query) : null),
+    [cues, query],
+  );
+  const searchMap = useMemo(() => {
+    if (!searchResults) return null;
+    return new Map(searchResults.map((result) => [result.cue.idx, result.matchIndices]));
+  }, [searchResults]);
+  const displayedCues = useMemo(
+    () => (searchResults ? searchResults.map((result) => result.cue) : cues),
+    [cues, searchResults],
+  );
+
+  useEffect(() => {
+    if (follow && !query.trim()) activeRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [activeIdx, follow, query]);
+
+  const indexKnowledge = async () => {
+    if (!video || cues.length === 0 || indexState === 'indexing') return;
+    setIndexState('indexing');
+    const effectiveTranscript: Transcript = transcript ?? {
+      tid: video.tid,
+      vid: video.vid,
+      source: 'asr',
+      lang: primaryLang || 'unknown',
+      cues,
+      fetchedAt: Date.now(),
+    };
+    try {
+      const result = await send({
+        type: 'INDEX_TRANSCRIPT',
+        video: { tid: video.tid, vid: video.vid },
+        title: title || video.title || '未命名视频',
+        transcript: effectiveTranscript,
+        url: video.url,
+      });
+      setIndexState(result.ok ? 'indexed' : 'error');
+    } catch {
+      setIndexState('error');
+    }
+    window.setTimeout(() => setIndexState('idle'), 3000);
+  };
+
+  const searchKnowledge = async () => {
+    const search = knowledgeQuery.trim();
+    if (!search || knowledgeLoading) return;
+    setKnowledgeLoading(true);
+    try {
+      setKnowledgeResults(await send({ type: 'SEARCH_KNOWLEDGE', query: search, limit: 8 }));
+    } catch (error) {
+      console.error('[vsub] knowledge search failed', error);
+      setKnowledgeResults([]);
+    } finally {
+      setKnowledgeLoading(false);
+    }
+  };
+
+  const handleMouseUp = () => {
+    const selected = window.getSelection();
+    const text = selected?.toString().trim();
+    const rect = selected?.rangeCount ? selected.getRangeAt(0).getBoundingClientRect() : null;
+    if (text && text.length > 1 && rect) {
+      setSelection(text);
+      setSelectionPos({ x: rect.left, y: rect.bottom + 4 });
+    } else {
+      setSelection(null);
+      setSelectionPos(null);
+    }
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" onMouseUp={handleMouseUp}>
+      <div className="border-b border-neutral-200/80 px-2 py-1.5 dark:border-neutral-800">
+        <div className="relative flex items-center">
+          <SearchIcon className="absolute left-2 h-3.5 w-3.5 text-neutral-400" />
+          <input
+            type="search"
+            className="w-full rounded-md border border-neutral-200 bg-neutral-50 py-1 pl-7 pr-7 text-xs outline-none dark:border-neutral-700 dark:bg-neutral-800"
+            placeholder="在字幕中搜索关键词…"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className="absolute right-2 text-neutral-400"
+              title="清除搜索"
+            >
+              <XIcon className="h-3 w-3" />
+            </button>
+          )}
+        </div>
       </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-neutral-200/80 px-3 py-1.5 dark:border-neutral-800">
+        <div className="flex items-center gap-2">
+          <Switch checked={follow} onChange={setFollow} label="跟随播放" />
+          {translation.translatedTranscript && (
+            <div className="flex rounded bg-neutral-100 p-0.5 dark:bg-neutral-800">
+              {(['original', 'translation', 'bilingual'] as const).map((mode) => (
+                <button
+                  type="button"
+                  key={mode}
+                  onClick={() => translation.setViewMode(mode)}
+                  className={`rounded px-1.5 py-0.5 text-[10px] ${
+                    translation.viewMode === mode
+                      ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-700 dark:text-neutral-100'
+                      : 'text-neutral-500'
+                  }`}
+                >
+                  {mode === 'original' ? '原文' : mode === 'translation' ? '译文' : '双语'}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          {translation.translating ? (
+            <div className="flex items-center gap-1 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] text-blue-600">
+              <RefreshIcon className="h-2.5 w-2.5 animate-spin" />
+              {translation.progress ? `${translation.progress.done}/${translation.progress.total}` : '翻译中…'}
+              <button type="button" onClick={translation.abortTranslate} title="取消翻译">
+                <XIcon className="h-2.5 w-2.5" />
+              </button>
+            </div>
+          ) : !translation.translatedTranscript ? (
+            <button
+              type="button"
+              onClick={() => translation.startTranslate('zh-CN')}
+              className="inline-flex items-center gap-1 rounded bg-blue-50 px-1.5 py-0.5 text-[11px] font-medium text-blue-600"
+              title="使用当前 AI 模型将字幕翻译为中文"
+              disabled={cues.length === 0}
+            >
+              AI 翻译
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => void indexKnowledge()}
+            disabled={indexState === 'indexing' || cues.length === 0}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium disabled:opacity-40"
+          >
+            <BookIcon className="h-3 w-3" />
+            {indexState === 'indexing' ? '存库中…' : indexState === 'indexed' ? '已存库' : indexState === 'error' ? '存库失败' : '存入库'}
+          </button>
+          <span className="text-[11px] text-neutral-400">
+            {searchResults ? `找到 ${searchResults.length} 处匹配` : `共 ${cues.length} 句`}
+          </span>
+          <ExportTranscriptMenu
+            title={title}
+            video={video}
+            transcript={transcript}
+            cues={cues}
+            alignments={translation.alignments}
+            primaryLang={primaryLang}
+            targetLang="zh-CN"
+          />
+        </div>
+      </div>
+
+      {translation.error && (
+        <div className="border-b border-red-200 bg-red-50 px-3 py-1 text-[11px] text-red-600">{translation.error}</div>
+      )}
+
+      <div className="border-b border-neutral-200/80 px-2 py-1.5 dark:border-neutral-800">
+        <form
+          className="flex items-center gap-1.5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void searchKnowledge();
+          }}
+        >
+          <BookIcon className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+          <input
+            type="search"
+            className="min-w-0 flex-1 rounded-md border border-neutral-200 bg-neutral-50 px-2 py-1 text-xs outline-none dark:border-neutral-700 dark:bg-neutral-800"
+            placeholder="搜索知识库…"
+            value={knowledgeQuery}
+            onChange={(event) => setKnowledgeQuery(event.target.value)}
+          />
+          <button
+            type="submit"
+            className="rounded-md bg-neutral-100 px-2 py-1 text-[11px] font-medium text-neutral-600 disabled:opacity-40 dark:bg-neutral-800 dark:text-neutral-300"
+            disabled={!knowledgeQuery.trim() || knowledgeLoading}
+          >
+            {knowledgeLoading ? '搜索中…' : '搜索'}
+          </button>
+        </form>
+        {knowledgeResults.length > 0 && (
+          <div className="mt-1.5 space-y-1">
+            {knowledgeResults.map((result) => (
+              <div key={result.id} className="rounded-md bg-neutral-50 px-2 py-1 text-[11px] dark:bg-neutral-800/70">
+                <div className="font-medium text-neutral-700 dark:text-neutral-200">
+                  {result.videoTitle} · {formatTimestamp(result.fromMs)}
+                </div>
+                <div className="mt-0.5 line-clamp-2 text-neutral-500 dark:text-neutral-400">{result.content}</div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {displayedCues.length === 0 ? (
+        <p className="flex-1 p-4 text-center text-xs text-neutral-400">
+          {cues.length === 0 ? '还没有加载字幕。' : `未找到包含 “${query}” 的字幕`}
+        </p>
+      ) : (
+        <div className="flex-1 overflow-y-auto">
+          {displayedCues.map((cue) => {
+            const isActive = cue.idx === activeIdx;
+            const translatedText = translation.alignments[cue.idx]?.translatedCue?.content;
+            const matches = searchMap?.get(cue.idx);
+            return (
+              <button
+                type="button"
+                key={cue.idx}
+                ref={isActive ? activeRef : undefined}
+                className={`flex w-full items-start gap-2.5 border-l-[3px] px-3 py-1.5 text-left transition-colors hover:bg-neutral-100/80 dark:hover:bg-neutral-800/70 ${
+                  isActive
+                    ? 'border-blue-600 bg-blue-50/70 dark:border-blue-400 dark:bg-blue-950/40'
+                    : 'border-transparent'
+                }`}
+                onClick={() => onSeek(cue.fromMs)}
+              >
+                <span
+                  className={`shrink-0 font-mono text-xs ${
+                    isActive ? 'font-semibold text-blue-600 dark:text-blue-400' : 'text-neutral-400 dark:text-neutral-500'
+                  }`}
+                >
+                  {formatTimestamp(cue.fromMs)}
+                </span>
+                <span
+                  className={`flex min-w-0 flex-1 flex-col text-xs leading-relaxed ${
+                    isActive ? 'font-medium text-neutral-900 dark:text-neutral-100' : 'text-neutral-700 dark:text-neutral-300'
+                  }`}
+                >
+                  {translation.viewMode === 'translation' && translatedText ? (
+                    translatedText
+                  ) : (
+                    <>
+                      <HighlightedText text={cue.content} matchIndices={matches} />
+                      {translation.viewMode === 'bilingual' && translatedText && (
+                        <span className="mt-0.5 text-[11px] text-neutral-500">{translatedText}</span>
+                      )}
+                    </>
+                  )}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {selection && selectionPos && (
+        <div
+          className="fixed z-30 flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-1 shadow-lg dark:border-neutral-700 dark:bg-neutral-800"
+          style={{
+            top: `${Math.min(selectionPos.y, window.innerHeight - 50)}px`,
+            left: `${Math.max(10, Math.min(selectionPos.x, window.innerWidth - 140))}px`,
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              onAskSelection?.(selection);
+              setSelection(null);
+              setSelectionPos(null);
+            }}
+            className="rounded px-2 py-0.5 text-xs font-medium text-blue-600"
+          >
+            提问
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard.writeText(selection);
+              setSelection(null);
+              setSelectionPos(null);
+            }}
+            className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs text-neutral-600"
+          >
+            <CopyIcon className="h-3 w-3" />
+            复制
+          </button>
+        </div>
+      )}
     </div>
   );
 }

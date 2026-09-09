@@ -6,6 +6,7 @@ import {
   type Transcript,
 } from '@/core/transcript';
 import { sendToTab } from '@/core/messaging';
+import { searchKnowledgeChunks, getKnowledgeChunk } from '@/core/repositories/knowledge';
 import type { ToolSchema } from './openai-compat';
 
 /**
@@ -79,6 +80,38 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         type: 'object',
         properties: { to: { type: 'string', description: 'Timestamp to jump to.' } },
         required: ['to'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_knowledge',
+      description:
+        'Search across all saved video transcripts in the user personal knowledge base. Returns relevant chunks with video title, timestamps and text. Use this for cross-video questions or questions not answered by the current video.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Keywords or concept to search for across videos.' },
+          limit: { type: 'integer', description: 'Maximum chunks to return (default 5).' },
+        },
+        required: ['query'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_knowledge_chunk',
+      description: 'Get the full content of a specific knowledge chunk by its chunk ID.',
+      parameters: {
+        type: 'object',
+        properties: {
+          chunk_id: { type: 'string', description: 'The unique ID of the chunk.' },
+        },
+        required: ['chunk_id'],
         additionalProperties: false,
       },
     },
@@ -161,6 +194,38 @@ export async function runTool(
       if (ms == null) return 'Error: "to" must look like "mm:ss" or "hh:mm:ss".';
       await sendToTab(ctx.tabId, { type: 'CS_SEEK', ms });
       return `Jumped to ${formatTimestamp(ms)}.`;
+    }
+
+    case 'search_knowledge': {
+      const query = String(args['query'] ?? '').trim();
+      if (!query) return 'Error: query is required.';
+      const asked = Math.floor(Number(args['limit']));
+      const limit = Number.isFinite(asked) && asked > 0 ? Math.min(asked, 15) : 5;
+      const hits = await searchKnowledgeChunks(query, limit);
+      if (hits.length === 0) {
+        return `No knowledge base chunks matched "${query}".`;
+      }
+      return JSON.stringify(
+        hits.map((h) => ({
+          chunk_id: h.id,
+          video_title: h.videoTitle,
+          time_range: `${formatTimestamp(h.fromMs)} - ${formatTimestamp(h.toMs)}`,
+          content: h.content,
+        })),
+      );
+    }
+
+    case 'get_knowledge_chunk': {
+      const chunkId = String(args['chunk_id'] ?? '').trim();
+      if (!chunkId) return 'Error: chunk_id is required.';
+      const chunk = await getKnowledgeChunk(chunkId);
+      if (!chunk) return `Error: chunk "${chunkId}" not found.`;
+      return JSON.stringify({
+        chunk_id: chunk.id,
+        video_title: chunk.videoTitle,
+        time_range: `${formatTimestamp(chunk.fromMs)} - ${formatTimestamp(chunk.toMs)}`,
+        content: chunk.content,
+      });
     }
 
     default:

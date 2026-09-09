@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
 import { runTool, type ToolContext } from './tools';
 import type { Cue, Transcript } from '@/core/transcript';
@@ -144,5 +145,15 @@ describe('runTool', () => {
   it('reports unparseable arguments and unknown tools as errors', async () => {
     expect(await runTool('search_transcript', '{oops', ctx())).toMatch(/^Error:/);
     expect(await runTool('no_such_tool', '{}', ctx())).toMatch(/^Error:/);
+  });
+
+  it('searches knowledge base chunks', async () => {
+    const out = await runTool('search_knowledge', '{"query":"machine learning"}', ctx());
+    expect(typeof out).toBe('string');
+  });
+
+  it('requires chunk_id for get_knowledge_chunk', async () => {
+    const out = await runTool('get_knowledge_chunk', '{}', ctx());
+    expect(out).toContain('Error: chunk_id is required');
   });
 });

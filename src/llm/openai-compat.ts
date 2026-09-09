@@ -1,17 +1,14 @@
 import type { Provider } from '@/core/messaging';
 
-/**
- * Minimal OpenAI-compatible `chat/completions` client.
- *
- * Written against `fetch` rather than a vendor SDK: the extension targets
- * whatever compatible endpoint the user configures, and an SDK would add
- * bundle weight plus assumptions (Node streams, its own retry policy) that do
- * not hold inside a service worker.
- */
+/** Minimal OpenAI-compatible `chat/completions` client. */
+
+export type ChatMessageContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } };
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
-  content: string | null;
+  content: string | ChatMessageContentPart[] | null;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
   name?: string;
@@ -34,14 +31,13 @@ export interface ToolSchema {
 
 export interface StreamHandlers {
   onDelta?: (text: string) => void;
-  /** Chain-of-thought tokens, where the provider streams them separately. */
+  /** Reasoning tokens, where the provider streams them separately. */
   onReasoning?: (text: string) => void;
   signal?: AbortSignal;
 }
 
 export interface Completion {
   content: string;
-  /** Empty unless the model is a reasoning model and the gateway exposes it. */
   reasoning: string;
   toolCalls: ToolCall[];
   finishReason: string | null;
@@ -63,7 +59,7 @@ export async function streamChat(
   tools: ToolSchema[],
   handlers: StreamHandlers = {},
 ): Promise<Completion> {
-  const res = await fetch(`${provider.baseURL.replace(/\/+$/, '')}/chat/completions`, {
+  const response = await fetch(`${provider.baseURL.replace(/\/+$/, '')}/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -78,33 +74,25 @@ export async function streamChat(
     signal: handlers.signal,
   });
 
-  if (!res.ok || !res.body) {
-    throw new LlmError(await describeError(res), res.status);
+  if (!response.ok || !response.body) {
+    throw new LlmError(await describeError(response), response.status);
   }
 
-  return consumeStream(res.body, handlers);
+  return consumeStream(response.body, handlers);
 }
 
-async function describeError(res: globalThis.Response): Promise<string> {
-  const text = await res.text().catch(() => '');
+async function describeError(response: globalThis.Response): Promise<string> {
+  const text = await response.text().catch(() => '');
   try {
     const body = JSON.parse(text) as { error?: { message?: string } };
     if (body.error?.message) return body.error.message;
   } catch {
-    /* fall through to the raw body */
+    // Fall through to the raw response body.
   }
-  return text.slice(0, 300) || `HTTP ${res.status}`;
+  return text.slice(0, 300) || `HTTP ${response.status}`;
 }
 
-/**
- * Assembles one completion out of the SSE stream.
- *
- * The subtle part is `tool_calls`: they arrive as fragments keyed by `index`,
- * and `function.arguments` is a *string* delivered a few characters at a time.
- * Parsing before the stream ends yields malformed JSON, so fragments are
- * concatenated here and parsed only by the caller, once.
- */
-/** Distinguishes synthetic tool-call ids between streams; see below. */
+/** Distinguishes synthetic tool-call ids between separate streams. */
 let streamCounter = 0;
 
 async function consumeStream(
@@ -121,8 +109,8 @@ async function consumeStream(
   let finishReason: string | null = null;
   const partial = new Map<number, ToolCall>();
 
-  const handleEvent = (event: string) => {
-    for (const line of event.split('\n')) {
+  const handleEvent = (event: string): void => {
+    for (const line of event.split(/\r?\n/)) {
       if (!line.startsWith('data:')) continue;
       const data = line.slice(5).trim();
       if (data === '[DONE]') continue;
@@ -131,7 +119,7 @@ async function consumeStream(
       try {
         parsed = JSON.parse(data) as StreamChunk;
       } catch {
-        continue; // keep-alive comment or a provider-specific stray line
+        continue;
       }
 
       const choice = parsed.choices?.[0];
@@ -144,9 +132,6 @@ async function consumeStream(
         handlers.onDelta?.(text);
       }
 
-      // No standard field for this yet: DeepSeek and its clones use
-      // `reasoning_content`, OpenRouter uses `reasoning`. Some gateways send an
-      // object there rather than a string, so only strings are accepted.
       const thought = choice.delta?.reasoning_content ?? choice.delta?.reasoning;
       if (typeof thought === 'string' && thought !== '') {
         reasoning += thought;
@@ -154,15 +139,15 @@ async function consumeStream(
       }
 
       for (const fragment of choice.delta?.tool_calls ?? []) {
-        const slot = partial.get(fragment.index) ?? {
+        const call = partial.get(fragment.index) ?? {
           id: '',
           type: 'function' as const,
           function: { name: '', arguments: '' },
         };
-        if (fragment.id) slot.id = fragment.id;
-        if (fragment.function?.name) slot.function.name = fragment.function.name;
-        if (fragment.function?.arguments) slot.function.arguments += fragment.function.arguments;
-        partial.set(fragment.index, slot);
+        if (fragment.id) call.id = fragment.id;
+        if (fragment.function?.name) call.function.name = fragment.function.name;
+        if (fragment.function?.arguments) call.function.arguments += fragment.function.arguments;
+        partial.set(fragment.index, call);
       }
     }
   };
@@ -173,15 +158,12 @@ async function consumeStream(
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
 
-      // SSE events are separated by a blank line; a chunk can split one in half.
-      const events = buffer.split('\n\n');
+      // SSE events are separated by a blank line; a network chunk may split one.
+      const events = buffer.split(/\r?\n\r?\n/);
       buffer = events.pop() ?? '';
       for (const event of events) handleEvent(event);
     }
 
-    // Flush. Not every provider terminates the last event with a blank line,
-    // and that final event is the one carrying finish_reason and the tail of
-    // the tool-call arguments — dropping it truncates the JSON.
     buffer += decoder.decode();
     if (buffer.trim() !== '') handleEvent(buffer);
   } finally {
@@ -189,21 +171,13 @@ async function consumeStream(
   }
 
   const toolCalls = [...partial.entries()]
-    .sort(([a], [b]) => a - b)
-    // Not every gateway sends an id. It is the only handle the agent loop and
-    // the UI have on an individual call, so give the ones that lack it a
-    // synthetic one rather than letting several share the empty string.
-    //
-    // The counter is per stream, not per call: a tool round is one request, so
-    // an index alone would hand round two the same `call_0` as round one — the
-    // panel would then key two steps alike and match the wrong one's result.
-    .map(([index, call]) => (call.id === '' ? { ...call, id: `call_${streamId}_${index}` } : call))
+    .sort(([left], [right]) => left - right)
+    .map(([index, call]) =>
+      call.id === '' ? { ...call, id: `call_${streamId}_${index}` } : call,
+    )
     .filter((call) => call.function.name !== '');
 
-  // Some gateways omit finish_reason entirely; infer it so the agent loop
-  // does not stop with tool calls left unexecuted.
   if (!finishReason && toolCalls.length > 0) finishReason = 'tool_calls';
-
   return { content, reasoning, toolCalls, finishReason };
 }
 

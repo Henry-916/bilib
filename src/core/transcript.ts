@@ -31,69 +31,122 @@ export interface VideoInfo {
   url: string;
   title: string;
   durationMs: number;
-  /** Bilibili returns an empty subtitle list when signed out; distinguish that
-   * from "this video genuinely has no subtitles" so the UI can say which. */
+  /** Bilibili returns an empty subtitle list when signed out. */
   needLoginSubtitle?: boolean;
 }
 
-export const videoKey = (tid: Tid, vid: string) => `${tid}:${vid}`;
+export interface VideoRef {
+  tid: Tid;
+  vid: string;
+}
+
+/** A stable reference to one transcript revision. */
+export interface TranscriptRef {
+  video: VideoRef;
+  revisionId: string;
+  lang: string;
+  source: TranscriptSource;
+  contentHash?: string;
+}
+
+/** A stable reference to a cue used by chat, export, or knowledge features. */
+export interface CueRef {
+  transcriptRevisionId?: string;
+  cueId: string;
+  fromMs: number;
+  toMs: number;
+}
+
+export interface CueAlignment {
+  cueIdx: number;
+  originalCue: Cue;
+  translatedCue?: Cue;
+}
+
+export interface TranscriptBundle {
+  primary: Transcript;
+  translation?: Transcript;
+  targetLang?: string;
+  alignments?: CueAlignment[];
+}
+
+/** Build the storage and conversation key for a video. */
+export function videoKey(tid: Tid, vid: string): string;
+export function videoKey(video: VideoRef): string;
+export function videoKey(refOrTid: Tid | VideoRef, vid?: string): string {
+  if (typeof refOrTid === 'string') {
+    if (vid === undefined) throw new Error('video id is required');
+    return `${refOrTid}:${vid}`;
+  }
+  return `${refOrTid.tid}:${refOrTid.vid}`;
+}
+
+export function toVideoRef(info: { tid: Tid; vid: string }): VideoRef {
+  return { tid: info.tid, vid: info.vid };
+}
+
+export function makeCueId(cue: { fromMs: number; toMs: number; idx?: number }): string {
+  return `${cue.fromMs}_${cue.toMs}_${cue.idx ?? 0}`;
+}
 
 /** Renumber cues and drop empties. Every parser ends with this. */
 export function normalizeCues(raw: Array<Omit<Cue, 'idx'>>): Cue[] {
   return raw
-    .map((c) => ({ ...c, content: c.content.trim() }))
-    .filter((c) => c.content.length > 0 && c.toMs > c.fromMs)
+    .map((cue) => ({ ...cue, content: cue.content.trim() }))
+    .filter((cue) => cue.content.length > 0 && cue.toMs > cue.fromMs)
     .sort((a, b) => a.fromMs - b.fromMs)
-    .map((c, i) => ({ ...c, idx: i }));
+    .map((cue, idx) => ({ ...cue, idx }));
 }
 
-/** `12345` -> `"00:12"`, `3723000` -> `"1:02:03"`. Used for prompts and UI. */
+/** `12345` -> `"00:12"`, `3723000` -> `"1:02:03"`. */
 export function formatTimestamp(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  const mm = h > 0 ? String(m).padStart(2, '0') : String(m).padStart(2, '0');
-  return h > 0 ? `${h}:${mm}:${String(s).padStart(2, '0')}` : `${mm}:${String(s).padStart(2, '0')}`;
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const mm = String(minutes).padStart(2, '0');
+  const ss = String(seconds).padStart(2, '0');
+  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
 /** Inverse of formatTimestamp; accepts `mm:ss` and `hh:mm:ss`. */
 export function parseTimestamp(text: string): number | null {
-  const m = /^(?:(\d+):)?(\d{1,2}):(\d{2})$/.exec(text.trim());
-  if (!m) return null;
-  const [, h, mm, ss] = m;
-  return ((Number(h ?? 0) * 60 + Number(mm)) * 60 + Number(ss)) * 1000;
+  const match = /^(?:(\d+):)?(\d{1,2}):(\d{2})$/.exec(text.trim());
+  if (!match) return null;
+
+  const [, hours, minutes, seconds] = match;
+  return ((Number(hours ?? 0) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000;
 }
 
 export function cuesInRange(cues: Cue[], fromMs: number, toMs: number): Cue[] {
-  return cues.filter((c) => c.toMs > fromMs && c.fromMs < toMs);
+  return cues.filter((cue) => cue.toMs > fromMs && cue.fromMs < toMs);
 }
 
 /** Index of the cue covering `ms`, else the last one that started before it. */
 export function activeCueIndex(cues: Cue[], ms: number): number {
-  let lo = 0;
-  let hi = cues.length - 1;
+  let low = 0;
+  let high = cues.length - 1;
   let best = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (cues[mid]!.fromMs <= ms) {
-      best = mid;
-      lo = mid + 1;
+
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    if (cues[middle]!.fromMs <= ms) {
+      best = middle;
+      low = middle + 1;
     } else {
-      hi = mid - 1;
+      high = middle - 1;
     }
   }
+
   return best;
 }
 
-/**
- * Split cues into windows of at most `windowMs`, never breaking a cue.
- * Feeds the map step of summary/chapter generation.
- */
+/** Split cues into windows of at most `windowMs`, never breaking a cue. */
 export function windowCues(cues: Cue[], windowMs: number): Cue[][] {
   const out: Cue[][] = [];
   let current: Cue[] = [];
   let anchor = cues[0]?.fromMs ?? 0;
+
   for (const cue of cues) {
     if (current.length > 0 && cue.toMs - anchor > windowMs) {
       out.push(current);
@@ -102,27 +155,40 @@ export function windowCues(cues: Cue[], windowMs: number): Cue[][] {
     }
     current.push(cue);
   }
+
   if (current.length > 0) out.push(current);
   return out;
 }
 
 export function cuesToText(cues: Cue[], withTimestamps = true): string {
   return cues
-    .map((c) => (withTimestamps ? `[${formatTimestamp(c.fromMs)}] ${c.content}` : c.content))
+    .map((cue) => (withTimestamps ? `[${formatTimestamp(cue.fromMs)}] ${cue.content}` : cue.content))
     .join('\n');
 }
 
-/**
- * Rough token estimate. Deliberately crude — it only has to decide
- * "inline the whole transcript" vs "make the model retrieve it".
- * CJK runs ~1 token/char, latin ~1 token per 4 chars.
- */
+/** Rough token estimate used for deciding whether to inline a transcript. */
 export function estimateTokens(text: string): number {
   let cjk = 0;
-  for (const ch of text) {
-    const code = ch.codePointAt(0)!;
+  for (const character of text) {
+    const code = character.codePointAt(0)!;
     if (code >= 0x3000 && code <= 0x9fff) cjk++;
   }
-  const rest = text.length - cjk;
-  return Math.ceil(cjk + rest / 4);
+  return Math.ceil(cjk + (text.length - cjk) / 4);
+}
+
+/** Align translated cues by index first, then by overlapping timestamps. */
+export function alignCues(primaryCues: Cue[], translationCues?: Cue[]): CueAlignment[] {
+  if (!translationCues || translationCues.length === 0) {
+    return primaryCues.map((cue) => ({ cueIdx: cue.idx, originalCue: cue }));
+  }
+
+  const translatedByIndex = new Map<number, Cue>();
+  for (const cue of translationCues) translatedByIndex.set(cue.idx, cue);
+
+  return primaryCues.map((cue) => {
+    const translated =
+      translatedByIndex.get(cue.idx) ??
+      translationCues.find((candidate) => candidate.toMs > cue.fromMs && candidate.fromMs < cue.toMs);
+    return { cueIdx: cue.idx, originalCue: cue, translatedCue: translated };
+  });
 }

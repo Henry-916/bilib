@@ -1,24 +1,46 @@
 import {
   ASR_PORT,
   CHAT_PORT,
+  TRANSLATE_PORT,
   type AsrPortCommand,
   type AsrPortEvent,
+  type ChatAttachment,
   type ChatPortCommand,
   type ChatPortEvent,
   type PageMessage,
   type PageVideo,
   type Request,
+  type TranslatePortCommand,
+  type TranslatePortEvent,
   type VideoState,
 } from '@/core/messaging';
 import {
-  getActiveProvider,
   getSettings,
   loadTranscript,
   loadVideoInfo,
   saveTranscript,
   saveVideoInfo,
   setSettings,
+  updateSettings,
+  clearTranscriptCache,
 } from '@/core/storage';
+import { dbClear, STORES } from '@/core/db';
+import * as conversationRepository from '@/core/repositories/conversations';
+import {
+  clearTranscriptsFromDB,
+  getTranscriptsStats,
+  loadTranscriptFromDB,
+  saveTranscriptToDB,
+} from '@/core/repositories/transcripts';
+import {
+  clearKnowledgeBase,
+  deleteKnowledgeDocument,
+  getKnowledgeStats,
+  indexVideoTranscript,
+  listKnowledgeDocuments,
+  searchKnowledgeChunks,
+} from '@/core/repositories/knowledge';
+import { batchTranslate } from '@/core/translation';
 import { capture, clearSniffedPayloads, recordSniffedPayload } from '@/capture';
 import { injectionMatches, SUPPORTED_MATCHES } from '@/core/sites';
 import { runTurn, summarize } from '@/llm/agent';
@@ -26,33 +48,31 @@ import { repairHistory, trimHistory } from '@/llm/history';
 import * as asr from '@/asr/session';
 import * as mcp from '@/mcp/client';
 import { CALLBACK_PATH, completeAuthorize } from '@/mcp/oauth';
-import type { ChatMessage } from '@/llm/openai-compat';
+import type { ChatMessage, ToolSchema } from '@/llm/openai-compat';
 
 /**
  * Service worker: message router, capture orchestrator, and agent host.
  *
- * MV3 evicts this worker aggressively, so nothing that must survive a request
- * is kept in module scope — only the sniffed subtitle payloads, which are
- * cheap to rebuild by reloading the page. Anything durable goes to
- * chrome.storage.local. Playback position is read from the tab on demand
- * rather than pushed on a timer, which would keep this worker alive forever.
+ * Durable state belongs in chrome.storage.local or IndexedDB. The only state
+ * kept here is the cheap, per-port in-memory chat history and the sniffed page
+ * payloads used by capture.
  */
 
 export default defineBackground(() => {
   chrome.runtime.onInstalled.addListener(() => {
     void registerInjectedScript();
   });
+
   chrome.runtime.onStartup.addListener(() => {
     void registerInjectedScript();
   });
 
-  // The site list is a setting, so the registration has to follow it. Storage
-  // events are the only notification that survives this worker being evicted
-  // between the options page saving and anything else happening.
   chrome.storage.local.onChanged.addListener((changes) => {
-    if (!changes['settings']) return;
-    const before = (changes['settings'].oldValue as { extraSites?: string[] } | undefined)?.extraSites ?? [];
-    const after = (changes['settings'].newValue as { extraSites?: string[] } | undefined)?.extraSites ?? [];
+    if (!changes.settings) return;
+    const before =
+      (changes.settings.oldValue as { extraSites?: string[] } | undefined)?.extraSites ?? [];
+    const after =
+      (changes.settings.newValue as { extraSites?: string[] } | undefined)?.extraSites ?? [];
     if (JSON.stringify(before) !== JSON.stringify(after)) void registerInjectedScript();
   });
 
@@ -60,47 +80,31 @@ export default defineBackground(() => {
     .setPanelBehavior({ openPanelOnActionClick: true })
     .catch((error) => console.error('[vsub] sidePanel behaviour', error));
 
-  // A navigation invalidates everything we captured for that tab.
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if (changeInfo.url) clearSniffedPayloads(tabId);
-  });
 
-  // Watches the address bar of the OAuth tab for the redirect back.
-  //
-  // Registered here — which is top level for the worker, run again on every
-  // restart — rather than inside the connect handler: a listener added from
-  // inside an async call is lost the moment the worker is evicted, and the
-  // user would authorize with nobody left to catch the code.
-  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     const url = changeInfo.url;
-    // Cheap gate: almost every tab update stops here without touching storage.
-    // Matched on the path itself rather than anywhere in the URL — a perfectly
-    // ordinary page carrying `?next=/vsub-mcp-oauth` is not our callback, and
-    // navigating it away would be someone else's page vanishing.
     if (!url || !isCallbackUrl(url)) return;
 
     void completeAuthorize(url).then((result) => {
-      // Not ours after all: no pending request, or a callback from a different
-      // authorization. Leave the tab alone.
       if (!result.ok && result.noPending) return;
       if (!result.ok) console.warn('[vsub/mcp] authorization failed', result.error);
       const page = result.ok
         ? 'oauth-callback.html?status=ok'
         : `oauth-callback.html?status=error&message=${encodeURIComponent(result.error)}`;
-      // The extension navigating to its own page is allowed; only web-initiated
-      // navigations into extension pages are blocked.
-      chrome.tabs.update(tabId, { url: chrome.runtime.getURL(page) }).catch(() => {
-        // The user may have closed the tab already.
+      void chrome.tabs.update(tabId, { url: chrome.runtime.getURL(page) }).catch(() => {
+        // The user may have closed the authorization tab already.
       });
     });
   });
+
   chrome.tabs.onRemoved.addListener((tabId) => clearSniffedPayloads(tabId));
 
   chrome.runtime.onMessage.addListener((message: RouterMessage, sender, sendResponse) => {
-    // Returning true keeps the response channel open for the async work below.
+    // The handler is asynchronous, so keep the one-shot response channel open.
     void handleMessage(message, sender).then(sendResponse, (error: unknown) => {
       console.error('[vsub] handler failed', message.type, error);
-      sendResponse({ ok: false, error: String(error) });
+      sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) });
     });
     return true;
   });
@@ -108,13 +112,13 @@ export default defineBackground(() => {
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name === CHAT_PORT) attachChatPort(port);
     if (port.name === ASR_PORT) attachAsrPort(port);
+    if (port.name === TRANSLATE_PORT) attachTranslatePort(port);
   });
 });
 
 type RouterMessage =
   | Request
   | { type: 'PAGE_EVENT'; payload: PageMessage }
-  /** A recorded slice from the offscreen document. */
   | { type: 'ASR_SLICE'; index: number; startedAt: number; mimeType: string; base64: string };
 
 async function handleMessage(
@@ -170,16 +174,9 @@ async function handleMessage(
 
       const settings = await getSettings();
       const result = await capture(message.tabId, page, settings.language);
-
-      // The flag describes the video, not this one attempt, so both outcomes
-      // write it: signing in and fetching successfully has to clear it again.
-      // It is also written unconditionally rather than only over an existing
-      // record — the first fetch is exactly when the panel has nothing else to
-      // go on, so dropping it there defeats the purpose.
       const stored = await loadVideoInfo(page.tid, page.vid);
       await saveVideoInfo({
         ...stored,
-        // The page is the fresher source for everything except the flag.
         tid: page.tid,
         vid: page.vid,
         url: page.url,
@@ -188,7 +185,10 @@ async function handleMessage(
         needLoginSubtitle: !result.ok && result.reason === 'login-required',
       });
 
-      if (result.ok) await saveTranscript(result.transcript);
+      if (result.ok) {
+        await saveTranscript(result.transcript);
+        await saveTranscriptToDB(result.transcript);
+      }
       return result;
     }
 
@@ -202,6 +202,123 @@ async function handleMessage(
     case 'SET_SETTINGS':
       await setSettings(message.settings);
       return { ok: true };
+
+    case 'UPDATE_SETTINGS':
+      return updateSettings(message.patch);
+
+    case 'TEST_PROVIDER': {
+      try {
+        const url = `${message.provider.baseURL.replace(/\/+$/, '')}/chat/completions`;
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${message.provider.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: message.provider.model,
+            messages: [{ role: 'user', content: 'hi' }],
+            max_tokens: 5,
+          }),
+        });
+        if (!response.ok) {
+          const text = await response.text().catch(() => '');
+          return {
+            ok: false,
+            error: `HTTP ${response.status}: ${text.slice(0, 100) || response.statusText}`,
+          };
+        }
+        return { ok: true };
+      } catch (error: unknown) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    }
+
+    case 'GET_CONVERSATIONS':
+      return conversationRepository.listConversations(message.videoKey);
+
+    case 'GET_CONVERSATION_MESSAGES':
+      return conversationRepository.listMessages(message.conversationId);
+
+    case 'CREATE_CONVERSATION':
+      return conversationRepository.createConversation({ video: message.video, title: message.title });
+
+    case 'UPDATE_CONVERSATION':
+      return conversationRepository.updateConversation(message.conversationId, message.patch);
+
+    case 'DELETE_CONVERSATION':
+      await conversationRepository.deleteConversation(message.conversationId);
+      return { ok: true };
+
+    case 'GET_TRANSLATION':
+      return loadTranscriptFromDB(message.videoRef, undefined, message.targetLang);
+
+    case 'CAPTURE_FRAME': {
+      try {
+        const contentResult = await chrome.tabs
+          .sendMessage(message.tabId, { type: 'CS_CAPTURE_FRAME' })
+          .catch(() => null);
+        if (contentResult?.ok && contentResult.dataUrl) {
+          return { ok: true, dataUrl: contentResult.dataUrl };
+        }
+
+        const tab = await chrome.tabs.get(message.tabId);
+        const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {
+          format: 'jpeg',
+          quality: 85,
+        });
+        return { ok: true, dataUrl };
+      } catch (error: unknown) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    }
+
+    case 'INDEX_TRANSCRIPT': {
+      try {
+        const document = await indexVideoTranscript(
+          message.video,
+          message.title,
+          message.transcript,
+          message.url,
+        );
+        return { ok: true, document };
+      } catch (error: unknown) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    }
+
+    case 'GET_KNOWLEDGE_DOCUMENTS':
+      return listKnowledgeDocuments();
+
+    case 'DELETE_KNOWLEDGE_DOCUMENT':
+      await deleteKnowledgeDocument(message.documentId);
+      return { ok: true };
+
+    case 'SEARCH_KNOWLEDGE':
+      return searchKnowledgeChunks(message.query, message.limit);
+
+    case 'GET_STORAGE_USAGE': {
+      const [conversationStats, transcriptStats, knowledgeStats] = await Promise.all([
+        conversationRepository.getConversationStats(),
+        getTranscriptsStats(),
+        getKnowledgeStats(),
+      ]);
+      return {
+        transcriptsCount: transcriptStats.transcriptsCount,
+        conversationsCount: conversationStats.conversationsCount,
+        messagesCount: conversationStats.messagesCount,
+        knowledgeDocumentsCount: knowledgeStats.documentsCount,
+        knowledgeChunksCount: knowledgeStats.chunksCount,
+        estimatedBytes:
+          conversationStats.conversationsCount * 500 +
+          conversationStats.messagesCount * 1000 +
+          transcriptStats.transcriptsCount * 10000 +
+          knowledgeStats.chunksCount * 1500,
+      };
+    }
+
+    case 'CLEAR_STORAGE_DATA':
+      return clearStorageData(message.target);
 
     case 'MCP_CONNECT':
       return mcp.connect(message.server);
@@ -218,6 +335,45 @@ async function handleMessage(
 
     default:
       return { ok: false };
+  }
+}
+
+/**
+ * Clear only the requested durable data. In particular, this never touches
+ * settings, provider keys, MCP configuration/tokens, or OAuth state.
+ */
+export async function clearStorageData(
+  target: 'transcripts' | 'conversations' | 'knowledge' | 'all',
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const operations: Promise<void>[] = [];
+
+    if (target === 'transcripts' || target === 'all') {
+      operations.push(
+        clearTranscriptsFromDB(),
+        clearTranscriptCache({ removeVideoMetadata: target === 'all' }),
+      );
+    }
+
+    if (target === 'conversations' || target === 'all') {
+      // Clearing stores directly also removes soft-deleted conversations and
+      // messages whose parent conversation no longer exists.
+      operations.push(dbClear(STORES.conversations), dbClear(STORES.messages));
+    }
+
+    if (target === 'knowledge' || target === 'all') {
+      operations.push(clearKnowledgeBase());
+    }
+
+    const results = await Promise.allSettled(operations);
+    const failure = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
+    if (failure) throw failure.reason;
+
+    return { ok: true };
+  } catch (error: unknown) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -244,35 +400,19 @@ async function probe(tabId: number): Promise<PageVideo | null> {
   }
 }
 
-/**
- * Registers the capture scripts for the sites they are allowed on.
- *
- * The MAIN-world hook has to be registered at runtime rather than declared in
- * the manifest: it patches `fetch` and `XMLHttpRequest` in the page's own
- * realm, and the set of sites it may do that on is a user setting.
- *
- * The ISOLATED content script is declared statically for YouTube and Bilibili
- * (see `content.ts`); a second, runtime registration extends it to the sites
- * the user added. Both scripts refuse to initialise twice, so an overlap
- * between the two registrations is harmless.
- */
+/** Register the MAIN-world network hook and any user-configured site script. */
 async function registerInjectedScript(): Promise<void> {
   const hookId = 'vsub-injected';
   const contentId = 'vsub-content-extra';
-
   const settings = await getSettings();
   const matches = injectionMatches(settings.extraSites);
-  const extras = matches.filter((m) => !(SUPPORTED_MATCHES as readonly string[]).includes(m));
+  const extras = matches.filter((match) => !(SUPPORTED_MATCHES as readonly string[]).includes(match));
 
-  // One id at a time: Chrome rejects the whole call if any id in it is not
-  // currently registered, which would leave the hook registered against its
-  // old match list — silently, since the register below then fails on a
-  // duplicate id.
   for (const id of [hookId, contentId]) {
     try {
       await chrome.scripting.unregisterContentScripts({ ids: [id] });
     } catch {
-      // Not registered — the first install, or no extra sites last time.
+      // The script was not registered yet.
     }
   }
 
@@ -282,8 +422,6 @@ async function registerInjectedScript(): Promise<void> {
       js: ['injected.js'],
       matches,
       runAt: 'document_start',
-      // Embedded players live in iframes, and the hook has to be inside the
-      // frame that makes the request.
       allFrames: true,
       world: 'MAIN',
     },
@@ -306,21 +444,14 @@ async function registerInjectedScript(): Promise<void> {
   }
 }
 
-/* ---------------------------------------------------------------- asr port */
+/* --------------------------------------------------------------------- ASR */
 
-/**
- * Speech recognition, over its own port.
- *
- * A port rather than a one-shot message for the same reason chat uses one: a
- * run takes minutes, and an open port is what stops MV3 from evicting the
- * worker in the middle of it.
- */
 function attachAsrPort(port: chrome.runtime.Port): void {
   const emit = (event: AsrPortEvent) => {
     try {
       port.postMessage(event);
     } catch {
-      // Panel closed; the disconnect handler stops the run.
+      // The panel may have closed.
     }
   };
 
@@ -331,18 +462,21 @@ function attachAsrPort(port: chrome.runtime.Port): void {
     }
 
     void (async () => {
-      const page = await probe(command.tabId);
-      if (!page) {
-        emit({ type: 'error', message: '这个标签页上没找到视频。' });
-        return;
+      try {
+        const page = await probe(command.tabId);
+        if (!page) {
+          emit({ type: 'error', message: '这个标签页上没找到视频。' });
+          return;
+        }
+
+        const settings = await getSettings();
+        await asr.start(command.tabId, page, settings, (event) => {
+          if (event.type === 'done') void saveTranscript(event.transcript);
+          emit(event);
+        });
+      } catch (error: unknown) {
+        emit({ type: 'error', message: error instanceof Error ? error.message : String(error) });
       }
-      const settings = await getSettings();
-      await asr.start(command.tabId, page, settings, (event) => {
-        // Recognised subtitles are worth keeping whether or not the panel is
-        // still open, so they are saved here rather than by the panel.
-        if (event.type === 'done') void saveTranscript(event.transcript);
-        emit(event);
-      });
     })();
   });
 
@@ -351,47 +485,141 @@ function attachAsrPort(port: chrome.runtime.Port): void {
   });
 }
 
-/* --------------------------------------------------------------- chat port */
+/* --------------------------------------------------------------- translation */
+
+function attachTranslatePort(port: chrome.runtime.Port): void {
+  let abortController: AbortController | null = null;
+
+  const emit = (event: TranslatePortEvent) => {
+    try {
+      port.postMessage(event);
+    } catch {
+      // The panel may have closed.
+    }
+  };
+
+  port.onMessage.addListener((command: TranslatePortCommand) => {
+    if (command.type === 'abort') {
+      abortController?.abort();
+      abortController = null;
+      return;
+    }
+
+    abortController?.abort();
+    abortController = new AbortController();
+    const signal = abortController.signal;
+
+    void (async () => {
+      try {
+        const settings = await getSettings();
+        const provider =
+          settings.providers.find((candidate) => candidate.id === settings.activeProviderId) ??
+          settings.providers[0] ??
+          null;
+        if (!provider) {
+          emit({ type: 'error', message: '未配置或启用 AI 服务商，请先在设置中配置。' });
+          return;
+        }
+
+        const transcript = await batchTranslate(
+          provider,
+          command.videoRef,
+          command.cues,
+          command.targetLang,
+          {
+            signal,
+            onProgress: (done, total) => emit({ type: 'progress', done, total }),
+          },
+        );
+
+        await saveTranscriptToDB(transcript);
+        emit({ type: 'done', transcript });
+      } catch (error: unknown) {
+        if (signal.aborted) return;
+        emit({
+          type: 'error',
+          message: `翻译失败: ${error instanceof Error ? error.message : String(error)}`,
+        });
+      } finally {
+        if (abortController?.signal === signal) abortController = null;
+      }
+    })();
+  });
+
+  port.onDisconnect.addListener(() => {
+    abortController?.abort();
+    abortController = null;
+  });
+}
+
+/* -------------------------------------------------------------------- chat */
+
+type ChatCommand = Extract<ChatPortCommand, { type: 'send' | 'summarize' }>;
 
 function attachChatPort(port: chrome.runtime.Port): void {
   const history: ChatMessage[] = [];
   let controller: AbortController | null = null;
-  /**
-   * Which turn owns `history`.
-   *
-   * Aborting does not stop `runTurn` where it stands: it may be suspended
-   * awaiting a tool — an MCP call can take seconds — and when it resumes it
-   * carries on appending. Without an owner check it would write `tool` messages
-   * into the array the *next* turn is already using, and its cleanup would then
-   * trim away that turn's own messages.
-   */
   let generation = 0;
+  let attachedSessionId: string | null = null;
+  let attachSequence = 0;
+  let restoration: Promise<void> = Promise.resolve();
 
   const emit = (event: ChatPortEvent) => {
     try {
       port.postMessage(event);
     } catch {
-      // Panel closed mid-stream; the disconnect handler aborts the request.
+      // The panel may have closed during a stream.
     }
   };
 
-  // MCP calls that are waiting for the user to say yes. The port is what keeps
-  // this worker alive while they wait, which is the whole reason the prompt
-  // lives in the panel rather than in a popup window.
   const awaitingConfirm = new Map<string, (ok: boolean) => void>();
 
   const settleAll = () => {
-    for (const [, answer] of awaitingConfirm) answer(false);
+    for (const answer of awaitingConfirm.values()) answer(false);
     awaitingConfirm.clear();
   };
 
-  const confirm = (call: { id: string; name: string; display: string; args: string; write: boolean }) =>
+  const confirm = (call: {
+    id: string;
+    name: string;
+    display: string;
+    args: string;
+    write: boolean;
+  }) =>
     new Promise<boolean>((resolve) => {
       awaitingConfirm.set(call.id, resolve);
       emit({ type: 'tool-confirm', ...call });
     });
 
   port.onMessage.addListener((command: ChatPortCommand) => {
+    if (command.type === 'attach') {
+      const sequence = ++attachSequence;
+      const switchingSession =
+        attachedSessionId !== null && attachedSessionId !== command.sessionId;
+      attachedSessionId = command.sessionId;
+
+      if (switchingSession) {
+        settleAll();
+        controller?.abort();
+        controller = null;
+        generation++;
+      }
+
+      restoration = conversationRepository
+        .listMessages(command.sessionId)
+        .then((storedMessages) => {
+          if (sequence !== attachSequence || attachedSessionId !== command.sessionId) return;
+          const restored = storedMessages
+            .filter((message) => message.role === 'user' || message.role === 'assistant')
+            .map((message) => ({ role: message.role, content: message.content }) as ChatMessage);
+          rewrite(history, restored);
+        })
+        .catch((error) => {
+          console.error('[vsub] failed to restore chat history', error);
+        });
+      return;
+    }
+
     if (command.type === 'confirm') {
       const answer = awaitingConfirm.get(command.id);
       awaitingConfirm.delete(command.id);
@@ -400,34 +628,97 @@ function attachChatPort(port: chrome.runtime.Port): void {
     }
 
     if (command.type === 'abort') {
-      // Anything still waiting was part of the turn being abandoned.
       settleAll();
       controller?.abort();
+      generation++;
       return;
     }
 
+    if (
+      attachedSessionId !== null &&
+      command.sessionId !== undefined &&
+      command.sessionId !== attachedSessionId
+    ) {
+      return;
+    }
+
+    // A new command owns a new controller and generation immediately. The
+    // actual model call waits for any in-flight session restoration below.
     settleAll();
     controller?.abort();
-    controller = new AbortController();
-
+    const turnController = new AbortController();
+    controller = turnController;
     const mine = ++generation;
-    void runCommand(command, history, emit, controller.signal, confirm, () => mine === generation);
+    const sequence = attachSequence;
+    const sessionId = attachedSessionId;
+
+    void (async () => {
+      await restoration;
+      if (
+        mine !== generation ||
+        sequence !== attachSequence ||
+        sessionId !== attachedSessionId ||
+        (attachedSessionId !== null &&
+          command.sessionId !== undefined &&
+          command.sessionId !== attachedSessionId)
+      ) {
+        return;
+      }
+
+      await runCommand(
+        command,
+        history,
+        emit,
+        turnController.signal,
+        confirm,
+        () => mine === generation,
+      );
+    })().catch((error: unknown) => {
+      // runCommand handles model and persistence errors itself. This catches a
+      // failure in the restoration gate or another unexpected wrapper error.
+      if (error instanceof Error && error.name === 'AbortError') return;
+      emit({ type: 'error', message: error instanceof Error ? error.message : String(error) });
+    });
   });
 
   port.onDisconnect.addListener(() => {
-    // A closed panel cannot consent to anything.
     settleAll();
     controller?.abort();
+    generation++;
   });
 }
 
-/** Replaces a history's contents while keeping the array the callers hold. */
+/** Replace a history in place so all owners keep the same array reference. */
 function rewrite(history: ChatMessage[], next: ChatMessage[]): void {
-  if (next !== history) history.splice(0, history.length, ...next);
+  history.splice(0, history.length, ...next);
+}
+
+type ConditionalTitleRepository = typeof conversationRepository & {
+  updateConversationTitleIfDefault?: (conversationId: string, title: string) => Promise<unknown>;
+};
+
+const repositoryWithOptionalTitle =
+  conversationRepository as ConditionalTitleRepository;
+
+type RunTurnOutcome = { status: 'complete' | 'failed' } | void;
+type RunTurnInvoker = (
+  history: ChatMessage[],
+  userText: string,
+  deps: Parameters<typeof runTurn>[2],
+  attachments?: ChatAttachment[],
+) => Promise<RunTurnOutcome>;
+
+// Keep this router compatible with both the original three-argument agent and
+// the result-returning agent. The cast is intentionally local: background.ts
+// must not own or duplicate the model-loop implementation.
+const invokeRunTurn = runTurn as unknown as RunTurnInvoker;
+
+function isFailedRunTurnOutcome(value: RunTurnOutcome): value is { status: 'failed' } {
+  return Boolean(value && typeof value === 'object' && value.status === 'failed');
 }
 
 async function runCommand(
-  command: Extract<ChatPortCommand, { tabId: number }>,
+  command: ChatCommand,
   history: ChatMessage[],
   emit: (event: ChatPortEvent) => void,
   signal: AbortSignal,
@@ -438,23 +729,114 @@ async function runCommand(
     args: string;
     write: boolean;
   }) => Promise<boolean>,
-  /** False once a later command has taken over the history. */
   owns: () => boolean,
 ): Promise<void> {
-  // Declared out here so the abort handler can salvage it. Null until the turn
-  // actually starts, which is what tells the handler there is nothing to save.
+  const turnId = command.turnId ?? crypto.randomUUID();
+  const userText = command.type === 'summarize' ? '把这个视频总结成章节。' : command.text;
+  const attachments = command.type === 'send' ? command.attachments : undefined;
+
   let working: ChatMessage[] | null = null;
+  let assistantText = '';
+  let reasoningText = '';
+  let terminalPersistenceAttempted = false;
+  let persistenceFailed = false;
+  let saveHistory = false;
+  let autoTitle = false;
+
+  const wrappedEmit = (event: ChatPortEvent) => {
+    if (event.type === 'delta') assistantText += event.text;
+    if (event.type === 'reasoning') reasoningText += event.text;
+    emit({ ...event, sessionId: command.sessionId, turnId });
+  };
+
+  const persistMessage = async (
+    message: Parameters<typeof conversationRepository.saveMessage>[0],
+  ): Promise<boolean> => {
+    if (!saveHistory || !command.sessionId) return true;
+    try {
+      const persisted = await conversationRepository.saveMessage(message);
+      // Older repository test doubles return void. Only an explicit false
+      // means that the session was not a valid durable conversation.
+      if (persisted === false) {
+        persistenceFailed = true;
+        return false;
+      }
+      return true;
+    } catch (error: unknown) {
+      persistenceFailed = true;
+      console.error('[vsub] failed to persist chat message', error);
+      return false;
+    }
+  };
+
+  const persistTerminal = async (
+    status: 'complete' | 'interrupted' | 'failed',
+  ): Promise<void> => {
+    if (terminalPersistenceAttempted) return;
+    terminalPersistenceAttempted = true;
+
+    await persistMessage({
+      id: crypto.randomUUID(),
+      conversationId: command.sessionId ?? '',
+      turnId,
+      role: 'assistant',
+      content: assistantText,
+      reasoning: reasoningText || undefined,
+      status,
+      createdAt: Date.now(),
+    });
+
+    if (
+      status === 'complete' &&
+      saveHistory &&
+      !persistenceFailed &&
+      autoTitle &&
+      command.sessionId
+    ) {
+      const title = userText.trim().slice(0, 24);
+      const updateTitle = repositoryWithOptionalTitle.updateConversationTitleIfDefault;
+      if (title && updateTitle) {
+        try {
+          await updateTitle(command.sessionId, title);
+        } catch (error: unknown) {
+          console.error('[vsub] failed to auto-title conversation', error);
+        }
+      }
+    }
+  };
 
   try {
-    const provider = await getActiveProvider();
+    // This is intentionally the first operation for the turn. Its chat values
+    // govern every later durable write, even if settings change mid-stream.
+    const settings = await getSettings();
+    saveHistory = settings.chat.saveHistory;
+    autoTitle = settings.chat.autoTitle;
+
+    const provider =
+      settings.providers.find((candidate) => candidate.id === settings.activeProviderId) ??
+      settings.providers[0] ??
+      null;
+
+    await persistMessage({
+      id: crypto.randomUUID(),
+      conversationId: command.sessionId ?? '',
+      turnId,
+      role: 'user',
+      content: userText,
+      status: 'complete',
+      createdAt: Date.now(),
+    });
+
     if (!provider) {
-      emit({ type: 'error', message: '还没有配置模型，请到设置页加一个。' });
+      wrappedEmit({ type: 'error', message: '还没有配置模型，请到设置页加一个。' });
+      await persistTerminal('failed');
       return;
     }
 
     const page = await probe(command.tabId);
     if (!page) {
-      emit({ type: 'error', message: '这个标签页上没找到视频。' });
+      wrappedEmit({ type: 'error', message: '这个标签页上没找到视频。' });
+      await persistTerminal('failed');
       return;
     }
 
@@ -466,72 +848,79 @@ async function runCommand(
       transcript,
     };
 
-    const settings = await getSettings();
-
     if (command.type === 'summarize') {
       if (!transcript) {
-        emit({ type: 'error', message: '请先抓取字幕。' });
+        wrappedEmit({ type: 'error', message: '请先抓取字幕。' });
+        await persistTerminal('failed');
         return;
       }
+
       await summarize(transcript, {
         provider,
-        emit,
+        emit: wrappedEmit,
         signal,
         language: settings.language === 'zh-CN' ? 'Chinese' : 'English',
       });
+      await persistTerminal('complete');
       return;
     }
 
-    // Both of these are about the request we are *about* to send: drop an
-    // abandoned tool round left by a previous abort, then shed the oldest
-    // turns so a long conversation does not re-send every transcript excerpt
-    // it has ever pulled.
+    // Remove an abandoned tool round before sending the next request, then
+    // keep the in-memory conversation bounded without affecting persistence.
     rewrite(history, trimHistory(repairHistory(history)));
-
-    // The turn works on its own array and only writes back if it still owns
-    // the conversation. An aborted turn that is still suspended in a tool call
-    // therefore appends to a copy nobody reads, instead of interleaving its
-    // leftovers with whatever replaced it.
     working = [...history];
 
-    // A broken MCP server must not take the chat down with it, so the tool
-    // list is best-effort and an empty one just means no MCP this turn.
-    const schemas = settings.mcpServers.length > 0 ? await mcp.getTools(settings.mcpServers) : [];
+    let schemas: ToolSchema[] = [];
+    if (settings.mcpServers.length > 0) {
+      try {
+        schemas = await mcp.getTools(settings.mcpServers);
+      } catch (error: unknown) {
+        console.warn('[vsub/mcp] could not load tools for chat', error);
+      }
+    }
 
-    await runTurn(working, command.text, {
-      provider,
-      prompt,
-      mcp: {
-        schemas,
-        owns: mcp.isMcpTool,
-        needsConfirm: mcp.needsConfirm,
-        describe: (name) => mcp.describeTool(name) ?? { display: name, write: false },
-        call: mcp.callTool,
+    const outcome = await invokeRunTurn(
+      working,
+      command.text,
+      {
+        provider,
+        prompt,
+        mcp: {
+          schemas,
+          owns: mcp.isMcpTool,
+          needsConfirm: mcp.needsConfirm,
+          describe: (name) => mcp.describeTool(name) ?? { display: name, write: false },
+          call: mcp.callTool,
+        },
+        confirm,
+        tools: {
+          tabId: command.tabId,
+          transcript,
+          title: page.title,
+          durationMs: page.durationMs,
+          url: page.url,
+          currentMs: page.currentMs,
+        },
+        emit: wrappedEmit,
+        signal,
       },
-      confirm,
-      tools: {
-        tabId: command.tabId,
-        transcript,
-        title: page.title,
-        durationMs: page.durationMs,
-        url: page.url,
-        currentMs: page.currentMs,
-      },
-      emit,
-      signal,
-    });
+      attachments,
+    );
 
     if (owns()) rewrite(history, working);
-  } catch (error) {
-    if ((error as Error).name === 'AbortError') {
-      // The turn stopped somewhere in the middle. Tidy up now rather than
-      // leaving a half-written round for the next request to trip over — the
-      // panel may well be closing, and this history dies with it either way.
-      // Keep what the abandoned turn managed to say, but only while it is
-      // still the current one; a superseded turn's leftovers are discarded.
+    await persistTerminal(isFailedRunTurnOutcome(outcome) ? 'failed' : 'complete');
+  } catch (error: unknown) {
+    const errorName = error instanceof Error ? error.name : '';
+    if (errorName === 'AbortError') {
       if (working && owns()) rewrite(history, repairHistory(working));
+      await persistTerminal('interrupted');
       return;
     }
-    emit({ type: 'error', message: (error as Error).message });
+
+    wrappedEmit({
+      type: 'error',
+      message: error instanceof Error ? error.message : String(error),
+    });
+    await persistTerminal('failed');
   }
 }
