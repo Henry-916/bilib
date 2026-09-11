@@ -53,7 +53,8 @@ export function McpPanel({
         />
       ))}
       <button
-        className="rounded border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 dark:border-neutral-600 dark:hover:bg-neutral-800"
+        type="button"
+        className="rounded-md border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
         onClick={add}
       >
         + 添加 MCP 服务器
@@ -167,42 +168,50 @@ function ServerCard({
   };
 
   return (
-    <div className="space-y-2 rounded border border-neutral-300 p-3 dark:border-neutral-700">
-      <div className="flex items-center gap-2">
+    <div className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50/50 p-4 dark:border-neutral-800 dark:bg-neutral-900/50">
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="flex shrink-0 cursor-pointer items-center gap-2">
+          <input
+            type="checkbox"
+            checked={server.enabled}
+            onChange={(e) => onPatch({ enabled: e.target.checked })}
+            title="在对话里启用这台服务器的工具"
+          />
+          <span className="text-xs text-neutral-500 dark:text-neutral-400">启用</span>
+        </label>
         <input
-          type="checkbox"
-          checked={server.enabled}
-          onChange={(e) => onPatch({ enabled: e.target.checked })}
-          title="在对话里启用这台服务器的工具"
-        />
-        <input
-          className="flex-1 rounded border border-neutral-300 bg-transparent px-2 py-1 dark:border-neutral-600"
+          className="min-w-0 flex-1 basis-40 rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium dark:border-neutral-700 dark:bg-neutral-800"
+          aria-label="MCP 服务器名称"
           value={server.name}
           onChange={(e) => onPatch({ name: e.target.value })}
           placeholder="名称"
         />
-        <button className="text-xs text-red-600 hover:underline dark:text-red-400" onClick={onRemove}>
+        <button
+          type="button"
+          className="shrink-0 text-xs text-red-600 transition hover:underline dark:text-red-400"
+          onClick={onRemove}
+        >
           删除
         </button>
       </div>
 
       <label className="block">
-        <span className="mb-0.5 block text-xs text-neutral-500 dark:text-neutral-400">
+        <span className="mb-1 block text-xs font-medium text-neutral-600 dark:text-neutral-400">
           服务器地址
         </span>
         <input
-          className="w-full rounded border border-neutral-300 bg-transparent px-2 py-1 font-mono text-xs dark:border-neutral-600"
+          className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-neutral-700 dark:bg-neutral-800"
           value={server.url}
           onChange={(e) => onPatch({ url: e.target.value })}
           placeholder="https://mcp.example.com/mcp"
         />
       </label>
 
-      <div className="flex flex-wrap gap-3">
-        <label className="text-xs text-neutral-500 dark:text-neutral-400">
-          认证方式
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400">
+          <span className="mb-1 block">认证方式</span>
           <select
-            className="ml-1 rounded border border-neutral-300 bg-transparent px-1 py-0.5 text-neutral-900 dark:border-neutral-600 dark:text-neutral-100"
+            className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
             value={server.authMode}
             onChange={(e) => onPatch({ authMode: e.target.value as McpServer['authMode'] })}
           >
@@ -212,10 +221,10 @@ function ServerCard({
           </select>
         </label>
 
-        <label className="text-xs text-neutral-500 dark:text-neutral-400">
-          执行前确认
+        <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400">
+          <span className="mb-1 block">执行前确认</span>
           <select
-            className="ml-1 rounded border border-neutral-300 bg-transparent px-1 py-0.5 text-neutral-900 dark:border-neutral-600 dark:text-neutral-100"
+            className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
             value={server.confirmMode}
             onChange={(e) => onPatch({ confirmMode: e.target.value as McpServer['confirmMode'] })}
           >
@@ -225,10 +234,10 @@ function ServerCard({
           </select>
         </label>
 
-        <label className="text-xs text-neutral-500 dark:text-neutral-400">
-          工具名前缀
+        <label className="block text-xs font-medium text-neutral-600 dark:text-neutral-400">
+          <span className="mb-1 block">工具名前缀</span>
           <input
-            className="ml-1 w-24 rounded border border-neutral-300 bg-transparent px-1 py-0.5 font-mono text-neutral-900 dark:border-neutral-600 dark:text-neutral-100"
+            className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 font-mono text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
             value={server.toolPrefix}
             onChange={(e) => onPatch({ toolPrefix: e.target.value })}
             placeholder="notion"
@@ -238,10 +247,10 @@ function ServerCard({
 
       {server.authMode === 'bearer' && (
         <label className="block">
-          <span className="mb-0.5 block text-xs text-neutral-500 dark:text-neutral-400">Token</span>
+          <span className="mb-1 block text-xs font-medium text-neutral-600 dark:text-neutral-400">Token</span>
           <input
             type="password"
-            className="w-full rounded border border-neutral-300 bg-transparent px-2 py-1 font-mono text-xs dark:border-neutral-600"
+            className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-neutral-700 dark:bg-neutral-800"
             value={server.token}
             onChange={(e) => onPatch({ token: e.target.value })}
           />
@@ -249,13 +258,18 @@ function ServerCard({
       )}
 
       {status?.authExpiredAt != null && (
-        <p className="rounded bg-amber-50 px-2 py-1 text-xs text-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+        <p
+          role="status"
+          aria-live="polite"
+          className="rounded bg-amber-50 px-2 py-1 text-xs text-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+        >
           上次调用时这台服务器拒绝了认证，重新连接一次。
         </p>
       )}
 
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <button
+          type="button"
           className="rounded border border-neutral-300 px-2 py-1 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-600 dark:hover:bg-neutral-800"
           onClick={() => void connect()}
           disabled={busy != null || !server.url}
@@ -263,6 +277,7 @@ function ServerCard({
           {busy === 'connect' ? '等待授权…' : server.authMode === 'oauth' ? '连接并授权' : '连接'}
         </button>
         <button
+          type="button"
           className="rounded border border-neutral-300 px-2 py-1 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-600 dark:hover:bg-neutral-800"
           onClick={() => void test()}
           disabled={busy != null || !server.url}
@@ -270,19 +285,23 @@ function ServerCard({
           {busy === 'test' ? '测试中…' : '测试'}
         </button>
         <button
+          type="button"
           className="rounded border border-neutral-300 px-2 py-1 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-600 dark:hover:bg-neutral-800"
           onClick={() => void disconnect()}
           disabled={busy != null}
         >
           断开
         </button>
-        <span className="text-neutral-500 dark:text-neutral-400">
+        <span role="status" aria-live="polite" className="text-neutral-500 dark:text-neutral-400">
           {status?.authorized ? '已授权' : '未授权'} · {status?.toolCount ?? 0} 个工具
         </span>
       </div>
 
       {message && (
         <p
+          role={message.ok ? 'status' : 'alert'}
+          aria-live={message.ok ? 'polite' : 'assertive'}
+          aria-atomic="true"
           className={`text-xs ${
             message.ok ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
           }`}

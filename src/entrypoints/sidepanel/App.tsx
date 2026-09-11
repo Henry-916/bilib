@@ -402,19 +402,26 @@ export function App() {
       </nav>
 
       {tab === 'chat' && (
-        <div className="flex items-center justify-between border-b border-neutral-200/80 px-3 py-1.5 dark:border-neutral-800">
+        <div className="flex items-center justify-between gap-2 border-b border-neutral-200/80 px-3 py-1.5 dark:border-neutral-800">
           <button
             type="button"
             onClick={() => setShowHistory(true)}
-            className="flex max-w-[200px] items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-neutral-700 transition hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
-            title="查看历史会话"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-neutral-700 transition hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+            title="历史会话"
+            aria-label="历史会话"
           >
             <HistoryIcon className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
-            <span className="truncate font-medium">
-              {conversations.activeConversation?.title || '新会话'}
-            </span>
+            <span className="font-medium">历史会话</span>
           </button>
-          <div className="flex items-center gap-1">
+          {conversations.activeConversation?.title ? (
+            <span
+              className="min-w-0 flex-1 truncate px-1 text-xs text-neutral-500 dark:text-neutral-400"
+              title={conversations.activeConversation.title}
+            >
+              {conversations.activeConversation.title}
+            </span>
+          ) : null}
+          <div className="ml-auto flex shrink-0 items-center gap-1">
             <button
               type="button"
               disabled={chat.entries.length === 0}
@@ -428,8 +435,9 @@ export function App() {
                 );
                 downloadFile(markdown, `${safeTitle}.md`, 'text/markdown;charset=utf-8');
               }}
-              className="inline-flex items-center rounded-md px-1.5 py-1 text-xs text-neutral-500 hover:bg-neutral-100 disabled:opacity-30 dark:text-neutral-400 dark:hover:bg-neutral-800"
+              className="inline-flex items-center rounded-md px-1.5 py-1 text-xs text-neutral-500 hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-30 dark:text-neutral-400 dark:hover:bg-neutral-800"
               title="导出会话记录 (Markdown)"
+              aria-label="导出会话记录 (Markdown)"
             >
               <DownloadIcon className="h-3.5 w-3.5" />
             </button>
@@ -438,6 +446,7 @@ export function App() {
               onClick={() => void conversations.create()}
               className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-blue-600 transition hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40"
               title="新建会话"
+              aria-label="新建会话"
             >
               <PlusIcon className="h-3.5 w-3.5" />
               <span>新会话</span>
@@ -450,6 +459,7 @@ export function App() {
         <ChatPane
           chat={chat}
           tabId={tabId}
+          hasVideo={hasVideo}
           onSeek={seek}
           hasTranscript={state.transcript != null}
           quickPrompts={quickPrompts}
@@ -543,6 +553,7 @@ function Note({ children, kind = 'info' }: { children: ReactNode; kind?: NoteKin
 function ChatPane({
   chat,
   tabId,
+  hasVideo,
   onSeek,
   hasTranscript,
   quickPrompts,
@@ -551,6 +562,7 @@ function ChatPane({
 }: {
   chat: ReturnType<typeof useChat>;
   tabId: number | null;
+  hasVideo: boolean;
   onSeek: (ms: number) => void;
   hasTranscript: boolean;
   quickPrompts: PromptPreset[];
@@ -558,7 +570,14 @@ function ChatPane({
   onSummarize: () => void;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
-  const enabledPrompts = quickPrompts.filter((prompt) => prompt.enabled);
+  const enabledPrompts = useMemo(
+    () =>
+      quickPrompts
+        .filter((prompt) => prompt.enabled)
+        .slice()
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
+    [quickPrompts],
+  );
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -571,32 +590,13 @@ function ChatPane({
           <div className="space-y-3 p-2 text-neutral-500 dark:text-neutral-400">
             <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/70 p-4 text-center dark:border-neutral-800 dark:bg-neutral-800/40">
               <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
-                关于这个视频，问点什么。
+                {hasVideo ? '关于这个视频，问点什么。' : '未检测到视频'}
               </p>
               <p className="mt-1 text-[11px] text-neutral-400 dark:text-neutral-500">
-                支持精确定位、内容答疑、提取要点与章节总结
+                {hasVideo
+                  ? '从下方输入问题，或选择快捷提示词开始对话'
+                  : '请在当前标签页打开支持的视频'}
               </p>
-              <button
-                type="button"
-                className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-xs font-medium text-neutral-700 shadow-sm transition-colors hover:bg-neutral-50 disabled:opacity-40 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
-                onClick={onSummarize}
-                disabled={!hasTranscript || tabId == null || chat.streaming}
-              >
-                总结成章节
-              </button>
-              <div className="mt-3.5 flex flex-wrap justify-center gap-1.5">
-                {enabledPrompts.map((prompt) => (
-                  <button
-                    type="button"
-                    key={prompt.id}
-                    className="inline-flex items-center rounded-lg border border-neutral-200 bg-white px-2.5 py-1 text-xs font-medium text-neutral-700 shadow-sm disabled:opacity-40 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
-                    onClick={() => runPrompt(chat, tabId, prompt, onSend, onSummarize)}
-                    disabled={!hasTranscript || tabId == null || chat.streaming}
-                  >
-                    {prompt.name}
-                  </button>
-                ))}
-              </div>
             </div>
           </div>
         )}
@@ -681,12 +681,12 @@ function ChatInput({
     <div className="border-t border-neutral-200/80 p-2 dark:border-neutral-800">
       <div className="relative rounded-2xl border border-neutral-200 bg-neutral-50/90 p-2 transition-all focus-within:border-blue-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500/20 dark:border-neutral-700/60 dark:bg-neutral-800/60 dark:focus-within:border-blue-500 dark:focus-within:bg-neutral-800">
         {quickPrompts.length > 0 && !chat.streaming && (
-          <div className="mb-1.5 flex items-center gap-1 overflow-x-auto pb-0.5">
+          <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
             {quickPrompts.map((prompt) => (
               <button
                 type="button"
                 key={prompt.id}
-                className="shrink-0 rounded-full border border-neutral-200 bg-white px-2 py-0.5 text-[10px] font-medium text-neutral-600 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
+                className="rounded-full border border-neutral-200 bg-white px-2 py-0.5 text-[10px] font-medium text-neutral-600 transition hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700"
                 disabled={tabId == null}
                 onClick={() => runPrompt(chat, tabId, prompt, onSend, onSummarize)}
               >
