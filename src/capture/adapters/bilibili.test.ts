@@ -1,17 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BilibiliApiError,
+  BilibiliApiTimeoutError,
   bilibiliVid,
   fetchMeta,
   fetchSubtitle,
   isBilibili,
   pickSubtitle,
+  setBilibiliMetaDeadlineForTest,
 } from './bilibili';
 import { capture } from '../index';
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  setBilibiliMetaDeadlineForTest(null);
 });
 
 function jsonResponse(body: unknown, status = 200) {
@@ -62,9 +65,10 @@ describe('bilibili adapter helpers', () => {
       subtitle_url: '//i0.hdslb.com/sub.json',
     });
 
-    expect(fetchMock).toHaveBeenCalledWith('https://i0.hdslb.com/sub.json', {
-      credentials: 'omit',
-    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://i0.hdslb.com/sub.json',
+      expect.objectContaining({ credentials: 'omit' }),
+    );
     expect(cues).toEqual([{ idx: 0, fromMs: 1000, toMs: 2500, content: '字幕测试' }]);
   });
 });
@@ -403,6 +407,218 @@ describe('fetchMeta and capture error handling', () => {
       controller.abort();
 
       await expect(subPromise).rejects.toThrow('Subtitle fetch aborted');
+    });
+  });
+
+  describe('fetchMeta bounded deadlines and timeouts', () => {
+    it('view response header timeout settles without manual cancellation', async () => {
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('The operation was aborted.', 'AbortError'));
+          });
+        });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const err = await fetchMeta(pageUrl, { headerTimeoutMs: 25 }).catch((e) => e);
+      expect(err).toBeInstanceOf(BilibiliApiTimeoutError);
+      expect((err as BilibiliApiTimeoutError).stage).toBe('header');
+      expect((err as BilibiliApiTimeoutError).message).toContain('view 响应头超时');
+    });
+
+    it('view response body timeout settles without manual cancellation (hanging stream)', async () => {
+      const hangingStream = new ReadableStream<Uint8Array>({
+        start() {},
+      });
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/x/web-interface/view')) {
+          return new Response(hangingStream, { status: 200 });
+        }
+        throw new Error(`unexpected url: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const err = await fetchMeta(pageUrl, { bodyTimeoutMs: 25 }).catch((e) => e);
+      expect(err).toBeInstanceOf(BilibiliApiTimeoutError);
+      expect((err as BilibiliApiTimeoutError).stage).toBe('body');
+      expect((err as BilibiliApiTimeoutError).message).toContain('view 响应体超时');
+    });
+
+    it('player response header timeout settles without manual cancellation', async () => {
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/x/web-interface/view')) {
+          return jsonResponse(mockViewSuccess);
+        }
+        if (url.includes('/x/player/wbi/v2')) {
+          return new Promise<Response>((_, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('The operation was aborted.', 'AbortError'));
+            });
+          });
+        }
+        throw new Error(`unexpected url: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const err = await fetchMeta(pageUrl, { headerTimeoutMs: 25 }).catch((e) => e);
+      expect(err).toBeInstanceOf(BilibiliApiTimeoutError);
+      expect((err as BilibiliApiTimeoutError).stage).toBe('header');
+      expect((err as BilibiliApiTimeoutError).message).toContain('player 响应头超时');
+    });
+
+    it('player response body timeout settles without manual cancellation', async () => {
+      const hangingStream = new ReadableStream<Uint8Array>({
+        start() {},
+      });
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/x/web-interface/view')) {
+          return jsonResponse(mockViewSuccess);
+        }
+        if (url.includes('/x/player/wbi/v2')) {
+          return new Response(hangingStream, { status: 200 });
+        }
+        throw new Error(`unexpected url: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const err = await fetchMeta(pageUrl, { bodyTimeoutMs: 25 }).catch((e) => e);
+      expect(err).toBeInstanceOf(BilibiliApiTimeoutError);
+      expect((err as BilibiliApiTimeoutError).stage).toBe('body');
+      expect((err as BilibiliApiTimeoutError).message).toContain('player 响应体超时');
+    });
+
+    it('injectable module deadline facility works without options parameter', async () => {
+      setBilibiliMetaDeadlineForTest({ headerTimeoutMs: 25, bodyTimeoutMs: 25 });
+
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('The operation was aborted.', 'AbortError'));
+          });
+        });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const err = await fetchMeta(pageUrl).catch((e) => e);
+      expect(err).toBeInstanceOf(BilibiliApiTimeoutError);
+      expect((err as BilibiliApiTimeoutError).stage).toBe('header');
+    });
+
+    it('manual cancellation during header wait aborts immediately without waiting for deadline', async () => {
+      const controller = new AbortController();
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('User manual cancel', 'AbortError'));
+          });
+        });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const startMs = Date.now();
+      const metaPromise = fetchMeta(pageUrl, { signal: controller.signal, headerTimeoutMs: 5000 });
+
+      await new Promise((r) => setTimeout(r, 10));
+      controller.abort();
+
+      await expect(metaPromise).rejects.toThrow('User manual cancel');
+      expect(Date.now() - startMs).toBeLessThan(1000);
+    });
+
+    it('slow-drip response body where chunks arrive faster than timeout but total duration exceeds it settles by bounded rejection and cancels reader', async () => {
+      const cancelSpy = vi.fn();
+      let timer: any;
+      const encoder = new TextEncoder();
+
+      const slowDripStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          let count = 0;
+          timer = setInterval(() => {
+            count++;
+            try {
+              controller.enqueue(encoder.encode(count === 1 ? '{"code":0,' : '"part":1,'));
+            } catch {
+              clearInterval(timer);
+            }
+          }, 10);
+        },
+        cancel(reason) {
+          clearInterval(timer);
+          cancelSpy(reason);
+        },
+      });
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/x/web-interface/view')) {
+          return new Response(slowDripStream, { status: 200 });
+        }
+        throw new Error(`unexpected url: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const err = await fetchMeta(pageUrl, { bodyTimeoutMs: 35 }).catch((e) => e);
+      clearInterval(timer);
+
+      expect(err).toBeInstanceOf(BilibiliApiTimeoutError);
+      expect((err as BilibiliApiTimeoutError).stage).toBe('body');
+      expect((err as BilibiliApiTimeoutError).message).toContain('view 响应体超时');
+      expect(cancelSpy).toHaveBeenCalled();
+    });
+
+    it('caller abort during slow-drip body remains AbortError, not timeout', async () => {
+      const cancelSpy = vi.fn();
+      let timer: any;
+      const encoder = new TextEncoder();
+      const controller = new AbortController();
+
+      const slowDripStream = new ReadableStream<Uint8Array>({
+        start(streamCtrl) {
+          timer = setInterval(() => {
+            try {
+              streamCtrl.enqueue(encoder.encode('{"chunk":1,'));
+            } catch {
+              clearInterval(timer);
+            }
+          }, 10);
+        },
+        cancel(reason) {
+          clearInterval(timer);
+          cancelSpy(reason);
+        },
+      });
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/x/web-interface/view')) {
+          return new Response(slowDripStream, { status: 200 });
+        }
+        throw new Error(`unexpected url: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const metaPromise = fetchMeta(pageUrl, {
+        signal: controller.signal,
+        bodyTimeoutMs: 5000,
+      });
+
+      await new Promise((r) => setTimeout(r, 15));
+      controller.abort(new DOMException('Caller cancelled mid-body', 'AbortError'));
+
+      const err = await metaPromise.catch((e) => e);
+      clearInterval(timer);
+
+      expect(err).toBeInstanceOf(DOMException);
+      expect(err.name).toBe('AbortError');
+      expect(err.message).toBe('Caller cancelled mid-body');
+      expect(err).not.toBeInstanceOf(BilibiliApiTimeoutError);
+      expect(cancelSpy).toHaveBeenCalled();
     });
   });
 });

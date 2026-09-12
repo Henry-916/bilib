@@ -52,6 +52,8 @@ export function useTranslation(
   const currentTargetLangRef = useRef<string>(targetLang);
   const manualModesRef = useRef<Map<string, SubtitleViewMode>>(new Map());
   const prevBilingualPrefRef = useRef<boolean>(bilingualPref);
+  const bilingualPrefRef = useRef<boolean>(bilingualPref);
+  const translatedTranscriptRef = useRef<Transcript | null>(translatedTranscript);
   const taskSequenceRef = useRef(0);
 
   const fingerprint = useMemo(
@@ -71,11 +73,12 @@ export function useTranslation(
     | null
   >(null);
 
-  // Keep this in render so a queued event cannot update the old task after a
-  // new video or targetLang has rendered but before React runs the effect cleanup.
+  // Keep refs in render so callbacks and effects read latest values
   currentVideoKeyRef.current = currentVideoKey;
   currentTargetLangRef.current = targetLang;
   currentFingerprintRef.current = fingerprint;
+  bilingualPrefRef.current = bilingualPref;
+  translatedTranscriptRef.current = translatedTranscript;
 
   const cancelActiveTranslation = useCallback((resetState: boolean) => {
     const task = activeTaskRef.current;
@@ -102,14 +105,16 @@ export function useTranslation(
   useEffect(() => {
     if (prevBilingualPrefRef.current !== bilingualPref) {
       prevBilingualPrefRef.current = bilingualPref;
-      if (currentVideoKey) {
-        manualModesRef.current.delete(`${currentVideoKey}::${targetLang}`);
+      const videoKey = currentVideoKeyRef.current;
+      const lang = currentTargetLangRef.current;
+      if (videoKey) {
+        manualModesRef.current.delete(`${videoKey}::${lang}`);
       }
-      if (translatedTranscript) {
+      if (translatedTranscriptRef.current) {
         setViewModeState(bilingualPref ? 'bilingual' : 'translation');
       }
     }
-  }, [bilingualPref, currentVideoKey, targetLang, translatedTranscript]);
+  }, [bilingualPref]);
 
   // Check stored translation when video, targetLang, or original content changes
   useEffect(() => {
@@ -146,7 +151,7 @@ export function useTranslation(
       if (stored) {
         setTranslatedTranscript(stored);
         const manual = videoKey ? manualModesRef.current.get(`${videoKey}::${lang}`) : undefined;
-        setViewModeState(manual ?? (bilingualPref ? 'bilingual' : 'translation'));
+        setViewModeState(manual ?? (bilingualPrefRef.current ? 'bilingual' : 'translation'));
       } else {
         setTranslatedTranscript(null);
         setViewModeState('original');
@@ -157,7 +162,7 @@ export function useTranslation(
       active = false;
       cancelActiveTranslation(false);
     };
-  }, [video?.tid, video?.vid, targetLang, bilingualPref, cancelActiveTranslation, currentVideoKey, fingerprint]);
+  }, [video?.tid, video?.vid, targetLang, cancelActiveTranslation, currentVideoKey, fingerprint]);
 
   const abortTranslate = useCallback(() => {
     cancelActiveTranslation(true);
@@ -214,7 +219,7 @@ export function useTranslation(
           setTranslating(false);
           setProgress(null);
           const manual = manualModesRef.current.get(`${task.videoKey}::${task.targetLang}`);
-          setViewModeState(manual ?? (bilingualPref ? 'bilingual' : 'translation'));
+          setViewModeState(manual ?? (bilingualPrefRef.current ? 'bilingual' : 'translation'));
           try {
             port.disconnect();
           } catch {
@@ -250,7 +255,7 @@ export function useTranslation(
       };
       port.postMessage(startCmd);
     },
-    [video, cues, translating, currentVideoKey, abortTranslate, bilingualPref, options?.sourceLang],
+    [video, cues, translating, currentVideoKey, abortTranslate, options?.sourceLang],
   );
 
   const alignments = alignCues(cues, translatedTranscript?.cues);

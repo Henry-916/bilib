@@ -7,6 +7,7 @@ import {
   getInstalledDnrLeaseForTest,
   MAX_UPLOAD_BYTES,
   resetDnrOwnerForTest,
+  setDashManifestDeadlineForTest,
   SizeError,
 } from './audio-source';
 
@@ -935,6 +936,201 @@ describe('fetchBilibiliAudio and audio download lifecycle', () => {
       expect(updateSessionRulesMock).not.toHaveBeenCalled();
       expect(getInstalledDnrLeaseForTest()).toBe(0);
       expect(getActiveDnrOwnerForTest()).toBe(0);
+    });
+  });
+
+  describe('DASH Manifest bounded deadlines and timeouts', () => {
+    it('manifest response header timeout settles without manual cancellation', async () => {
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('The operation was aborted.', 'AbortError'));
+          });
+        });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const err = await fetchBilibiliAudio(
+        biliPage,
+        meta,
+        undefined,
+        { manifestHeaderTimeoutMs: 25 },
+      ).catch((e) => e);
+
+      expect(err).toBeInstanceOf(AudioDownloadTimeoutError);
+      expect((err as AudioDownloadTimeoutError).stage).toBe('manifest_header');
+      expect((err as AudioDownloadTimeoutError).message).toContain('playurl 响应头超时');
+      expect(updateSessionRulesMock).not.toHaveBeenCalled();
+    });
+
+    it('manifest response body timeout settles without manual cancellation (hanging stream)', async () => {
+      const hangingStream = new ReadableStream<Uint8Array>({
+        start() {},
+      });
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/x/player/playurl')) {
+          return new Response(hangingStream, { status: 200 });
+        }
+        throw new Error(`Unexpected url: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const err = await fetchBilibiliAudio(
+        biliPage,
+        meta,
+        undefined,
+        { manifestBodyTimeoutMs: 25 },
+      ).catch((e) => e);
+
+      expect(err).toBeInstanceOf(AudioDownloadTimeoutError);
+      expect((err as AudioDownloadTimeoutError).stage).toBe('manifest_body');
+      expect((err as AudioDownloadTimeoutError).message).toContain('playurl 响应体超时');
+      expect(updateSessionRulesMock).not.toHaveBeenCalled();
+    });
+
+    it('injectable module manifest deadline facility works without options parameter', async () => {
+      setDashManifestDeadlineForTest({ headerTimeoutMs: 25, bodyTimeoutMs: 25 });
+
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('The operation was aborted.', 'AbortError'));
+          });
+        });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const err = await fetchBilibiliAudio(biliPage, meta).catch((e) => e);
+      expect(err).toBeInstanceOf(AudioDownloadTimeoutError);
+      expect((err as AudioDownloadTimeoutError).stage).toBe('manifest_header');
+    });
+
+    it('caller cancellation during manifest wait aborts immediately without waiting for deadline', async () => {
+      const controller = new AbortController();
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('User manual cancel manifest', 'AbortError'));
+          });
+        });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const startMs = Date.now();
+      const audioPromise = fetchBilibiliAudio(
+        biliPage,
+        meta,
+        undefined,
+        { signal: controller.signal, manifestHeaderTimeoutMs: 5000 },
+      );
+
+      await new Promise((r) => setTimeout(r, 10));
+      controller.abort();
+
+      await expect(audioPromise).rejects.toThrow('User manual cancel manifest');
+      expect(Date.now() - startMs).toBeLessThan(1000);
+      expect(updateSessionRulesMock).not.toHaveBeenCalled();
+    });
+
+    it('slow-drip DASH manifest body where chunks arrive faster than timeout but total duration exceeds it settles by bounded rejection and cancels reader', async () => {
+      const cancelSpy = vi.fn();
+      let timer: any;
+      const encoder = new TextEncoder();
+
+      const slowDripStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          let count = 0;
+          timer = setInterval(() => {
+            count++;
+            try {
+              controller.enqueue(encoder.encode(count === 1 ? '{"code":0,' : '"audio":[]'));
+            } catch {
+              clearInterval(timer);
+            }
+          }, 10);
+        },
+        cancel(reason) {
+          clearInterval(timer);
+          cancelSpy(reason);
+        },
+      });
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/x/player/playurl')) {
+          return new Response(slowDripStream, { status: 200 });
+        }
+        throw new Error(`Unexpected url: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const err = await fetchBilibiliAudio(
+        biliPage,
+        meta,
+        undefined,
+        { manifestBodyTimeoutMs: 35 },
+      ).catch((e) => e);
+      clearInterval(timer);
+
+      expect(err).toBeInstanceOf(AudioDownloadTimeoutError);
+      expect((err as AudioDownloadTimeoutError).stage).toBe('manifest_body');
+      expect((err as AudioDownloadTimeoutError).message).toContain('playurl 响应体超时');
+      expect(cancelSpy).toHaveBeenCalled();
+      expect(updateSessionRulesMock).not.toHaveBeenCalled();
+    });
+
+    it('caller abort during slow-drip manifest body remains AbortError, not timeout', async () => {
+      const cancelSpy = vi.fn();
+      let timer: any;
+      const encoder = new TextEncoder();
+      const controller = new AbortController();
+
+      const slowDripStream = new ReadableStream<Uint8Array>({
+        start(streamCtrl) {
+          timer = setInterval(() => {
+            try {
+              streamCtrl.enqueue(encoder.encode('{"chunk":1,'));
+            } catch {
+              clearInterval(timer);
+            }
+          }, 10);
+        },
+        cancel(reason) {
+          clearInterval(timer);
+          cancelSpy(reason);
+        },
+      });
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/x/player/playurl')) {
+          return new Response(slowDripStream, { status: 200 });
+        }
+        throw new Error(`Unexpected url: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const audioPromise = fetchBilibiliAudio(
+        biliPage,
+        meta,
+        undefined,
+        { signal: controller.signal, manifestBodyTimeoutMs: 5000 },
+      );
+
+      await new Promise((r) => setTimeout(r, 15));
+      controller.abort(new DOMException('Caller cancelled manifest mid-body', 'AbortError'));
+
+      const err = await audioPromise.catch((e) => e);
+      clearInterval(timer);
+
+      expect(err).toBeInstanceOf(DOMException);
+      expect(err.name).toBe('AbortError');
+      expect(err.message).toBe('Caller cancelled manifest mid-body');
+      expect(err).not.toBeInstanceOf(AudioDownloadTimeoutError);
+      expect(cancelSpy).toHaveBeenCalled();
+      expect(updateSessionRulesMock).not.toHaveBeenCalled();
     });
   });
 });

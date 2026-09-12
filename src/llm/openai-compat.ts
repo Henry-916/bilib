@@ -77,6 +77,21 @@ export function isCompletionSuccessful(completion: Completion): boolean {
   return completion.termination.ok;
 }
 
+/**
+ * Normal terminal reasons that indicate the model has cleanly concluded its turn
+ * or tool-call generation, allowing the SSE stream reading loop to exit early
+ * and release the underlying connection even if the server keeps the HTTP body open.
+ * Abnormal reasons such as length, content_filter, or unknown reasons must not
+ * trigger early successful completion.
+ */
+export function isNormalTerminalReason(finishReason: string | null): boolean {
+  return finishReason === 'stop' || finishReason === 'tool_calls';
+}
+
+export function hasValidTerminalReason(finishReason: string | null, sawDone: boolean): boolean {
+  return sawDone || isNormalTerminalReason(finishReason);
+}
+
 /** Enough of a non-SSE body to identify it; never the whole stream. */
 const RAW_HEAD_CHARS = 600;
 
@@ -349,12 +364,12 @@ async function consumeStream(
       buffer = events.pop() ?? '';
       for (const event of events) {
         handleEvent(event);
-        if (sawDone || finishReason === 'stop') break;
+        if (hasValidTerminalReason(finishReason, sawDone)) break;
       }
-      if (sawDone || finishReason === 'stop') break;
+      if (hasValidTerminalReason(finishReason, sawDone)) break;
     }
 
-    if (!sawDone && finishReason !== 'stop') {
+    if (!hasValidTerminalReason(finishReason, sawDone)) {
       const tail = decoder.decode();
       if (rawHead.length < RAW_HEAD_CHARS) rawHead += tail.slice(0, RAW_HEAD_CHARS);
       buffer += tail;
@@ -365,7 +380,7 @@ async function consumeStream(
     void reader.cancel().catch(() => {});
     throw error;
   } finally {
-    if (sawDone || finishReason === 'stop') {
+    if (hasValidTerminalReason(finishReason, sawDone)) {
       void reader.cancel().catch(() => {});
     }
     reader.releaseLock();

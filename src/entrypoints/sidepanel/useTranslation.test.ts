@@ -421,4 +421,95 @@ describe('useTranslation message-port lifecycle', () => {
     await render(video('A'), { targetLang: 'zh-CN', sourceLang: 'es', bilingual: true }, testCues);
     expect(current!.translatedTranscript).toEqual(transcript('A', 'Traducción válida'));
   });
+
+  it('reproduction: toggling bilingual display preference while translation is in flight does not abort task and updates viewMode upon completion with new preference', async () => {
+    // 1. Initial mount with bilingual: false
+    await render(video('A'), { targetLang: 'zh-CN', bilingual: false });
+    expect(current!.translating).toBe(false);
+
+    // 2. Start translation
+    await act(async () => {
+      current!.startTranslate();
+    });
+    expect(ports).toHaveLength(1);
+    const port = ports[0]!;
+    expect(current!.translating).toBe(true);
+    expect(port.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'start', targetLang: 'zh-CN' }),
+    );
+
+    // 3. Toggle only bilingual preference while in flight (false -> true)
+    await render(video('A'), { targetLang: 'zh-CN', bilingual: true });
+
+    // Assert NO abort command sent, port was not disconnected, and translating stays true
+    expect(port.postMessage).not.toHaveBeenCalledWith({ type: 'abort' });
+    expect(port.disconnect).not.toHaveBeenCalled();
+    expect(current!.translating).toBe(true);
+
+    // 4. In-flight task completes with done event
+    await act(async () => {
+      port.emit({ type: 'done', transcript: transcript('A', '新译文') });
+    });
+
+    // Translation finishes successfully and viewMode reflects the new preference (bilingual)
+    expect(current!.translating).toBe(false);
+    expect(current!.translatedTranscript).toEqual(transcript('A', '新译文'));
+    expect(current!.viewMode).toBe('bilingual');
+  });
+
+  it('toggling bilingual display preference (true -> false) in flight does not abort and updates viewMode to translation on completion', async () => {
+    // 1. Initial mount with bilingual: true
+    await render(video('A'), { targetLang: 'zh-CN', bilingual: true });
+
+    // 2. Start translation
+    await act(async () => {
+      current!.startTranslate();
+    });
+    const port = ports[0]!;
+    expect(current!.translating).toBe(true);
+
+    // 3. Toggle bilingual preference to false while in flight
+    await render(video('A'), { targetLang: 'zh-CN', bilingual: false });
+    expect(port.postMessage).not.toHaveBeenCalledWith({ type: 'abort' });
+    expect(port.disconnect).not.toHaveBeenCalled();
+    expect(current!.translating).toBe(true);
+
+    // 4. Translation finishes
+    await act(async () => {
+      port.emit({ type: 'done', transcript: transcript('A', '译文单语') });
+    });
+    expect(current!.translating).toBe(false);
+    expect(current!.translatedTranscript).toEqual(transcript('A', '译文单语'));
+    expect(current!.viewMode).toBe('translation');
+  });
+
+  it('bilingual preference changes when existing translation is idle immediately affects default view, but respects manual override until preference changes', async () => {
+    // Mount with existing idle translation and bilingual: false
+    sendMessageMock.mockImplementation(async (msg: { type: string }) => {
+      if (msg.type === 'GET_TRANSLATION') return transcript('A', '已有译文');
+      return null;
+    });
+
+    await render(video('A'), { targetLang: 'zh-CN', bilingual: false });
+    expect(current!.translatedTranscript).toEqual(transcript('A', '已有译文'));
+    expect(current!.viewMode).toBe('translation');
+
+    // Toggle bilingual preference to true while idle -> immediately updates viewMode to 'bilingual'
+    await render(video('A'), { targetLang: 'zh-CN', bilingual: true });
+    expect(current!.viewMode).toBe('bilingual');
+
+    // Manually set viewMode to 'original'
+    await act(async () => {
+      current!.setViewMode('original');
+    });
+    expect(current!.viewMode).toBe('original');
+
+    // Re-rendering with identical props keeps manual selection
+    await render(video('A'), { targetLang: 'zh-CN', bilingual: true });
+    expect(current!.viewMode).toBe('original');
+
+    // When bilingual setting changes again to false -> manual override is cleared, new preference applies immediately
+    await render(video('A'), { targetLang: 'zh-CN', bilingual: false });
+    expect(current!.viewMode).toBe('translation');
+  });
 });

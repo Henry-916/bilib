@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LlmError, streamChat, type ChatMessage, type ToolSchema } from './openai-compat';
+import {
+  LlmError,
+  hasValidTerminalReason,
+  isNormalTerminalReason,
+  streamChat,
+  type ChatMessage,
+  type ToolSchema,
+} from './openai-compat';
 import type { Provider } from '@/core/messaging';
 
 const tool = (name: string): ToolSchema => ({
@@ -687,6 +694,67 @@ describe('streamChat', () => {
     expect(cancelled).toBe(true);
   });
 
+  it('promptly stops reading, releases connection, and classifies tool_calls even if stream stays open without [DONE]', async () => {
+    const encoder = new TextEncoder();
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            data({ choices: [{ delta: { content: 'Thinking about tools... ' } }] }) +
+              data({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        { index: 0, id: 'call_1', function: { name: 'seek_video', arguments: '{"ms":' } },
+                      ],
+                    },
+                  },
+                ],
+              }) +
+              data({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        { index: 0, function: { arguments: '4200}' } },
+                      ],
+                    },
+                    finish_reason: 'tool_calls',
+                  },
+                ],
+              }),
+          ),
+        );
+        // Deliberately never controller.close(): body remains open!
+        // Never sends [DONE]!
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+
+    stubFetch(new Response(stream, { status: 200 }));
+
+    const seenDeltas: string[] = [];
+    const result = await streamChat(provider, messages, [tool('seek_video')], {
+      onDelta: (t) => seenDeltas.push(t),
+    });
+
+    expect(result.content).toBe('Thinking about tools... ');
+    expect(seenDeltas).toEqual(['Thinking about tools... ']);
+    expect(result.toolCalls).toHaveLength(1);
+    expect(result.toolCalls[0]!.id).toBe('call_1');
+    expect(result.toolCalls[0]!.function.name).toBe('seek_video');
+    expect(result.toolCalls[0]!.function.arguments).toBe('{"ms":4200}');
+    expect(result.finishReason).toBe('tool_calls');
+    expect(result.sawDone).toBe(false);
+    expect(result.termination.ok).toBe(true);
+    expect(result.termination.reason).toBe('tool_calls');
+    expect(cancelled).toBe(true);
+  });
+
   it('retains nameless tool bucket alongside valid call and marks round as incomplete', async () => {
     stubFetch(
       sseResponse([
@@ -820,5 +888,97 @@ describe('streamChat', () => {
     expect(result.termination.ok).toBe(false);
     expect(result.termination.reason).toBe('unknown');
     expect(result.termination.message).toContain('disallowed_tool');
+  });
+
+  describe('valid terminal-reason policy', () => {
+    it('classifies only stop and tool_calls as normal terminal reasons', () => {
+      expect(isNormalTerminalReason('stop')).toBe(true);
+      expect(isNormalTerminalReason('tool_calls')).toBe(true);
+      expect(isNormalTerminalReason('length')).toBe(false);
+      expect(isNormalTerminalReason('content_filter')).toBe(false);
+      expect(isNormalTerminalReason('custom_vendor')).toBe(false);
+      expect(isNormalTerminalReason(null)).toBe(false);
+      expect(isNormalTerminalReason(undefined as unknown as string)).toBe(false);
+    });
+
+    it('requires sawDone or a normal terminal reason to trigger early termination', () => {
+      expect(hasValidTerminalReason('stop', false)).toBe(true);
+      expect(hasValidTerminalReason('tool_calls', false)).toBe(true);
+      expect(hasValidTerminalReason(null, true)).toBe(true);
+      expect(hasValidTerminalReason('length', false)).toBe(false);
+      expect(hasValidTerminalReason('content_filter', false)).toBe(false);
+      expect(hasValidTerminalReason('unknown_reason', false)).toBe(false);
+      expect(hasValidTerminalReason(null, false)).toBe(false);
+    });
+  });
+
+  it('promptly stops reading and rejects invalid tool args on open stream without executing', async () => {
+    const encoder = new TextEncoder();
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            data({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      { index: 0, id: 'call_x', function: { name: 'seek_video', arguments: '{"ms":' } },
+                    ],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            }),
+          ),
+        );
+        // open stream!
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+
+    stubFetch(new Response(stream, { status: 200 }));
+
+    const result = await streamChat(provider, messages, [tool('seek_video')]);
+    expect(result.toolCalls).toHaveLength(1);
+    expect(result.finishReason).toBeNull();
+    expect(result.termination.ok).toBe(false);
+    expect(result.termination.reason).toBe('incomplete');
+    expect(result.termination.message).toContain('参数不完整或格式错误');
+    expect(cancelled).toBe(true);
+  });
+
+  it('does not early-terminate or treat length as normal on open stream until aborted', async () => {
+    const controller = new AbortController();
+    const encoder = new TextEncoder();
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(streamController) {
+        streamController.enqueue(
+          encoder.encode(data({ choices: [{ delta: { content: 'partial text' }, finish_reason: 'length' }] })),
+        );
+        // deliberately stays open, not closed
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+
+    stubFetch(new Response(stream, { status: 200 }));
+
+    const pending = streamChat(provider, messages, [], {
+      signal: controller.signal,
+      onDelta: () => {
+        // Since length does not trigger early termination, the stream reader loop keeps reading,
+        // so an external abort rejects the read promptly.
+        controller.abort();
+      },
+    });
+
+    await expect(pending).rejects.toThrow();
+    expect(cancelled).toBe(true);
   });
 });

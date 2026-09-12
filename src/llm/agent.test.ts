@@ -273,6 +273,149 @@ describe('Agent runTurn with real ReadableStreams', () => {
     expect(events.some((e) => e.type === 'done')).toBe(true);
   });
 
+  it('permits valid Agent tool execution when round 1 stream stays open with finish_reason=tool_calls and no DONE', async () => {
+    let callCount = 0;
+    let round1Cancelled = false;
+    stubFetch(async () => {
+      callCount++;
+      if (callCount === 1) {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                data({ choices: [{ delta: { content: 'Looking up video info... ' } }] }) +
+                  data({
+                    choices: [
+                      {
+                        delta: {
+                          tool_calls: [
+                            { index: 0, id: 'call_1', function: { name: 'get_video_info', arguments: '{}' } },
+                          ],
+                        },
+                        finish_reason: 'tool_calls',
+                      },
+                    ],
+                  }),
+              ),
+            );
+            // Deliberately never closed, never sends [DONE]
+          },
+          cancel() {
+            round1Cancelled = true;
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      return sseResponse([
+        data({ choices: [{ delta: { content: 'Video Title confirmed.' }, finish_reason: 'stop' }] }),
+      ]);
+    });
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const result = await runTurn(history, 'What is the video title?', makeDeps((e) => events.push(e)));
+
+    expect(result.status).toBe('complete');
+    expect(round1Cancelled).toBe(true);
+    expect(events.some((e) => e.type === 'tool-start')).toBe(true);
+    expect(events.some((e) => e.type === 'tool-end')).toBe(true);
+    expect(events.some((e) => e.type === 'done')).toBe(true);
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(events.filter((e) => e.type === 'delta').map((e) => (e as { text: string }).text).join('')).toContain(
+      'Looking up video info... ',
+    );
+  });
+
+  it('fails and does not execute tools when open stream terminates with finish_reason=tool_calls but invalid JSON args', async () => {
+    let round1Cancelled = false;
+    stubFetch(async () => {
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              data({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        { index: 0, id: 'call_bad', function: { name: 'get_video_info', arguments: '{"bad":' } },
+                      ],
+                    },
+                    finish_reason: 'tool_calls',
+                  },
+                ],
+              }),
+            ),
+          );
+          // stays open!
+        },
+        cancel() {
+          round1Cancelled = true;
+        },
+      });
+      return new Response(stream, { status: 200 });
+    });
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const result = await runTurn(history, 'Get info', makeDeps((e) => events.push(e)));
+
+    expect(result.status).toBe('failed');
+    expect(round1Cancelled).toBe(true);
+    expect(events.some((e) => e.type === 'tool-start')).toBe(false);
+    expect(events.some((e) => e.type === 'tool-end')).toBe(false);
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    const err = events.find((e) => e.type === 'error') as { type: 'error'; message: string };
+    expect(err).toBeDefined();
+    expect(err.message).toContain('参数不完整或格式错误');
+  });
+
+  it('fails and does not execute tools when open stream terminates with finish_reason=tool_calls but unadvertised tool', async () => {
+    let round1Cancelled = false;
+    stubFetch(async () => {
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              data({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        { index: 0, id: 'call_unadv', function: { name: 'non_existent_tool', arguments: '{}' } },
+                      ],
+                    },
+                    finish_reason: 'tool_calls',
+                  },
+                ],
+              }),
+            ),
+          );
+          // stays open!
+        },
+        cancel() {
+          round1Cancelled = true;
+        },
+      });
+      return new Response(stream, { status: 200 });
+    });
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const result = await runTurn(history, 'Do unknown', makeDeps((e) => events.push(e)));
+
+    expect(result.status).toBe('failed');
+    expect(round1Cancelled).toBe(true);
+    expect(events.some((e) => e.type === 'tool-start')).toBe(false);
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    const err = events.find((e) => e.type === 'error') as { type: 'error'; message: string };
+    expect(err).toBeDefined();
+    expect(err.message).toContain('未声明的工具');
+  });
+
   it('fails with no tool-start and no execute when valid call is alongside nameless call', async () => {
     stubFetch(
       sseResponse([

@@ -2,6 +2,8 @@ import type { PageVideo } from '@/core/messaging';
 import {
   AUDIO_DOWNLOAD_BODY_IDLE_TIMEOUT_MS,
   AUDIO_DOWNLOAD_HEADER_TIMEOUT_MS,
+  BILIBILI_API_BODY_TIMEOUT_MS,
+  BILIBILI_API_HEADER_TIMEOUT_MS,
   deadline,
   type Deadline,
 } from '@/core/net';
@@ -27,6 +29,14 @@ let activeDnrOwner = 0;
 let installedDnrLease = 0;
 let dnrMutex: Promise<void> = Promise.resolve();
 
+let defaultManifestDeadline: { headerTimeoutMs?: number; bodyTimeoutMs?: number } | null = null;
+
+export function setDashManifestDeadlineForTest(
+  config: { headerTimeoutMs?: number; bodyTimeoutMs?: number } | null,
+): void {
+  defaultManifestDeadline = config;
+}
+
 export function getActiveDnrOwnerForTest(): number {
   return activeDnrOwner;
 }
@@ -40,6 +50,7 @@ export function resetDnrOwnerForTest(): void {
   dnrOwnerSeq = 0;
   installedDnrLease = 0;
   dnrMutex = Promise.resolve();
+  defaultManifestDeadline = null;
 }
 
 function runDnrOp<T>(op: () => Promise<T>): Promise<T> {
@@ -67,11 +78,13 @@ export interface FetchAudioOptions {
   signal?: AbortSignal;
   headerTimeoutMs?: number;
   bodyIdleTimeoutMs?: number;
+  manifestHeaderTimeoutMs?: number;
+  manifestBodyTimeoutMs?: number;
 }
 
 export class AudioDownloadTimeoutError extends Error {
   constructor(
-    readonly stage: 'header' | 'body_idle',
+    readonly stage: 'header' | 'body_idle' | 'manifest_header' | 'manifest_body',
     message: string,
   ) {
     super(message);
@@ -150,21 +163,150 @@ async function clearRefererRule(lease: number): Promise<void> {
   });
 }
 
+async function readTextWithTimeout(
+  res: Response,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  endpointName: string = 'api',
+): Promise<string> {
+  if (!res.body) {
+    if (signal?.aborted) throw signal.reason ?? new DOMException('已取消。', 'AbortError');
+    return res.text();
+  }
+
+  // ONE deadline for the entire body-read operation, active across the whole reader loop
+  const bodyLimit = deadline(timeoutMs, signal);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let result = '';
+
+  let abortListener: (() => void) | null = null;
+  let rejectedReason: unknown = null;
+
+  try {
+    const onAbort = () => {
+      rejectedReason = bodyLimit.signal.reason;
+      void reader.cancel(bodyLimit.signal.reason).catch(() => {});
+    };
+    abortListener = onAbort;
+
+    if (bodyLimit.signal.aborted) {
+      onAbort();
+    } else {
+      bodyLimit.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    for (;;) {
+      if (bodyLimit.signal.aborted) {
+        if (bodyLimit.timedOut()) {
+          throw new AudioDownloadTimeoutError(
+            'manifest_body',
+            `${endpointName} 响应体超时（${timeoutMs}ms）`,
+          );
+        }
+        throw rejectedReason ?? bodyLimit.signal.reason ?? new DOMException('已取消。', 'AbortError');
+      }
+
+      const readRace = new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+        if (bodyLimit.signal.aborted) {
+          reject(bodyLimit.signal.reason);
+          return;
+        }
+
+        const onAbortPending = () => {
+          reject(bodyLimit.signal.reason);
+        };
+        bodyLimit.signal.addEventListener('abort', onAbortPending, { once: true });
+
+        reader.read().then(
+          (chunk) => {
+            bodyLimit.signal.removeEventListener('abort', onAbortPending);
+            resolve(chunk);
+          },
+          (err) => {
+            bodyLimit.signal.removeEventListener('abort', onAbortPending);
+            reject(err);
+          },
+        );
+      });
+
+      const { done, value } = await readRace;
+      if (done) break;
+      if (value) {
+        result += decoder.decode(value, { stream: true });
+      }
+    }
+
+    result += decoder.decode();
+    return result;
+  } catch (error) {
+    void reader.cancel(error).catch(() => {});
+    if (bodyLimit.timedOut()) {
+      throw new AudioDownloadTimeoutError(
+        'manifest_body',
+        `${endpointName} 响应体超时（${timeoutMs}ms）`,
+      );
+    }
+    throw error;
+  } finally {
+    if (abortListener) {
+      bodyLimit.signal.removeEventListener('abort', abortListener);
+    }
+    bodyLimit.dispose();
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 /** Asks for the DASH manifest and returns the cheapest audio track. */
 async function pickAudioTrack(
   aid: number,
   cid: number,
-  signal?: AbortSignal,
+  options?: { signal?: AbortSignal; headerTimeoutMs?: number; bodyTimeoutMs?: number } | AbortSignal,
 ): Promise<DashAudio | null> {
-  // fnval=16 asks for DASH, which is the only shape with a separate audio
-  // stream; the older formats are muxed and would mean downloading the video.
-  const res = await fetch(
-    `https://api.bilibili.com/x/player/playurl?avid=${aid}&cid=${cid}&fnval=16&fourk=0`,
-    { credentials: 'include', signal },
-  );
+  const signal = options instanceof AbortSignal ? options : options?.signal;
+  const headerTimeoutMs =
+    (options instanceof AbortSignal ? undefined : options?.headerTimeoutMs) ??
+    defaultManifestDeadline?.headerTimeoutMs ??
+    BILIBILI_API_HEADER_TIMEOUT_MS;
+  const bodyTimeoutMs =
+    (options instanceof AbortSignal ? undefined : options?.bodyTimeoutMs) ??
+    defaultManifestDeadline?.bodyTimeoutMs ??
+    BILIBILI_API_BODY_TIMEOUT_MS;
+
+  if (signal?.aborted) {
+    throw signal.reason ?? new DOMException('已取消。', 'AbortError');
+  }
+
+  const url = `https://api.bilibili.com/x/player/playurl?avid=${aid}&cid=${cid}&fnval=16&fourk=0`;
+  const headerLimit = deadline(headerTimeoutMs, signal);
+  let res: Response;
+  try {
+    res = await fetch(url, { credentials: 'include', signal: headerLimit.signal });
+    headerLimit.clearTimer();
+  } catch (error) {
+    if (headerLimit.timedOut()) {
+      throw new AudioDownloadTimeoutError(
+        'manifest_header',
+        `playurl 响应头超时（${headerTimeoutMs}ms）`,
+      );
+    }
+    throw error;
+  } finally {
+    headerLimit.dispose();
+  }
+
+  if (signal?.aborted) {
+    throw signal.reason ?? new DOMException('已取消。', 'AbortError');
+  }
+
   if (!res.ok) throw new Error(`playurl ${res.status}`);
 
-  const body = (await res.json()) as {
+  const text = await readTextWithTimeout(res, bodyTimeoutMs, signal, 'playurl');
+  const body = JSON.parse(text) as {
     code: number;
     message?: string;
     data?: { dash?: { audio?: DashAudio[] } };
@@ -199,6 +341,14 @@ export async function fetchBilibiliAudio(
   const bodyIdleTimeoutMs =
     (options instanceof AbortSignal ? undefined : options?.bodyIdleTimeoutMs) ??
     AUDIO_DOWNLOAD_BODY_IDLE_TIMEOUT_MS;
+  const manifestHeaderTimeoutMs =
+    (options instanceof AbortSignal ? undefined : options?.manifestHeaderTimeoutMs) ??
+    defaultManifestDeadline?.headerTimeoutMs ??
+    BILIBILI_API_HEADER_TIMEOUT_MS;
+  const manifestBodyTimeoutMs =
+    (options instanceof AbortSignal ? undefined : options?.manifestBodyTimeoutMs) ??
+    defaultManifestDeadline?.bodyTimeoutMs ??
+    BILIBILI_API_BODY_TIMEOUT_MS;
 
   if (signal?.aborted) {
     throw signal.reason ?? new DOMException('已取消。', 'AbortError');
@@ -211,7 +361,11 @@ export async function fetchBilibiliAudio(
   // The rule and lease outlive every return path, including early exits:
   // clearRefererRule ensures only a rule actually installed by its still-current lease is cleared.
   try {
-    const track = await pickAudioTrack(meta.aid, meta.cid, signal);
+    const track = await pickAudioTrack(meta.aid, meta.cid, {
+      signal,
+      headerTimeoutMs: manifestHeaderTimeoutMs,
+      bodyTimeoutMs: manifestBodyTimeoutMs,
+    });
     if (signal?.aborted) {
       throw signal.reason ?? new DOMException('已取消。', 'AbortError');
     }

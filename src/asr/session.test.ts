@@ -11,8 +11,8 @@ import {
   handleMediaEvent,
 } from './session';
 import type { AsrMediaEventMessage, AsrMediaSnapshot, MediaSegmentMeta } from './protocol';
-import { fetchMeta } from '@/capture/adapters/bilibili';
-import { fetchBilibiliAudio, SizeError } from './audio-source';
+import { fetchMeta, BilibiliApiTimeoutError } from '@/capture/adapters/bilibili';
+import { fetchBilibiliAudio, SizeError, AudioDownloadTimeoutError } from './audio-source';
 
 const transcribeMock = vi.fn();
 vi.mock('./transcribe', () => ({
@@ -24,6 +24,12 @@ vi.mock('./transcribe', () => ({
 
 vi.mock('@/capture/adapters/bilibili', () => ({
   fetchMeta: vi.fn(),
+  BilibiliApiTimeoutError: class BilibiliApiTimeoutError extends Error {
+    constructor(readonly stage: string, message: string) {
+      super(message);
+      this.name = 'BilibiliApiTimeoutError';
+    }
+  },
 }));
 
 vi.mock('./audio-source', () => ({
@@ -32,6 +38,12 @@ vi.mock('./audio-source', () => ({
     constructor(readonly bytes: number) {
       super(`音频有 ${(bytes / 1024 / 1024).toFixed(1)} MB，超过了识别接口 24 MB 的上限。`);
       this.name = 'SizeError';
+    }
+  },
+  AudioDownloadTimeoutError: class AudioDownloadTimeoutError extends Error {
+    constructor(readonly stage: string, message: string) {
+      super(message);
+      this.name = 'AudioDownloadTimeoutError';
     }
   },
 }));
@@ -2498,6 +2510,81 @@ describe('ASR Session Lifecycle', () => {
       expect(eventsB.filter((e) => e.type === 'done')).toHaveLength(0);
 
       await stop({ mode: 'cancel', targetRunId: 'run-B' });
+    });
+
+    it('metadata header/body timeout settles by timeout without manual cancellation and falls back to recording', async () => {
+      vi.mocked(fetchMeta).mockRejectedValue(
+        new BilibiliApiTimeoutError('header', 'view 响应头超时（25ms）'),
+      );
+
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([{ id: 'offscreen' }]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: { closeDocument: vi.fn().mockResolvedValue(undefined) },
+        tabCapture: { getMediaStreamId: vi.fn((_opts, cb) => cb('stream-id')) },
+      });
+
+      const events: AsrPortEvent[] = [];
+      await start(1, biliPage, defaultSettings, (e) => events.push(e), 'run-meta-timeout-fallback');
+
+      // Emitted stage announcing the timeout and fallback
+      expect(
+        events.some(
+          (e) => e.type === 'stage' && (e as any).text.includes('view 响应头超时（25ms） 改成边播边录。'),
+        ),
+      ).toBe(true);
+
+      // Successfully fell back to tab recording without manual cancel
+      const offStartCalls = sendMessageMock.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { type?: string })?.type === 'OFF_START',
+      );
+      expect(offStartCalls).toHaveLength(1);
+      expect(getActiveSessionForTest()?.state).toBe('recording');
+
+      await stop({ mode: 'cancel', targetRunId: 'run-meta-timeout-fallback' });
+    });
+
+    it('DASH manifest header/body timeout settles by timeout without manual cancellation and falls back to recording', async () => {
+      vi.mocked(fetchMeta).mockResolvedValue({ aid: 1001, cid: 2001 } as any);
+      vi.mocked(fetchBilibiliAudio).mockRejectedValue(
+        new AudioDownloadTimeoutError('manifest_header', 'playurl 响应头超时（25ms）'),
+      );
+
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([{ id: 'offscreen' }]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: { closeDocument: vi.fn().mockResolvedValue(undefined) },
+        tabCapture: { getMediaStreamId: vi.fn((_opts, cb) => cb('stream-id')) },
+      });
+
+      const events: AsrPortEvent[] = [];
+      await start(1, biliPage, defaultSettings, (e) => events.push(e), 'run-manifest-timeout-fallback');
+
+      // Emitted stage announcing the manifest timeout and fallback
+      expect(
+        events.some(
+          (e) => e.type === 'stage' && (e as any).text.includes('playurl 响应头超时（25ms） 改成边播边录。'),
+        ),
+      ).toBe(true);
+
+      // Successfully fell back to tab recording without manual cancel
+      const offStartCalls = sendMessageMock.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { type?: string })?.type === 'OFF_START',
+      );
+      expect(offStartCalls).toHaveLength(1);
+      expect(getActiveSessionForTest()?.state).toBe('recording');
+
+      await stop({ mode: 'cancel', targetRunId: 'run-manifest-timeout-fallback' });
     });
   });
 });

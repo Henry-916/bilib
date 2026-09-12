@@ -1,5 +1,10 @@
 import { parseBilibiliJson } from '../parsers';
 import type { Cue, Tid } from '@/core/transcript';
+import {
+  BILIBILI_API_BODY_TIMEOUT_MS,
+  BILIBILI_API_HEADER_TIMEOUT_MS,
+  deadline,
+} from '@/core/net';
 
 export const BILIBILI_TID: Tid = 'bilibili';
 
@@ -29,6 +34,30 @@ export interface BilibiliMeta {
   needLogin: boolean;
 }
 
+export interface FetchMetaOptions {
+  signal?: AbortSignal;
+  headerTimeoutMs?: number;
+  bodyTimeoutMs?: number;
+}
+
+export class BilibiliApiTimeoutError extends Error {
+  constructor(
+    readonly stage: 'header' | 'body',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'BilibiliApiTimeoutError';
+  }
+}
+
+let defaultMetaDeadline: { headerTimeoutMs?: number; bodyTimeoutMs?: number } | null = null;
+
+export function setBilibiliMetaDeadlineForTest(
+  config: { headerTimeoutMs?: number; bodyTimeoutMs?: number } | null,
+): void {
+  defaultMetaDeadline = config;
+}
+
 const API = 'https://api.bilibili.com';
 
 /**
@@ -47,10 +76,148 @@ export class BilibiliApiError extends Error {
   }
 }
 
-async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(url, { credentials: 'include', signal });
+async function readResponseText(
+  res: Response,
+  bodyTimeoutMs: number,
+  signal?: AbortSignal,
+  endpointName: string = 'api',
+): Promise<string> {
+  if (!res.body) {
+    if (signal?.aborted) throw signal.reason ?? new DOMException('已取消。', 'AbortError');
+    return res.text();
+  }
+
+  // ONE deadline for the entire body-read operation, active across the whole reader loop
+  const bodyLimit = deadline(bodyTimeoutMs, signal);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let result = '';
+
+  let abortListener: (() => void) | null = null;
+  let rejectedReason: unknown = null;
+
+  try {
+    const onAbort = () => {
+      rejectedReason = bodyLimit.signal.reason;
+      void reader.cancel(bodyLimit.signal.reason).catch(() => {});
+    };
+    abortListener = onAbort;
+
+    if (bodyLimit.signal.aborted) {
+      onAbort();
+    } else {
+      bodyLimit.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    for (;;) {
+      if (bodyLimit.signal.aborted) {
+        if (bodyLimit.timedOut()) {
+          throw new BilibiliApiTimeoutError(
+            'body',
+            `${endpointName} 响应体超时（${bodyTimeoutMs}ms）`,
+          );
+        }
+        throw rejectedReason ?? bodyLimit.signal.reason ?? new DOMException('已取消。', 'AbortError');
+      }
+
+      const readRace = new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+        if (bodyLimit.signal.aborted) {
+          reject(bodyLimit.signal.reason);
+          return;
+        }
+
+        const onAbortPending = () => {
+          reject(bodyLimit.signal.reason);
+        };
+        bodyLimit.signal.addEventListener('abort', onAbortPending, { once: true });
+
+        reader.read().then(
+          (chunk) => {
+            bodyLimit.signal.removeEventListener('abort', onAbortPending);
+            resolve(chunk);
+          },
+          (err) => {
+            bodyLimit.signal.removeEventListener('abort', onAbortPending);
+            reject(err);
+          },
+        );
+      });
+
+      const { done, value } = await readRace;
+      if (done) break;
+      if (value) {
+        result += decoder.decode(value, { stream: true });
+      }
+    }
+
+    result += decoder.decode();
+    return result;
+  } catch (error) {
+    void reader.cancel(error).catch(() => {});
+    if (bodyLimit.timedOut()) {
+      throw new BilibiliApiTimeoutError(
+        'body',
+        `${endpointName} 响应体超时（${bodyTimeoutMs}ms）`,
+      );
+    }
+    throw error;
+  } finally {
+    if (abortListener) {
+      bodyLimit.signal.removeEventListener('abort', abortListener);
+    }
+    bodyLimit.dispose();
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function getJson<T>(
+  url: string,
+  options?: FetchMetaOptions | AbortSignal,
+  endpointName: string = 'bilibili',
+): Promise<T> {
+  const signal = options instanceof AbortSignal ? options : options?.signal;
+  const headerTimeoutMs =
+    (options instanceof AbortSignal ? undefined : options?.headerTimeoutMs) ??
+    defaultMetaDeadline?.headerTimeoutMs ??
+    BILIBILI_API_HEADER_TIMEOUT_MS;
+  const bodyTimeoutMs =
+    (options instanceof AbortSignal ? undefined : options?.bodyTimeoutMs) ??
+    defaultMetaDeadline?.bodyTimeoutMs ??
+    BILIBILI_API_BODY_TIMEOUT_MS;
+
+  if (signal?.aborted) {
+    throw signal.reason ?? new DOMException('已取消。', 'AbortError');
+  }
+
+  const headerLimit = deadline(headerTimeoutMs, signal);
+  let res: Response;
+  try {
+    res = await fetch(url, { credentials: 'include', signal: headerLimit.signal });
+    headerLimit.clearTimer();
+  } catch (error) {
+    if (headerLimit.timedOut()) {
+      throw new BilibiliApiTimeoutError(
+        'header',
+        `${endpointName} 响应头超时（${headerTimeoutMs}ms）`,
+      );
+    }
+    throw error;
+  } finally {
+    headerLimit.dispose();
+  }
+
+  if (signal?.aborted) {
+    throw signal.reason ?? new DOMException('已取消。', 'AbortError');
+  }
+
   if (!res.ok) throw new Error(`bilibili ${res.status}`);
-  const body = (await res.json()) as { code: number; message?: string; data: T };
+
+  const text = await readResponseText(res, bodyTimeoutMs, signal, endpointName);
+  const body = JSON.parse(text) as { code: number; message?: string; data: T };
   if (body.code !== 0) {
     throw new BilibiliApiError(`bilibili api ${body.code}: ${body.message ?? ''}`, body.code);
   }
@@ -59,7 +226,7 @@ async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
 
 export async function fetchMeta(
   pageUrl: string,
-  options?: { signal?: AbortSignal } | AbortSignal,
+  options?: FetchMetaOptions | AbortSignal,
 ): Promise<BilibiliMeta | null> {
   const signal = options instanceof AbortSignal ? options : options?.signal;
   const bvid = /\/video\/(BV[\w]+)/.exec(pageUrl)?.[1];
@@ -68,7 +235,8 @@ export async function fetchMeta(
 
   const view = await getJson<{ aid: number; title: string; pages: Array<{ cid: number; part: string }> }>(
     `${API}/x/web-interface/view?bvid=${bvid}`,
-    signal,
+    options,
+    'view',
   );
   const part = view.pages[page - 1] ?? view.pages[0];
   if (!part) return null;
@@ -87,13 +255,14 @@ export async function fetchMeta(
   try {
     const player = await getJson<{ subtitle?: { subtitles?: BiliSubtitle[] } }>(
       `${API}/x/player/wbi/v2?aid=${view.aid}&cid=${part.cid}`,
-      signal,
+      options,
+      'player',
     );
     subtitles = player.subtitle?.subtitles ?? [];
   } catch (error) {
     if (!(error instanceof BilibiliApiError)) throw error;
 
-    const loggedIn = await isLoggedIn(signal);
+    const loggedIn = await isLoggedIn(options);
     if (loggedIn) throw error;
 
     playerDeniedWhileSignedOut = true;
@@ -110,19 +279,54 @@ export async function fetchMeta(
 
 export async function fetchSubtitle(
   sub: BiliSubtitle,
-  options?: { signal?: AbortSignal } | AbortSignal,
+  options?: FetchMetaOptions | AbortSignal,
 ): Promise<Cue[]> {
   const signal = options instanceof AbortSignal ? options : options?.signal;
+  const headerTimeoutMs =
+    (options instanceof AbortSignal ? undefined : options?.headerTimeoutMs) ??
+    defaultMetaDeadline?.headerTimeoutMs ??
+    BILIBILI_API_HEADER_TIMEOUT_MS;
+  const bodyTimeoutMs =
+    (options instanceof AbortSignal ? undefined : options?.bodyTimeoutMs) ??
+    defaultMetaDeadline?.bodyTimeoutMs ??
+    BILIBILI_API_BODY_TIMEOUT_MS;
+
+  if (signal?.aborted) {
+    throw signal.reason ?? new DOMException('已取消。', 'AbortError');
+  }
+
   // subtitle_url comes back protocol-relative (`//i0.hdslb.com/...`).
   const url = sub.subtitle_url.startsWith('//') ? `https:${sub.subtitle_url}` : sub.subtitle_url;
-  const res = await fetch(url, { credentials: 'omit', signal });
+  const headerLimit = deadline(headerTimeoutMs, signal);
+  let res: Response;
+  try {
+    res = await fetch(url, { credentials: 'omit', signal: headerLimit.signal });
+    headerLimit.clearTimer();
+  } catch (error) {
+    if (headerLimit.timedOut()) {
+      throw new BilibiliApiTimeoutError(
+        'header',
+        `subtitle 响应头超时（${headerTimeoutMs}ms）`,
+      );
+    }
+    throw error;
+  } finally {
+    headerLimit.dispose();
+  }
+
+  if (signal?.aborted) {
+    throw signal.reason ?? new DOMException('已取消。', 'AbortError');
+  }
+
   if (!res.ok) throw new Error(`bilibili subtitle ${res.status}`);
-  return parseBilibiliJson(await res.text());
+
+  const text = await readResponseText(res, bodyTimeoutMs, signal, 'subtitle');
+  return parseBilibiliJson(text);
 }
 
-async function isLoggedIn(signal?: AbortSignal): Promise<boolean> {
+async function isLoggedIn(options?: FetchMetaOptions | AbortSignal): Promise<boolean> {
   try {
-    const data = await getJson<{ isLogin: boolean }>(`${API}/x/web-interface/nav`, signal);
+    const data = await getJson<{ isLogin: boolean }>(`${API}/x/web-interface/nav`, options, 'nav');
     return Boolean(data?.isLogin);
   } catch (error) {
     // This is Bilibili's documented signed-out response from nav. Any other
