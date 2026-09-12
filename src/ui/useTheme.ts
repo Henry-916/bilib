@@ -42,11 +42,7 @@ export function useTheme(): [Theme, (next: Theme) => void] {
 
   const persist = useCallback((next: Theme) => {
     setTheme(next);
-    // Read-modify-write: the panel must not clobber the provider list it is
-    // not showing.
-    void send({ type: 'GET_SETTINGS' }).then((s) =>
-      send({ type: 'SET_SETTINGS', settings: { ...s, theme: next } }),
-    );
+    void send({ type: 'UPDATE_SETTINGS', patch: { theme: next } });
   }, []);
 
   return [theme, persist];

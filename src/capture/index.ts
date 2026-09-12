@@ -3,6 +3,23 @@ import { normalizeCues, type Cue, type Tid, type Transcript } from '@/core/trans
 import { parseAny } from './parsers';
 import * as youtube from './adapters/youtube';
 import * as bilibili from './adapters/bilibili';
+import {
+  getEligibleSniffedPayloads,
+  getLatestSniffedPayload,
+  recordSniffedPayload as recordToSniffCache,
+  clearSniffedPayloads as clearFromSniffCache,
+  type RawSubtitlePayload,
+  type SenderAttribution,
+} from './sniff-cache';
+
+export {
+  getEligibleSniffedPayloads,
+  getLatestSniffedPayload,
+  recordToSniffCache as recordSniffedPayload,
+  clearFromSniffCache as clearSniffedPayloads,
+  type RawSubtitlePayload,
+  type SenderAttribution,
+};
 
 /**
  * Picks and runs a subtitle source for the active tab.
@@ -16,29 +33,6 @@ import * as bilibili from './adapters/bilibili';
 export type CaptureResult =
   | { ok: true; transcript: Transcript }
   | { ok: false; reason: FetchFailure };
-
-interface SniffedPayload {
-  url: string;
-  body: string;
-  lang?: string;
-  /** Video id the hook read off the request URL, when it carried one. */
-  vid?: string;
-}
-
-/** Payloads the MAIN-world hook captured, keyed by tab. Cleared on navigation. */
-const sniffed = new Map<number, SniffedPayload[]>();
-
-export function recordSniffedPayload(tabId: number, payload: SniffedPayload): void {
-  const list = sniffed.get(tabId) ?? [];
-  // Keep only the few most recent — a long session can see the same track
-  // refetched many times.
-  list.push(payload);
-  sniffed.set(tabId, list.slice(-5));
-}
-
-export function clearSniffedPayloads(tabId: number): void {
-  sniffed.delete(tabId);
-}
 
 export async function capture(
   tabId: number,
@@ -62,7 +56,7 @@ async function captureYoutube(
 ): Promise<CaptureResult> {
   // Passive first: if the player already fetched captions, that payload is
   // authoritative and free.
-  const fromSniff = takeSniffed(tabId, page, 'youtube');
+  const fromSniff = await takeSniffed(tabId, page, 'youtube');
   if (fromSniff) return { ok: true, transcript: fromSniff };
 
   // Active fallback: read the track list out of the page and fetch it here.
@@ -73,10 +67,18 @@ async function captureYoutube(
   });
   const tracks = (injection?.result ?? []) as youtube.YoutubeTrack[];
   const track = youtube.pickTrack(tracks, preferLang);
-  if (!track || !track.baseUrl) return { ok: false, reason: 'no-subtitles' };
+  if (!track || !track.baseUrl) {
+    const retrySniff = await takeSniffed(tabId, page, 'youtube');
+    if (retrySniff) return { ok: true, transcript: retrySniff };
+    return { ok: false, reason: 'no-subtitles' };
+  }
 
   const cues = await youtube.fetchTrack(track);
-  if (cues.length === 0) return { ok: false, reason: 'no-subtitles' };
+  if (cues.length === 0) {
+    const retrySniff = await takeSniffed(tabId, page, 'youtube');
+    if (retrySniff) return { ok: true, transcript: retrySniff };
+    return { ok: false, reason: 'no-subtitles' };
+  }
 
   return {
     ok: true,
@@ -123,7 +125,7 @@ async function captureBilibili(
 }
 
 async function captureGeneric(tabId: number, page: PageVideo): Promise<CaptureResult> {
-  const fromSniff = takeSniffed(tabId, page, 'generic');
+  const fromSniff = await takeSniffed(tabId, page, 'generic');
   if (fromSniff) return { ok: true, transcript: fromSniff };
 
   // Last resort: the page's own <track> elements, read in the content script
@@ -132,60 +134,55 @@ async function captureGeneric(tabId: number, page: PageVideo): Promise<CaptureRe
     | { lang: string; cues: Cue[] }
     | null;
 
-  if (!response || response.cues.length === 0) return { ok: false, reason: 'no-subtitles' };
-
-  return {
-    ok: true,
-    transcript: {
-      tid: 'generic',
-      vid: page.vid,
-      source: 'track',
-      lang: response.lang,
-      cues: normalizeCues(response.cues),
-      fetchedAt: Date.now(),
-    },
-  };
-}
-
-function takeSniffed(tabId: number, page: PageVideo, tid: Tid): Transcript | null {
-  const list = sniffed.get(tabId);
-  if (!list || list.length === 0) return null;
-
-  // Newest first — a language switch should win over the initial track.
-  for (const payload of [...list].reverse()) {
-    if (!belongsTo(payload, page)) continue;
-    const cues = parseAny(payload.body);
-    if (cues.length > 0) {
-      return {
-        tid,
+  if (response && response.cues.length > 0) {
+    return {
+      ok: true,
+      transcript: {
+        tid: 'generic',
         vid: page.vid,
-        source: 'network',
-        lang: payload.lang ?? 'unknown',
-        cues,
+        source: 'track',
+        lang: response.lang,
+        cues: normalizeCues(response.cues),
         fetchedAt: Date.now(),
-      };
-    }
+      },
+    };
   }
-  return null;
+
+  // Post-track cache re-check: activating a TextTrack in content script might
+  // trigger an async network fetch intercepted by the hook/relay.
+  const postTrackSniff = await takeSniffed(tabId, page, 'generic');
+  if (postTrackSniff) return { ok: true, transcript: postTrackSniff };
+
+  return { ok: false, reason: 'no-subtitles' };
 }
 
-/**
- * Only accept a captured payload we can tie to the video being asked about.
- *
- * Without this the newest parseable body in the tab wins, and it then gets
- * cached under the *current* video's key — so on a playlist, or when a SPA
- * navigation's caption fetch races the tab-update that clears the map, the
- * wrong subtitles stick to the video until a forced reload.
- *
- * The id is read out of the request's `v` parameter, which is YouTube's
- * convention and nobody else's — elsewhere a `?v=` is at least as likely to be
- * a cache-buster (`/captions.vtt?v=3`), and rejecting on it would disable the
- * network path for every other site. So the check applies to YouTube only, and
- * even there a payload with no id is still accepted: it can only rule a
- * payload *out* when it positively names a different video.
- */
-function belongsTo(payload: SniffedPayload, page: PageVideo): boolean {
-  if (page.tid !== 'youtube') return true;
-  if (!payload.vid) return true;
-  return page.vid === payload.vid;
+async function takeSniffed(tabId: number, page: PageVideo, tid: Tid): Promise<Transcript | null> {
+  try {
+    const candidates = await getEligibleSniffedPayloads(
+      tabId,
+      page.url,
+      tid === 'youtube' ? page.vid : undefined,
+    );
+    if (!candidates || candidates.length === 0) return null;
+
+    // Parse candidates in newest-first order until one produces cues
+    for (const payload of candidates) {
+      const cues = parseAny(payload.body);
+      if (cues.length > 0) {
+        return {
+          tid,
+          vid: page.vid,
+          source: 'network',
+          lang: payload.lang ?? 'unknown',
+          cues,
+          fetchedAt: Date.now(),
+        };
+      }
+    }
+    return null;
+  } catch (error) {
+    // Soft cache miss: a storage failure falls through to adapter fallback
+    console.warn('[vsub] takeSniffed failed', error);
+    return null;
+  }
 }

@@ -9,6 +9,13 @@ import type {
 import type { KnowledgeChunk, KnowledgeDocument } from './repositories/knowledge';
 import type { McpStatus } from '@/mcp/client';
 import type { McpServer } from '@/mcp/types';
+import type {
+  AsrMediaEventMessage,
+  AsrMediaEventType,
+  AsrMediaSnapshot,
+} from '@/asr/protocol';
+
+export type { AsrMediaEventMessage, AsrMediaEventType, AsrMediaSnapshot };
 
 /**
  * One typed union for every cross-context message. Keeping it in a single file
@@ -26,7 +33,7 @@ export type Request =
   | { type: 'SEEK'; tabId: number; ms: number }
   | { type: 'GET_SETTINGS' }
   | { type: 'SET_SETTINGS'; settings: Settings }
-  | { type: 'UPDATE_SETTINGS'; patch: Partial<Settings> }
+  | { type: 'UPDATE_SETTINGS'; patch: SettingsPatch }
   | { type: 'TEST_PROVIDER'; provider: Provider }
   | { type: 'GET_CONVERSATIONS'; videoKey?: string }
   | { type: 'GET_CONVERSATION_MESSAGES'; conversationId: string }
@@ -50,6 +57,8 @@ export type Request =
   | { type: 'CS_SEEK'; ms: number }
   | { type: 'CS_READ_TEXT_TRACKS' }
   | { type: 'CS_CAPTURE_FRAME' }
+  | { type: 'CS_ASR_MEDIA_START'; observerId: string }
+  | { type: 'CS_ASR_MEDIA_STOP'; observerId: string }
   /**
    * `allowPageShot` opts in to the whole-visible-tab fallback when the video
    * frame itself cannot be read. It is a separate, explicit step because that
@@ -101,7 +110,11 @@ export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
                                           ?
                                             | { ok: true; dataUrl: string }
                                             | { ok: false; error: string; needsPageShot?: boolean }
-                                          : { ok: boolean };
+                                          : R extends 'CS_ASR_MEDIA_START'
+                                            ? { ok: true; snapshot: AsrMediaSnapshot } | { ok: false; error: string }
+                                            : R extends 'CS_ASR_MEDIA_STOP'
+                                              ? { ok: boolean }
+                                              : { ok: boolean };
 
 export type FetchFailure =
   | 'no-video'
@@ -297,6 +310,16 @@ export interface Settings {
   knowledgeBase: KnowledgeBaseSettings;
   quickPrompts: PromptPreset[];
 }
+
+export type SettingsPatch = Partial<
+  Omit<Settings, 'asr' | 'chat' | 'subtitle' | 'export' | 'knowledgeBase'>
+> & {
+  asr?: Partial<AsrSettings>;
+  chat?: Partial<ChatSettings>;
+  subtitle?: Partial<SubtitleSettings>;
+  export?: Partial<ExportSettings>;
+  knowledgeBase?: Partial<KnowledgeBaseSettings>;
+};
 
 export const DEFAULT_QUICK_PROMPTS: PromptPreset[] = [
   {

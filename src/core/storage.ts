@@ -1,5 +1,14 @@
-import { DEFAULT_SETTINGS, type Settings } from './messaging';
-import { videoKey, type Tid, type Transcript, type VideoInfo } from './transcript';
+import { DEFAULT_SETTINGS, type Settings, type SettingsPatch } from './messaging';
+import {
+  videoKey,
+  type Cue,
+  type Tid,
+  type Transcript,
+  type TranscriptSource,
+  type VideoInfo,
+} from './transcript';
+
+export type { SettingsPatch };
 
 /**
  * All persistence goes through `chrome.storage.local`, never `sync`:
@@ -19,7 +28,39 @@ export interface SettingsRecord extends Settings {
 }
 
 /** Keep the cache bounded — transcripts are the only thing here that grows. */
-const MAX_CACHED_TRANSCRIPTS = 30;
+export const MAX_CACHED_TRANSCRIPTS = 30;
+
+/* ------------------------------------------------------------- Queues */
+
+let settingsQueue: Promise<void> = Promise.resolve();
+
+function enqueueSettings<T>(task: () => Promise<T>): Promise<T> {
+  const result = settingsQueue.then(
+    () => task(),
+    () => task(),
+  );
+  settingsQueue = result.then(
+    () => {},
+    () => {},
+  );
+  return result;
+}
+
+let transcriptQueue: Promise<void> = Promise.resolve();
+
+function enqueueTranscript<T>(task: () => Promise<T>): Promise<T> {
+  const result = transcriptQueue.then(
+    () => task(),
+    () => task(),
+  );
+  transcriptQueue = result.then(
+    () => {},
+    () => {},
+  );
+  return result;
+}
+
+/* ----------------------------------------------------------- Settings */
 
 /**
  * Merge a stored settings record with every current default. This is kept as
@@ -45,7 +86,43 @@ export function migrateSettings(stored: Partial<SettingsRecord> | undefined): Se
   };
 }
 
-export async function getSettings(): Promise<Settings> {
+function cleanDefined<T extends object>(obj?: T): Partial<T> {
+  if (!obj) return {};
+  const res: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      res[k] = v;
+    }
+  }
+  return res as Partial<T>;
+}
+
+function applySettingsPatch(current: SettingsRecord, patch: SettingsPatch): SettingsRecord {
+  const next: SettingsRecord = {
+    ...current,
+    schemaVersion: SETTINGS_SCHEMA_VERSION,
+  };
+
+  if (patch.providers !== undefined) next.providers = patch.providers;
+  if (patch.activeProviderId !== undefined) next.activeProviderId = patch.activeProviderId;
+  if (patch.language !== undefined) next.language = patch.language;
+  if (patch.autoFetchOnLoad !== undefined) next.autoFetchOnLoad = patch.autoFetchOnLoad;
+  if (patch.theme !== undefined) next.theme = patch.theme;
+  if (patch.mcpServers !== undefined) next.mcpServers = patch.mcpServers;
+  if (patch.extraSites !== undefined) next.extraSites = patch.extraSites;
+  if (patch.quickPrompts !== undefined) next.quickPrompts = patch.quickPrompts;
+
+  if (patch.asr) next.asr = { ...current.asr, ...cleanDefined(patch.asr) };
+  if (patch.chat) next.chat = { ...current.chat, ...cleanDefined(patch.chat) };
+  if (patch.subtitle) next.subtitle = { ...current.subtitle, ...cleanDefined(patch.subtitle) };
+  if (patch.export) next.export = { ...current.export, ...cleanDefined(patch.export) };
+  if (patch.knowledgeBase) next.knowledgeBase = { ...current.knowledgeBase, ...cleanDefined(patch.knowledgeBase) };
+
+  return next;
+}
+
+/** Non-queued internal reader/migrator to prevent self-deadlock. */
+async function internalGetSettings(): Promise<SettingsRecord> {
   const raw = await chrome.storage.local.get(SETTINGS_KEY);
   const stored = raw[SETTINGS_KEY] as Partial<SettingsRecord> | undefined;
   const migrated = migrateSettings(stored);
@@ -57,31 +134,27 @@ export async function getSettings(): Promise<Settings> {
   return migrated;
 }
 
-export async function updateSettings(patch: Partial<Settings>): Promise<Settings> {
-  const current = await getSettings();
-  const next: SettingsRecord = {
-    ...current,
-    ...patch,
-    asr: patch.asr ? { ...current.asr, ...patch.asr } : current.asr,
-    chat: patch.chat ? { ...current.chat, ...patch.chat } : current.chat,
-    subtitle: patch.subtitle ? { ...current.subtitle, ...patch.subtitle } : current.subtitle,
-    export: patch.export ? { ...current.export, ...patch.export } : current.export,
-    knowledgeBase: patch.knowledgeBase
-      ? { ...current.knowledgeBase, ...patch.knowledgeBase }
-      : current.knowledgeBase,
-    schemaVersion: SETTINGS_SCHEMA_VERSION,
-  };
+export async function getSettings(): Promise<Settings> {
+  return enqueueSettings(async () => internalGetSettings());
+}
 
-  await chrome.storage.local.set({ [SETTINGS_KEY]: next });
-  return next;
+export async function updateSettings(patch: SettingsPatch): Promise<Settings> {
+  return enqueueSettings(async () => {
+    const current = await internalGetSettings();
+    const next = applySettingsPatch(current, patch);
+    await chrome.storage.local.set({ [SETTINGS_KEY]: next });
+    return next;
+  });
 }
 
 export async function setSettings(settings: Settings): Promise<void> {
-  const record: SettingsRecord = {
-    ...settings,
-    schemaVersion: SETTINGS_SCHEMA_VERSION,
-  };
-  await chrome.storage.local.set({ [SETTINGS_KEY]: record });
+  return enqueueSettings(async () => {
+    const record: SettingsRecord = {
+      ...settings,
+      schemaVersion: SETTINGS_SCHEMA_VERSION,
+    };
+    await chrome.storage.local.set({ [SETTINGS_KEY]: record });
+  });
 }
 
 export async function getActiveProvider(): Promise<Settings['providers'][number] | null> {
@@ -90,13 +163,177 @@ export async function getActiveProvider(): Promise<Settings['providers'][number]
   return active ?? settings.providers[0] ?? null;
 }
 
-const transcriptKey = (tid: Tid, vid: string, lang: string): string =>
+/* -------------------------------------------------------- Transcripts */
+
+const VALID_TIDS: ReadonlySet<Tid> = new Set<Tid>(['youtube', 'bilibili', 'generic']);
+const VALID_SOURCES: ReadonlySet<TranscriptSource> = new Set<TranscriptSource>([
+  'native',
+  'track',
+  'network',
+  'asr',
+  'file',
+  'translated',
+]);
+
+export function isValidCue(cue: unknown): cue is Cue {
+  if (!cue || typeof cue !== 'object' || Array.isArray(cue)) return false;
+  const c = cue as Partial<Cue>;
+  return (
+    typeof c.idx === 'number' &&
+    Number.isFinite(c.idx) &&
+    typeof c.fromMs === 'number' &&
+    Number.isFinite(c.fromMs) &&
+    typeof c.toMs === 'number' &&
+    Number.isFinite(c.toMs) &&
+    typeof c.content === 'string'
+  );
+}
+
+export const transcriptKey = (tid: Tid, vid: string, lang: string): string =>
   `${TRANSCRIPT_PREFIX}${videoKey(tid, vid)}:${lang}`;
 
+export function isValidTranscript(value: unknown): value is Transcript {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const t = value as Partial<Transcript>;
+  return (
+    typeof t.tid === 'string' &&
+    VALID_TIDS.has(t.tid as Tid) &&
+    typeof t.vid === 'string' &&
+    t.vid.length > 0 &&
+    typeof t.source === 'string' &&
+    VALID_SOURCES.has(t.source as TranscriptSource) &&
+    typeof t.lang === 'string' &&
+    t.lang.length > 0 &&
+    typeof t.fetchedAt === 'number' &&
+    Number.isFinite(t.fetchedAt) &&
+    Array.isArray(t.cues) &&
+    t.cues.every(isValidCue)
+  );
+}
+
+interface CanonicalizeResult {
+  validPayloads: Map<string, Transcript>;
+  canonicalIndex: string[];
+  rawIndex: unknown;
+  isRawArray: boolean;
+}
+
+function canonicalizeDurableIndex(raw: Record<string, unknown>): CanonicalizeResult {
+  const validPayloads = new Map<string, Transcript>();
+  for (const [k, v] of Object.entries(raw)) {
+    if (
+      k.startsWith(TRANSCRIPT_PREFIX) &&
+      isValidTranscript(v) &&
+      k === transcriptKey(v.tid, v.vid, v.lang)
+    ) {
+      validPayloads.set(k, v);
+    }
+  }
+
+  const rawIndex = raw[INDEX_KEY];
+  const isRawArray = Array.isArray(rawIndex);
+  const canonicalIndex: string[] = [];
+  const seen = new Set<string>();
+
+  if (isRawArray) {
+    for (const item of rawIndex) {
+      if (typeof item === 'string' && item.startsWith(TRANSCRIPT_PREFIX) && validPayloads.has(item)) {
+        if (!seen.has(item)) {
+          seen.add(item);
+          canonicalIndex.push(item);
+        }
+      }
+    }
+  }
+
+  const unindexed: Array<{ key: string; fetchedAt: number }> = [];
+  for (const [k, t] of validPayloads.entries()) {
+    if (!seen.has(k)) {
+      unindexed.push({ key: k, fetchedAt: t.fetchedAt });
+    }
+  }
+
+  unindexed.sort((a, b) => {
+    if (a.fetchedAt !== b.fetchedAt) {
+      return a.fetchedAt - b.fetchedAt;
+    }
+    return a.key.localeCompare(b.key);
+  });
+
+  for (const item of unindexed) {
+    seen.add(item.key);
+    canonicalIndex.push(item.key);
+  }
+
+  return { validPayloads, canonicalIndex, rawIndex, isRawArray };
+}
+
+/**
+ * Internal non-queued helper that repairs the durable LRU index and evicts excess entries.
+ */
+async function internalRepairTranscriptIndex(): Promise<{
+  canonicalIndex: string[];
+  validPayloads: Map<string, Transcript>;
+}> {
+  const raw = await chrome.storage.local.get(null);
+  const { validPayloads, canonicalIndex, rawIndex, isRawArray } = canonicalizeDurableIndex(raw);
+
+  let toEvict: string[] = [];
+  if (canonicalIndex.length > MAX_CACHED_TRANSCRIPTS) {
+    const evictCount = canonicalIndex.length - MAX_CACHED_TRANSCRIPTS;
+    toEvict = canonicalIndex.splice(0, evictCount);
+    if (toEvict.length > 0) {
+      await chrome.storage.local.remove(toEvict);
+      for (const k of toEvict) {
+        validPayloads.delete(k);
+      }
+    }
+  }
+
+  const indexChanged =
+    !isRawArray ||
+    (rawIndex as unknown[]).length !== canonicalIndex.length ||
+    toEvict.length > 0 ||
+    canonicalIndex.some((k, i) => (rawIndex as unknown[])[i] !== k);
+
+  if (indexChanged) {
+    await chrome.storage.local.set({ [INDEX_KEY]: canonicalIndex });
+  }
+
+  return { canonicalIndex, validPayloads };
+}
+
+export async function repairTranscriptIndex(): Promise<string[]> {
+  return enqueueTranscript(async () => {
+    const { canonicalIndex } = await internalRepairTranscriptIndex();
+    return canonicalIndex;
+  });
+}
+
 export async function saveTranscript(transcript: Transcript): Promise<void> {
-  const key = transcriptKey(transcript.tid, transcript.vid, transcript.lang);
-  await chrome.storage.local.set({ [key]: transcript });
-  await touchIndex(key);
+  if (!isValidTranscript(transcript)) {
+    throw new Error('Invalid transcript payload');
+  }
+  return enqueueTranscript(async () => {
+    const raw = await chrome.storage.local.get(null);
+    const { canonicalIndex } = canonicalizeDurableIndex(raw);
+
+    const key = transcriptKey(transcript.tid, transcript.vid, transcript.lang);
+    await chrome.storage.local.set({ [key]: transcript });
+
+    const targetIndex = canonicalIndex.filter((candidate) => candidate !== key);
+    targetIndex.push(key);
+
+    if (targetIndex.length > MAX_CACHED_TRANSCRIPTS) {
+      const evictCount = targetIndex.length - MAX_CACHED_TRANSCRIPTS;
+      const toEvict = targetIndex.splice(0, evictCount);
+      if (toEvict.length > 0) {
+        await chrome.storage.local.remove(toEvict);
+      }
+    }
+
+    await chrome.storage.local.set({ [INDEX_KEY]: targetIndex });
+  });
 }
 
 export async function loadTranscript(
@@ -107,17 +344,29 @@ export async function loadTranscript(
   if (lang) {
     const key = transcriptKey(tid, vid, lang);
     const raw = await chrome.storage.local.get(key);
-    return (raw[key] as Transcript | undefined) ?? null;
+    const val = raw[key];
+    if (!isValidTranscript(val)) return null;
+    if (key !== transcriptKey(val.tid, val.vid, val.lang)) return null;
+    return val;
   }
 
-  // No language asked for: return whichever track for this video was stored last.
-  const prefix = `${TRANSCRIPT_PREFIX}${videoKey(tid, vid)}:`;
-  const index = await readIndex();
-  const key = [...index].reverse().find((candidate) => candidate.startsWith(prefix));
-  if (!key) return null;
+  return enqueueTranscript(async () => {
+    const { canonicalIndex, validPayloads } = await internalRepairTranscriptIndex();
+    const prefix = `${TRANSCRIPT_PREFIX}${videoKey(tid, vid)}:`;
+    const key = [...canonicalIndex].reverse().find((candidate) => candidate.startsWith(prefix));
+    if (!key) return null;
 
-  const raw = await chrome.storage.local.get(key);
-  return (raw[key] as Transcript | undefined) ?? null;
+    const transcript = validPayloads.get(key) ?? null;
+    if (
+      transcript &&
+      (transcript.tid !== tid ||
+        transcript.vid !== vid ||
+        key !== transcriptKey(transcript.tid, transcript.vid, transcript.lang))
+    ) {
+      return null;
+    }
+    return transcript;
+  });
 }
 
 export async function saveVideoInfo(info: VideoInfo): Promise<void> {
@@ -144,10 +393,14 @@ export interface ClearTranscriptCacheOptions {
 export async function clearTranscriptCache(
   options: ClearTranscriptCacheOptions | boolean = {},
 ): Promise<void> {
-  const removeVideos =
-    typeof options === 'boolean' ? options : options.removeVideoMetadata === true;
-  const keys = await cacheKeysToRemove(removeVideos);
-  await chrome.storage.local.remove(keys);
+  return enqueueTranscript(async () => {
+    const removeVideos =
+      typeof options === 'boolean' ? options : options.removeVideoMetadata === true;
+    const keys = await cacheKeysToRemove(removeVideos);
+    if (keys.length > 0) {
+      await chrome.storage.local.remove(keys);
+    }
+  });
 }
 
 /** Remove cached video metadata without affecting transcripts or settings. */
@@ -162,19 +415,4 @@ async function cacheKeysToRemove(removeVideos: boolean): Promise<string[]> {
   );
   keys.push(INDEX_KEY);
   return [...new Set(keys)];
-}
-
-async function readIndex(): Promise<string[]> {
-  const raw = await chrome.storage.local.get(INDEX_KEY);
-  return (raw[INDEX_KEY] as string[] | undefined) ?? [];
-}
-
-/** Move `key` to the end of the LRU list and evict anything past the cap. */
-async function touchIndex(key: string): Promise<void> {
-  const index = (await readIndex()).filter((candidate) => candidate !== key);
-  index.push(key);
-
-  const evicted = index.splice(0, Math.max(0, index.length - MAX_CACHED_TRANSCRIPTS));
-  if (evicted.length > 0) await chrome.storage.local.remove(evicted);
-  await chrome.storage.local.set({ [INDEX_KEY]: index });
 }

@@ -4,10 +4,29 @@ import {
   getSettings,
   updateSettings,
   setSettings,
+  saveTranscript,
+  loadTranscript,
+  clearTranscriptCache,
+  repairTranscriptIndex,
+  transcriptKey,
+  isValidTranscript,
+  isValidCue,
   SETTINGS_SCHEMA_VERSION,
+  MAX_CACHED_TRANSCRIPTS,
   type SettingsRecord,
 } from './storage';
 import { DEFAULT_SETTINGS, type Settings } from './messaging';
+import type { Cue, Tid, Transcript } from './transcript';
+
+function createBarrier<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 describe('storage settings migration and update', () => {
   let mockStore: Record<string, unknown> = {};
@@ -17,9 +36,16 @@ describe('storage settings migration and update', () => {
     (globalThis as unknown as { chrome: unknown }).chrome = {
       storage: {
         local: {
-          get: vi.fn(async (keys?: string | string[]) => {
+          get: vi.fn(async (keys?: string | string[] | null) => {
             if (typeof keys === 'string') {
               return { [keys]: mockStore[keys] };
+            }
+            if (Array.isArray(keys)) {
+              const res: Record<string, unknown> = {};
+              for (const k of keys) {
+                if (k in mockStore) res[k] = mockStore[k];
+              }
+              return res;
             }
             return { ...mockStore };
           }),
@@ -37,7 +63,15 @@ describe('storage settings migration and update', () => {
 
   it('migrateSettings migrates legacy unversioned settings with all defaults', () => {
     const legacy: Partial<SettingsRecord> = {
-      providers: [{ id: 'p1', name: 'OpenAI', baseURL: 'https://api.openai.com/v1', apiKey: 'sk-123', model: 'gpt-4o' }],
+      providers: [
+        {
+          id: 'p1',
+          name: 'OpenAI',
+          baseURL: 'https://api.openai.com/v1',
+          apiKey: 'sk-123',
+          model: 'gpt-4o',
+        },
+      ],
       activeProviderId: 'p1',
       extraSites: ['https://example.com/*'],
     };
@@ -53,16 +87,17 @@ describe('storage settings migration and update', () => {
   });
 
   it('defaults the ASR language to auto for settings saved before it existed', () => {
-    // The hint used to be derived from the subtitle-language preference, so an
-    // English video recorded under a Chinese preference told the endpoint the
-    // audio was Chinese. `auto` sends no hint at all.
     const legacy: Partial<SettingsRecord> = {
-      asr: { enabled: true, baseURL: 'https://api.example/v1', apiKey: 'k', model: 'whisper-1' } as Settings['asr'],
+      asr: {
+        enabled: true,
+        baseURL: 'https://api.example/v1',
+        apiKey: 'k',
+        model: 'whisper-1',
+      } as Settings['asr'],
     };
 
     const migrated = migrateSettings(legacy);
     expect(migrated.asr.language).toBe('auto');
-    // The rest of the section survives the migration.
     expect(migrated.asr.enabled).toBe(true);
     expect(migrated.asr.model).toBe('whisper-1');
   });
@@ -82,7 +117,15 @@ describe('storage settings migration and update', () => {
   it('updateSettings incrementally modifies sections without erasing others', async () => {
     await setSettings({
       ...DEFAULT_SETTINGS,
-      providers: [{ id: 'p2', name: 'DeepSeek', baseURL: 'https://api.deepseek.com/v1', apiKey: 'sk-ds', model: 'deepseek-chat' }],
+      providers: [
+        {
+          id: 'p2',
+          name: 'DeepSeek',
+          baseURL: 'https://api.deepseek.com/v1',
+          apiKey: 'sk-ds',
+          model: 'deepseek-chat',
+        },
+      ],
       activeProviderId: 'p2',
     });
 
@@ -98,5 +141,772 @@ describe('storage settings migration and update', () => {
     expect(readBack.chat.saveHistory).toBe(false);
     expect(readBack.providers[0]?.id).toBe('p2');
   });
+
+  it('concurrent disjoint updateSettings patches retain both values', async () => {
+    const barrier = createBarrier();
+    let firstSet = true;
+    vi.spyOn(chrome.storage.local, 'set').mockImplementation(async (items) => {
+      if (firstSet) {
+        firstSet = false;
+        await barrier.promise;
+      }
+      Object.assign(mockStore, items);
+    });
+
+    const p1 = updateSettings({ theme: 'dark' });
+    const p2 = updateSettings({ autoFetchOnLoad: false });
+
+    barrier.resolve();
+    const [res1, res2] = await Promise.all([p1, p2]);
+
+    expect(res1.theme).toBe('dark');
+    expect(res2.theme).toBe('dark');
+    expect(res2.autoFetchOnLoad).toBe(false);
+
+    const stored = await getSettings();
+    expect(stored.theme).toBe('dark');
+    expect(stored.autoFetchOnLoad).toBe(false);
+  });
+
+  it('concurrent nested updateSettings patches retain both values', async () => {
+    const barrier = createBarrier();
+    let firstSet = true;
+    vi.spyOn(chrome.storage.local, 'set').mockImplementation(async (items) => {
+      if (firstSet) {
+        firstSet = false;
+        await barrier.promise;
+      }
+      Object.assign(mockStore, items);
+    });
+
+    const p1 = updateSettings({ chat: { saveHistory: false } });
+    const p2 = updateSettings({ chat: { autoTitle: false } });
+
+    barrier.resolve();
+    const [, res2] = await Promise.all([p1, p2]);
+
+    expect(res2.chat.saveHistory).toBe(false);
+    expect(res2.chat.autoTitle).toBe(false);
+
+    const stored = await getSettings();
+    expect(stored.chat.saveHistory).toBe(false);
+    expect(stored.chat.autoTitle).toBe(false);
+  });
+
+  it('migration vs update queues correctly', async () => {
+    mockStore['settings'] = {
+      theme: 'system',
+      providers: [],
+      activeProviderId: null,
+    };
+
+    const barrier = createBarrier();
+    let firstSet = true;
+    vi.spyOn(chrome.storage.local, 'set').mockImplementation(async (items) => {
+      if (firstSet) {
+        firstSet = false;
+        await barrier.promise;
+      }
+      Object.assign(mockStore, items);
+    });
+
+    const p1 = getSettings();
+    const p2 = updateSettings({ theme: 'dark' });
+
+    barrier.resolve();
+    const [s1, s2] = await Promise.all([p1, p2]);
+
+    expect((s1 as SettingsRecord).schemaVersion).toBe(SETTINGS_SCHEMA_VERSION);
+    expect(s2.theme).toBe('dark');
+
+    const finalSettings = await getSettings();
+    expect(finalSettings.theme).toBe('dark');
+    expect((mockStore['settings'] as SettingsRecord).schemaVersion).toBe(SETTINGS_SCHEMA_VERSION);
+    expect(finalSettings.chat.saveHistory).toBe(true);
+  });
+
+  it('full set ordering is defined and serializes with patches', async () => {
+    const p1 = updateSettings({ theme: 'dark' });
+    const p2 = setSettings({
+      ...DEFAULT_SETTINGS,
+      theme: 'light',
+      language: 'en',
+    });
+    const p3 = updateSettings({ autoFetchOnLoad: false });
+
+    await Promise.all([p1, p2, p3]);
+
+    const finalSettings = await getSettings();
+    expect(finalSettings.theme).toBe('light');
+    expect(finalSettings.language).toBe('en');
+    expect(finalSettings.autoFetchOnLoad).toBe(false);
+  });
+
+  it('first settings set failure rejects caller without poisoning later mutations', async () => {
+    let shouldFail = true;
+    vi.spyOn(chrome.storage.local, 'set').mockImplementation(async (items) => {
+      if (shouldFail) {
+        shouldFail = false;
+        throw new Error('simulated disk error');
+      }
+      Object.assign(mockStore, items);
+    });
+
+    await expect(updateSettings({ theme: 'dark' })).rejects.toThrow('simulated disk error');
+
+    const s2 = await updateSettings({ theme: 'light' });
+    expect(s2.theme).toBe('light');
+
+    const stored = await getSettings();
+    expect(stored.theme).toBe('light');
+  });
 });
 
+describe('transcript cache recovery, consistency, and LRU eviction', () => {
+  let mockStore: Record<string, unknown> = {};
+
+  beforeEach(() => {
+    mockStore = {};
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      storage: {
+        local: {
+          get: vi.fn(async (keys?: string | string[] | null) => {
+            if (typeof keys === 'string') {
+              return { [keys]: mockStore[keys] };
+            }
+            if (Array.isArray(keys)) {
+              const res: Record<string, unknown> = {};
+              for (const k of keys) {
+                if (k in mockStore) res[k] = mockStore[k];
+              }
+              return res;
+            }
+            return { ...mockStore };
+          }),
+          set: vi.fn(async (items: Record<string, unknown>) => {
+            Object.assign(mockStore, items);
+          }),
+          remove: vi.fn(async (keys: string | string[]) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            for (const k of list) delete mockStore[k];
+          }),
+        },
+      },
+    };
+  });
+
+  it('validates genuine cues and transcripts correctly', () => {
+    const validCue: Cue = { idx: 0, fromMs: 0, toMs: 1000, content: 'test cue' };
+    expect(isValidCue(validCue)).toBe(true);
+
+    expect(isValidCue(null)).toBe(false);
+    expect(isValidCue({})).toBe(false);
+    expect(isValidCue({ idx: 0, fromMs: NaN, toMs: 1000, content: 'bad' })).toBe(false);
+    expect(isValidCue({ idx: 0, fromMs: 0, toMs: Infinity, content: 'bad' })).toBe(false);
+    expect(isValidCue({ idx: 0, fromMs: 0, toMs: 1000, content: 123 })).toBe(false);
+
+    const validTranscript: Transcript = {
+      tid: 'youtube',
+      vid: 'valid-vid',
+      source: 'native',
+      lang: 'zh-CN',
+      cues: [validCue],
+      fetchedAt: 1000,
+    };
+    expect(isValidTranscript(validTranscript)).toBe(true);
+  });
+
+  it('rejects invalid or missing source from repair and load', async () => {
+    const badSourcePayload = {
+      tid: 'youtube',
+      vid: 'v-bad-src',
+      source: 'unsupported-source',
+      lang: 'en',
+      cues: [],
+      fetchedAt: 100,
+    };
+    mockStore['transcript:youtube:v-bad-src:en'] = badSourcePayload;
+    mockStore['transcript-index'] = ['transcript:youtube:v-bad-src:en'];
+
+    const loadedDirect = await loadTranscript('youtube', 'v-bad-src', 'en');
+    expect(loadedDirect).toBeNull();
+
+    const loadedFree = await loadTranscript('youtube', 'v-bad-src');
+    expect(loadedFree).toBeNull();
+
+    const repaired = await repairTranscriptIndex();
+    expect(repaired).not.toContain('transcript:youtube:v-bad-src:en');
+  });
+
+  it('rejects non-finite fetchedAt (NaN, Infinity) from repair and load', async () => {
+    const nanPayload = {
+      tid: 'youtube',
+      vid: 'v-nan',
+      source: 'native',
+      lang: 'en',
+      cues: [],
+      fetchedAt: NaN,
+    };
+    const infPayload = {
+      tid: 'youtube',
+      vid: 'v-inf',
+      source: 'native',
+      lang: 'en',
+      cues: [],
+      fetchedAt: Infinity,
+    };
+
+    mockStore['transcript:youtube:v-nan:en'] = nanPayload;
+    mockStore['transcript:youtube:v-inf:en'] = infPayload;
+    mockStore['transcript-index'] = ['transcript:youtube:v-nan:en', 'transcript:youtube:v-inf:en'];
+
+    expect(await loadTranscript('youtube', 'v-nan', 'en')).toBeNull();
+    expect(await loadTranscript('youtube', 'v-inf', 'en')).toBeNull();
+    expect(await loadTranscript('youtube', 'v-nan')).toBeNull();
+
+    const repaired = await repairTranscriptIndex();
+    expect(repaired).not.toContain('transcript:youtube:v-nan:en');
+    expect(repaired).not.toContain('transcript:youtube:v-inf:en');
+  });
+
+  it('rejects malformed cue records from repair and load', async () => {
+    const badCuePayload = {
+      tid: 'youtube',
+      vid: 'v-bad-cue',
+      source: 'native',
+      lang: 'en',
+      cues: [{ idx: 0, fromMs: 0, toMs: 'not-a-number', content: 'text' }],
+      fetchedAt: 100,
+    };
+    mockStore['transcript:youtube:v-bad-cue:en'] = badCuePayload;
+
+    expect(await loadTranscript('youtube', 'v-bad-cue', 'en')).toBeNull();
+    expect(await loadTranscript('youtube', 'v-bad-cue')).toBeNull();
+
+    const repaired = await repairTranscriptIndex();
+    expect(repaired).not.toContain('transcript:youtube:v-bad-cue:en');
+  });
+
+  it('mismatched key vs payload tid, vid, or lang is excluded from repair, direct load, and language-free load', async () => {
+    // Key says vid1, but payload says vid2
+    const mismatchedVidPayload: Transcript = {
+      tid: 'youtube',
+      vid: 'vid2',
+      source: 'native',
+      lang: 'en',
+      cues: [],
+      fetchedAt: 100,
+    };
+    mockStore['transcript:youtube:vid1:en'] = mismatchedVidPayload;
+
+    // Key says en, but payload says zh-CN
+    const mismatchedLangPayload: Transcript = {
+      tid: 'youtube',
+      vid: 'vid3',
+      source: 'native',
+      lang: 'zh-CN',
+      cues: [],
+      fetchedAt: 200,
+    };
+    mockStore['transcript:youtube:vid3:en'] = mismatchedLangPayload;
+
+    // Key says youtube, but payload says bilibili
+    const mismatchedTidPayload: Transcript = {
+      tid: 'bilibili',
+      vid: 'vid4',
+      source: 'native',
+      lang: 'en',
+      cues: [],
+      fetchedAt: 300,
+    };
+    mockStore['transcript:youtube:vid4:en'] = mismatchedTidPayload;
+
+    mockStore['transcript-index'] = [
+      'transcript:youtube:vid1:en',
+      'transcript:youtube:vid3:en',
+      'transcript:youtube:vid4:en',
+    ];
+
+    // Direct language load must reject mismatched key/payload
+    expect(await loadTranscript('youtube', 'vid1', 'en')).toBeNull();
+    expect(await loadTranscript('youtube', 'vid3', 'en')).toBeNull();
+    expect(await loadTranscript('youtube', 'vid4', 'en')).toBeNull();
+
+    // Language-free load must reject mismatched key/payload
+    expect(await loadTranscript('youtube', 'vid1')).toBeNull();
+    expect(await loadTranscript('youtube', 'vid3')).toBeNull();
+    expect(await loadTranscript('youtube', 'vid4')).toBeNull();
+
+    // Repair removes them all
+    const repaired = await repairTranscriptIndex();
+    expect(repaired).toHaveLength(0);
+    expect(mockStore['transcript-index']).toEqual([]);
+  });
+
+  it('rejected malformed and mismatched keys do not count toward cache cap', async () => {
+    // 30 valid transcripts
+    for (let i = 1; i <= 30; i++) {
+      const vid = `valid-${i.toString().padStart(2, '0')}`;
+      const t: Transcript = {
+        tid: 'youtube',
+        vid,
+        source: 'native',
+        lang: 'en',
+        cues: [],
+        fetchedAt: i * 10,
+      };
+      mockStore[transcriptKey('youtube', vid, 'en')] = t;
+    }
+
+    // Add 10 malformed/mismatched payloads
+    for (let i = 1; i <= 10; i++) {
+      const key = `transcript:youtube:malformed-${i}:en`;
+      mockStore[key] = {
+        tid: 'youtube',
+        vid: 'different-vid', // mismatched identity
+        source: 'native',
+        lang: 'en',
+        cues: [],
+        fetchedAt: 9999,
+      };
+    }
+
+    delete mockStore['transcript-index'];
+
+    const repaired = await repairTranscriptIndex();
+
+    // None of the 30 valid transcripts were evicted; exactly 30 remain
+    expect(repaired).toHaveLength(MAX_CACHED_TRANSCRIPTS);
+    for (let i = 1; i <= 30; i++) {
+      const vid = `valid-${i.toString().padStart(2, '0')}`;
+      expect(repaired).toContain(transcriptKey('youtube', vid, 'en'));
+    }
+  });
+
+  it('unindexed payloads with equal fetchedAt break ties deterministically by key order', async () => {
+    const tBeta: Transcript = {
+      tid: 'youtube',
+      vid: 'beta',
+      source: 'native',
+      lang: 'en',
+      cues: [],
+      fetchedAt: 1000,
+    };
+    const tAlpha: Transcript = {
+      tid: 'youtube',
+      vid: 'alpha',
+      source: 'native',
+      lang: 'en',
+      cues: [],
+      fetchedAt: 1000,
+    };
+    const tGamma: Transcript = {
+      tid: 'youtube',
+      vid: 'gamma',
+      source: 'native',
+      lang: 'en',
+      cues: [],
+      fetchedAt: 1000,
+    };
+
+    mockStore[transcriptKey('youtube', 'beta', 'en')] = tBeta;
+    mockStore[transcriptKey('youtube', 'alpha', 'en')] = tAlpha;
+    mockStore[transcriptKey('youtube', 'gamma', 'en')] = tGamma;
+
+    delete mockStore['transcript-index'];
+
+    const repaired = await repairTranscriptIndex();
+
+    // Lexicographically sorted by key because fetchedAt is equal
+    expect(repaired).toEqual([
+      transcriptKey('youtube', 'alpha', 'en'),
+      transcriptKey('youtube', 'beta', 'en'),
+      transcriptKey('youtube', 'gamma', 'en'),
+    ]);
+  });
+
+  it('concurrent transcript saves retain both keys and index entries', async () => {
+    const t1: Transcript = {
+      tid: 'youtube',
+      vid: 'vid-1',
+      source: 'native',
+      lang: 'zh-CN',
+      cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: 'cue 1' }],
+      fetchedAt: 1000,
+    };
+    const t2: Transcript = {
+      tid: 'bilibili',
+      vid: 'vid-2',
+      source: 'asr',
+      lang: 'en',
+      cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: 'cue 2' }],
+      fetchedAt: 2000,
+    };
+
+    const barrier = createBarrier();
+    let firstSet = true;
+    vi.spyOn(chrome.storage.local, 'set').mockImplementation(async (items) => {
+      if (firstSet) {
+        firstSet = false;
+        await barrier.promise;
+      }
+      Object.assign(mockStore, items);
+    });
+
+    const p1 = saveTranscript(t1);
+    const p2 = saveTranscript(t2);
+
+    barrier.resolve();
+    await Promise.all([p1, p2]);
+
+    const index = mockStore['transcript-index'] as string[];
+    expect(index).toHaveLength(2);
+    expect(index).toContain('transcript:youtube:vid-1:zh-CN');
+    expect(index).toContain('transcript:bilibili:vid-2:en');
+
+    const loaded1 = await loadTranscript('youtube', 'vid-1');
+    const loaded2 = await loadTranscript('bilibili', 'vid-2');
+    expect(loaded1?.vid).toBe('vid-1');
+    expect(loaded2?.vid).toBe('vid-2');
+  });
+
+  it('interrupted index-set failure after payload write rejects, and restart language-free load repairs and exposes it', async () => {
+    const t1: Transcript = {
+      tid: 'youtube',
+      vid: 'vid-interrupted',
+      source: 'native',
+      lang: 'en',
+      cues: [{ idx: 0, fromMs: 0, toMs: 500, content: 'interrupted cue' }],
+      fetchedAt: 5000,
+    };
+
+    vi.spyOn(chrome.storage.local, 'set').mockImplementation(async (items) => {
+      if ('transcript-index' in items) {
+        throw new Error('index write failed');
+      }
+      Object.assign(mockStore, items);
+    });
+
+    await expect(saveTranscript(t1)).rejects.toThrow('index write failed');
+
+    expect(mockStore['transcript:youtube:vid-interrupted:en']).toBeDefined();
+    const rawIndex = (mockStore['transcript-index'] as string[] | undefined) ?? [];
+    expect(rawIndex).not.toContain('transcript:youtube:vid-interrupted:en');
+
+    vi.resetModules();
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      storage: {
+        local: {
+          get: vi.fn(async (keys?: string | string[] | null) => {
+            if (typeof keys === 'string') return { [keys]: mockStore[keys] };
+            return { ...mockStore };
+          }),
+          set: vi.fn(async (items: Record<string, unknown>) => {
+            Object.assign(mockStore, items);
+          }),
+          remove: vi.fn(async (keys: string | string[]) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            for (const k of list) delete mockStore[k];
+          }),
+        },
+      },
+    };
+
+    const reimportedStorage = await import('./storage');
+
+    const loaded = await reimportedStorage.loadTranscript('youtube', 'vid-interrupted');
+    expect(loaded).not.toBeNull();
+    expect(loaded?.vid).toBe('vid-interrupted');
+
+    const repairedIndex = mockStore['transcript-index'] as string[];
+    expect(repairedIndex).toContain('transcript:youtube:vid-interrupted:en');
+  });
+
+  it('compound interrupted eviction / final index write failure recovers after module restart', async () => {
+    // 1. Seed exactly MAX (30) cache valid payloads and matching index
+    const initialKeys: string[] = [];
+    for (let i = 1; i <= MAX_CACHED_TRANSCRIPTS; i++) {
+      const vid = `v${i.toString().padStart(2, '0')}`;
+      const key = transcriptKey('youtube', vid, 'en');
+      initialKeys.push(key);
+      mockStore[key] = {
+        tid: 'youtube',
+        vid,
+        source: 'native',
+        lang: 'en',
+        cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: `c-${i}` }],
+        fetchedAt: i * 10,
+      } as Transcript;
+    }
+    mockStore['transcript-index'] = [...initialKeys];
+
+    const oldestKey = initialKeys[0]!; // 'transcript:youtube:v01:en'
+
+    // 2. Prepare payload 31
+    const t31: Transcript = {
+      tid: 'youtube',
+      vid: 'v31',
+      source: 'native',
+      lang: 'en',
+      cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: 'c-31' }],
+      fetchedAt: 310,
+    };
+    const key31 = transcriptKey('youtube', 'v31', 'en');
+
+    // 3. Let new payload write and eviction remove succeed, reject ONLY final transcript-index set
+    vi.spyOn(chrome.storage.local, 'set').mockImplementation(async (items) => {
+      if ('transcript-index' in items) {
+        throw new Error('disk full on final index write');
+      }
+      Object.assign(mockStore, items);
+    });
+
+    // 4. Assert save rejects
+    await expect(saveTranscript(t31)).rejects.toThrow('disk full on final index write');
+
+    // Verify durable state right after rejection:
+    // - New payload exists
+    expect(mockStore[key31]).toBeDefined();
+    // - Oldest payload was evicted from storage
+    expect(mockStore[oldestKey]).toBeUndefined();
+    // - Index set threw, so index still has stale state (includes oldestKey, does not include key31)
+    const staleIndex = mockStore['transcript-index'] as string[];
+    expect(staleIndex).toContain(oldestKey);
+    expect(staleIndex).not.toContain(key31);
+
+    // 5. Preserve durable mock store, reload storage module
+    vi.resetModules();
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      storage: {
+        local: {
+          get: vi.fn(async (keys?: string | string[] | null) => {
+            if (typeof keys === 'string') return { [keys]: mockStore[keys] };
+            return { ...mockStore };
+          }),
+          set: vi.fn(async (items: Record<string, unknown>) => {
+            Object.assign(mockStore, items);
+          }),
+          remove: vi.fn(async (keys: string | string[]) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            for (const k of list) delete mockStore[k];
+          }),
+        },
+      },
+    };
+
+    const reimportedStorage = await import('./storage');
+
+    // 6. Run language-free load
+    const loaded31 = await reimportedStorage.loadTranscript('youtube', 'v31');
+
+    // Assert new transcript becomes discoverable
+    expect(loaded31).not.toBeNull();
+    expect(loaded31?.vid).toBe('v31');
+
+    // Assert evicted payload stays absent
+    expect(mockStore[oldestKey]).toBeUndefined();
+    const loadedOldest = await reimportedStorage.loadTranscript('youtube', 'v01');
+    expect(loadedOldest).toBeNull();
+
+    // Assert stale/dangling index was repaired
+    const repairedIndex = mockStore['transcript-index'] as string[];
+    expect(repairedIndex).not.toContain(oldestKey);
+    expect(repairedIndex).toContain(key31);
+
+    // Assert valid payloads and index are both exactly bounded at MAX (30)
+    const validDurableKeys = Object.keys(mockStore).filter(
+      (k) => k.startsWith('transcript:') && k !== 'transcript-index',
+    );
+    expect(validDurableKeys).toHaveLength(MAX_CACHED_TRANSCRIPTS);
+    expect(repairedIndex).toHaveLength(MAX_CACHED_TRANSCRIPTS);
+
+    // 7. Assert subsequent operations work
+    const t32: Transcript = {
+      tid: 'youtube',
+      vid: 'v32',
+      source: 'native',
+      lang: 'en',
+      cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: 'c-32' }],
+      fetchedAt: 320,
+    };
+    await expect(reimportedStorage.saveTranscript(t32)).resolves.not.toThrow();
+
+    const loaded32 = await reimportedStorage.loadTranscript('youtube', 'v32');
+    expect(loaded32?.vid).toBe('v32');
+  });
+
+  it('repairs dangling, missing, duplicate, and malformed index entries while preserving order and unindexed payloads', async () => {
+    const t1: Transcript = {
+      tid: 'youtube',
+      vid: 'v1',
+      source: 'native',
+      lang: 'en',
+      cues: [],
+      fetchedAt: 100,
+    };
+    const t2: Transcript = {
+      tid: 'youtube',
+      vid: 'v2',
+      source: 'native',
+      lang: 'en',
+      cues: [],
+      fetchedAt: 200,
+    };
+    const t3: Transcript = {
+      tid: 'youtube',
+      vid: 'v3',
+      source: 'native',
+      lang: 'en',
+      cues: [],
+      fetchedAt: 300,
+    };
+
+    mockStore['transcript:youtube:v1:en'] = t1;
+    mockStore['transcript:youtube:v2:en'] = t2;
+    mockStore['transcript:youtube:v3:en'] = t3;
+    mockStore['transcript:youtube:corrupt:en'] = { corrupt: true };
+
+    mockStore['transcript-index'] = [
+      'transcript:youtube:v1:en',
+      12345,
+      null,
+      'settings',
+      'transcript:youtube:dangling:en',
+      'transcript:youtube:corrupt:en',
+      'transcript:youtube:v2:en',
+      'transcript:youtube:v1:en',
+    ];
+
+    const repaired = await repairTranscriptIndex();
+
+    expect(repaired).toEqual([
+      'transcript:youtube:v1:en',
+      'transcript:youtube:v2:en',
+      'transcript:youtube:v3:en',
+    ]);
+
+    expect(mockStore['transcript-index']).toEqual(repaired);
+  });
+
+  it('deterministically repairs and bounds storage when valid payloads exceed MAX', async () => {
+    for (let i = 1; i <= 35; i++) {
+      const key = `transcript:youtube:v${i.toString().padStart(2, '0')}:en`;
+      mockStore[key] = {
+        tid: 'youtube',
+        vid: `v${i.toString().padStart(2, '0')}`,
+        source: 'native',
+        lang: 'en',
+        cues: [],
+        fetchedAt: i * 10,
+      } as Transcript;
+    }
+
+    delete mockStore['transcript-index'];
+
+    const repaired = await repairTranscriptIndex();
+
+    expect(repaired).toHaveLength(MAX_CACHED_TRANSCRIPTS);
+    for (let i = 1; i <= 5; i++) {
+      const key = `transcript:youtube:v${i.toString().padStart(2, '0')}:en`;
+      expect(mockStore[key]).toBeUndefined();
+      expect(repaired).not.toContain(key);
+    }
+    for (let i = 6; i <= 35; i++) {
+      const key = `transcript:youtube:v${i.toString().padStart(2, '0')}:en`;
+      expect(mockStore[key]).toBeDefined();
+      expect(repaired).toContain(key);
+    }
+  });
+
+  it('eviction failure rejects caller and queue later remains usable', async () => {
+    for (let i = 1; i <= 30; i++) {
+      const key = `transcript:youtube:v${i.toString().padStart(2, '0')}:en`;
+      mockStore[key] = {
+        tid: 'youtube',
+        vid: `v${i.toString().padStart(2, '0')}`,
+        source: 'native',
+        lang: 'en',
+        cues: [],
+        fetchedAt: i * 10,
+      } as Transcript;
+    }
+    mockStore['transcript-index'] = Object.keys(mockStore).filter((k) => k.startsWith('transcript:'));
+
+    const t31: Transcript = {
+      tid: 'youtube',
+      vid: 'v31',
+      source: 'native',
+      lang: 'en',
+      cues: [],
+      fetchedAt: 500,
+    };
+
+    let failEviction = true;
+    vi.spyOn(chrome.storage.local, 'remove').mockImplementation(async () => {
+      if (failEviction) {
+        failEviction = false;
+        throw new Error('remove failure during eviction');
+      }
+    });
+
+    await expect(saveTranscript(t31)).rejects.toThrow('remove failure during eviction');
+
+    const t32: Transcript = {
+      tid: 'youtube',
+      vid: 'v32',
+      source: 'native',
+      lang: 'en',
+      cues: [],
+      fetchedAt: 600,
+    };
+
+    await expect(saveTranscript(t32)).resolves.not.toThrow();
+
+    const loaded = await loadTranscript('youtube', 'v32');
+    expect(loaded?.vid).toBe('v32');
+  });
+
+  it('serializes save and clear operations deterministically', async () => {
+    const t1: Transcript = {
+      tid: 'youtube',
+      vid: 'v1',
+      source: 'native',
+      lang: 'en',
+      cues: [],
+      fetchedAt: 100,
+    };
+
+    // Case A: save followed by clear -> cache ends up empty
+    const p1 = saveTranscript(t1);
+    const p2 = clearTranscriptCache();
+    await Promise.all([p1, p2]);
+
+    const loadedA = await loadTranscript('youtube', 'v1');
+    expect(loadedA).toBeNull();
+
+    // Case B: clear followed by save -> transcript ends up in cache
+    const p3 = clearTranscriptCache();
+    const p4 = saveTranscript(t1);
+    await Promise.all([p3, p4]);
+
+    const loadedB = await loadTranscript('youtube', 'v1');
+    expect(loadedB?.vid).toBe('v1');
+  });
+
+  it('language-specific loadTranscript remains direct and ignores index', async () => {
+    const t1: Transcript = {
+      tid: 'youtube',
+      vid: 'v-direct',
+      source: 'native',
+      lang: 'fr',
+      cues: [],
+      fetchedAt: 100,
+    };
+    mockStore['transcript:youtube:v-direct:fr'] = t1;
+    mockStore['transcript-index'] = 'invalid-index';
+
+    const loaded = await loadTranscript('youtube', 'v-direct', 'fr');
+    expect(loaded?.vid).toBe('v-direct');
+    expect(mockStore['transcript-index']).toBe('invalid-index');
+  });
+});

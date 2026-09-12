@@ -47,6 +47,7 @@ import { dynamicExtraMatches, injectionMatches, SUPPORTED_MATCHES } from '@/core
 import { runTurn, summarize } from '@/llm/agent';
 import { repairHistory, trimHistory } from '@/llm/history';
 import * as asr from '@/asr/session';
+import type { AsrMediaEventMessage, AsrSliceMessage } from '@/asr/protocol';
 import * as mcp from '@/mcp/client';
 import { CALLBACK_PATH, completeAuthorize } from '@/mcp/oauth';
 import type { ChatMessage, ToolSchema } from '@/llm/openai-compat';
@@ -54,9 +55,9 @@ import type { ChatMessage, ToolSchema } from '@/llm/openai-compat';
 /**
  * Service worker: message router, capture orchestrator, and agent host.
  *
- * Durable state belongs in chrome.storage.local or IndexedDB. The only state
- * kept here is the cheap, per-port in-memory chat history and the sniffed page
- * payloads used by capture.
+ * Durable state belongs in chrome.storage.local or IndexedDB, and sniffed subtitle
+ * payloads live in chrome.storage.session. The only state kept in worker memory
+ * is the cheap, per-port in-memory chat history.
  */
 
 export default defineBackground(() => {
@@ -155,29 +156,104 @@ const RESULT_SHAPED_REQUESTS = new Set<string>([
   'CS_CAPTURE_FRAME',
   'CAPTURE_FRAME',
   'ASR_SLICE',
+  'ASR_MEDIA_EVENT',
   'PAGE_EVENT',
 ]);
 
-type RouterMessage =
+export type RouterMessage =
   | Request
   | { type: 'PAGE_EVENT'; payload: PageMessage }
-  | { type: 'ASR_SLICE'; index: number; startedAt: number; mimeType: string; base64: string };
+  | AsrSliceMessage
+  | AsrMediaEventMessage;
 
-async function handleMessage(
+export async function handleMessage(
   message: RouterMessage,
   sender: chrome.runtime.MessageSender,
 ): Promise<unknown> {
   switch (message.type) {
     case 'ASR_SLICE':
-      await asr.handleSlice(message);
-      return { ok: true };
+      return await asr.handleSlice(message);
+
+    case 'ASR_MEDIA_EVENT': {
+      const tabId = sender.tab?.id;
+      if (tabId == null) {
+        return { ok: false, error: 'no sender tab', ignored: true };
+      }
+      return await asr.handleMediaEvent(tabId, message);
+    }
 
     case 'PAGE_EVENT': {
-      const tabId = sender.tab?.id;
-      if (tabId != null && message.payload.kind === 'subtitle-payload') {
-        recordSniffedPayload(tabId, message.payload);
+      if (typeof chrome !== 'undefined' && chrome.runtime?.id && sender.id !== chrome.runtime.id) {
+        return { ok: false, ignored: true, error: 'unauthorized sender id' };
       }
-      return { ok: true };
+      const tab = sender.tab;
+      if (!tab || tab.id == null) {
+        return { ok: false, ignored: true, error: 'no sender tab' };
+      }
+      const tabId = tab.id;
+      const frameId = sender.frameId;
+      if (typeof frameId !== 'number' || frameId < 0) {
+        return { ok: false, ignored: true, error: 'invalid sender frameId' };
+      }
+      const senderUrl = sender.url;
+      if (!senderUrl || typeof senderUrl !== 'string') {
+        return { ok: false, ignored: true, error: 'missing sender url' };
+      }
+      try {
+        const u = new URL(senderUrl);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+          return { ok: false, ignored: true, error: 'invalid sender url protocol' };
+        }
+      } catch {
+        return { ok: false, ignored: true, error: 'invalid sender url' };
+      }
+
+      // Validate top URL: if sender.tab.url exists, it MUST be valid http(s); do NOT silently fallback!
+      let topUrl: string;
+      if (tab.url !== undefined) {
+        if (typeof tab.url !== 'string' || tab.url.trim() === '') {
+          return { ok: false, ignored: true, error: 'invalid sender tab url' };
+        }
+        try {
+          const u = new URL(tab.url);
+          if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+            return { ok: false, ignored: true, error: 'invalid sender tab url protocol' };
+          }
+          topUrl = tab.url;
+        } catch {
+          return { ok: false, ignored: true, error: 'malformed sender tab url' };
+        }
+      } else {
+        topUrl = senderUrl;
+      }
+
+      if (
+        !message.payload ||
+        typeof message.payload !== 'object' ||
+        Array.isArray(message.payload) ||
+        message.payload.kind !== 'subtitle-payload'
+      ) {
+        return { ok: false, ignored: true, error: 'invalid payload kind or object' };
+      }
+
+      const p = message.payload as Record<string, unknown>;
+      if (p.lang !== undefined && (typeof p.lang !== 'string' || p.lang.length > 64)) {
+        return { ok: false, ignored: true, error: 'invalid lang' };
+      }
+      if (p.vid !== undefined && (typeof p.vid !== 'string' || p.vid.length > 128)) {
+        return { ok: false, ignored: true, error: 'invalid vid' };
+      }
+
+      const attribution = {
+        tabId,
+        frameId,
+        documentId: sender.documentId,
+        frameUrl: senderUrl,
+        topUrl,
+        capturedAt: Date.now(),
+      };
+
+      return await recordSniffedPayload(message.payload, attribution);
     }
 
     case 'GET_VIDEO_STATE': {
@@ -467,9 +543,10 @@ async function probe(tabId: number): Promise<PageVideo | null> {
 }
 
 /** Register the MAIN-world network hook and any user-configured site script. */
-async function registerInjectedScript(): Promise<void> {
+export async function registerInjectedScript(): Promise<void> {
   const hookId = 'vsub-injected';
   const contentId = 'vsub-content-extra';
+  const relayId = 'vsub-relay-extra';
   const settings = await getSettings();
   const matches = injectionMatches(settings.extraSites);
   const extras = dynamicExtraMatches(settings.extraSites);
@@ -481,9 +558,16 @@ async function registerInjectedScript(): Promise<void> {
     .catch(() => [] as chrome.scripting.RegisteredContentScript[]);
   const stale = registeredIds
     .map((script) => script.id)
-    .filter((id) => id === hookId || id === contentId || id.startsWith(`${contentId}-`));
+    .filter(
+      (id) =>
+        id === hookId ||
+        id === contentId ||
+        id === relayId ||
+        id.startsWith(`${contentId}-`) ||
+        id.startsWith(`${relayId}-`),
+    );
 
-  for (const id of new Set([hookId, contentId, ...stale])) {
+  for (const id of new Set([hookId, contentId, relayId, ...stale])) {
     try {
       await chrome.scripting.unregisterContentScripts({ ids: [id] });
     } catch {
@@ -529,9 +613,28 @@ async function registerInjectedScript(): Promise<void> {
   }
 
   if (extras.length > 0) {
-    // Same isolation as the hook: one pattern Chrome refuses would otherwise
-    // reject the whole batch and take the content script down for every other
-    // user-added site. Drop the offender and keep the rest.
+    // 1. Relay script: allFrames: true, runAt: 'document_start'
+    const relayRegistered = await register({
+      id: relayId,
+      js: ['content-scripts/relay.js'],
+      matches: extras,
+      runAt: 'document_start',
+      allFrames: true,
+    });
+
+    if (!relayRegistered && extras.length > 1) {
+      for (const [index, match] of extras.entries()) {
+        await register({
+          id: `${relayId}-${index}`,
+          js: ['content-scripts/relay.js'],
+          matches: [match],
+          runAt: 'document_start',
+          allFrames: true,
+        });
+      }
+    }
+
+    // 2. Control script: allFrames: false, runAt: 'document_idle'
     const registered = await register({
       id: contentId,
       js: ['content-scripts/content.js'],
@@ -556,8 +659,15 @@ async function registerInjectedScript(): Promise<void> {
 
 /* --------------------------------------------------------------------- ASR */
 
-function attachAsrPort(port: chrome.runtime.Port): void {
-  const emit = (event: AsrPortEvent) => {
+export function attachAsrPort(port: chrome.runtime.Port): void {
+  let startGeneration = 0;
+  let pendingStartRunId: string | null = null;
+  let activeRunId: string | null = null;
+  let flushingRunId: string | null = null;
+  const hasEmittedTerminalForRun = new Set<string>();
+  const hasSavedTranscriptForRun = new Set<string>();
+
+  const emitPortMessage = (event: AsrPortEvent) => {
     try {
       port.postMessage(event);
     } catch {
@@ -567,31 +677,125 @@ function attachAsrPort(port: chrome.runtime.Port): void {
 
   port.onMessage.addListener((command: AsrPortCommand) => {
     if (command.type === 'stop') {
-      void asr.stop();
+      startGeneration++;
+
+      if (pendingStartRunId) {
+        const targetRunId = pendingStartRunId;
+        pendingStartRunId = null;
+        if (!hasEmittedTerminalForRun.has(targetRunId)) {
+          hasEmittedTerminalForRun.add(targetRunId);
+          emitPortMessage({ type: 'error', message: '已取消。' });
+        }
+        void asr.stop({ mode: 'flush', targetRunId });
+        return;
+      }
+
+      if (activeRunId) {
+        const targetRunId = activeRunId;
+        flushingRunId = targetRunId;
+        activeRunId = null;
+        void asr.stop({ mode: 'flush', targetRunId });
+        return;
+      }
+
+      if (flushingRunId) {
+        // Repeated stop while already flushing
+        void asr.stop({ mode: 'flush', targetRunId: flushingRunId });
+        return;
+      }
+
       return;
     }
+
+    // command.type === 'start'
+    if (activeRunId !== null || flushingRunId !== null) {
+      emitPortMessage({ type: 'error', message: '已经有一个识别任务在跑了。' });
+      return;
+    }
+
+    const requestGen = ++startGeneration;
+    const runId = crypto.randomUUID();
+    pendingStartRunId = runId;
 
     void (async () => {
       try {
         const page = await probe(command.tabId);
+        if (startGeneration !== requestGen || pendingStartRunId !== runId) {
+          return;
+        }
         if (!page) {
-          emit({ type: 'error', message: '这个标签页上没找到视频。' });
+          pendingStartRunId = null;
+          if (!hasEmittedTerminalForRun.has(runId)) {
+            hasEmittedTerminalForRun.add(runId);
+            emitPortMessage({ type: 'error', message: '这个标签页上没找到视频。' });
+          }
           return;
         }
 
         const settings = await getSettings();
-        await asr.start(command.tabId, page, settings, (event) => {
-          if (event.type === 'done') void saveTranscript(event.transcript);
-          emit(event);
-        });
+        if (startGeneration !== requestGen || pendingStartRunId !== runId) {
+          return;
+        }
+
+        pendingStartRunId = null;
+        activeRunId = runId;
+
+        await asr.start(
+          command.tabId,
+          page,
+          settings,
+          (event) => {
+            if (runId !== activeRunId && runId !== flushingRunId) {
+              return;
+            }
+
+            if (event.type === 'done' || event.type === 'error') {
+              if (hasEmittedTerminalForRun.has(runId)) return;
+              hasEmittedTerminalForRun.add(runId);
+
+              if (event.type === 'done') {
+                if (!hasSavedTranscriptForRun.has(runId)) {
+                  hasSavedTranscriptForRun.add(runId);
+                  void saveTranscript(event.transcript);
+                }
+              }
+
+              if (activeRunId === runId) activeRunId = null;
+              if (flushingRunId === runId) flushingRunId = null;
+
+              emitPortMessage(event);
+              return;
+            }
+
+            emitPortMessage(event);
+          },
+          runId,
+        );
       } catch (error: unknown) {
-        emit({ type: 'error', message: error instanceof Error ? error.message : String(error) });
+        if (startGeneration === requestGen && (pendingStartRunId === runId || activeRunId === runId)) {
+          pendingStartRunId = null;
+          activeRunId = null;
+          if (!hasEmittedTerminalForRun.has(runId)) {
+            hasEmittedTerminalForRun.add(runId);
+            emitPortMessage({
+              type: 'error',
+              message: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
       }
     })();
   });
 
   port.onDisconnect.addListener(() => {
-    void asr.stop();
+    startGeneration++;
+    const targetRunId = activeRunId || flushingRunId || pendingStartRunId;
+    activeRunId = null;
+    flushingRunId = null;
+    pendingStartRunId = null;
+    if (targetRunId) {
+      void asr.stop({ mode: 'cancel', targetRunId, silent: true });
+    }
   });
 }
 

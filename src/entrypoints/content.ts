@@ -1,4 +1,12 @@
-import { PAGE_MESSAGE, type PageMessage, type PageVideo, type Request } from '@/core/messaging';
+import {
+  PAGE_MESSAGE,
+  type AsrMediaEventMessage,
+  type AsrMediaEventType,
+  type AsrMediaSnapshot,
+  type PageMessage,
+  type PageVideo,
+  type Request,
+} from '@/core/messaging';
 import { normalizeCues, type Cue, type Tid } from '@/core/transcript';
 import { SUPPORTED_MATCHES } from '@/core/sites';
 
@@ -46,21 +54,17 @@ export default defineContentScript({
           sendResponse(captureVideoFrame());
           return false;
 
+        case 'CS_ASR_MEDIA_START':
+          sendResponse(startAsrMediaObservation(message.observerId));
+          return false;
+
+        case 'CS_ASR_MEDIA_STOP':
+          sendResponse(stopAsrMediaObservation(message.observerId));
+          return false;
+
         default:
           return false;
       }
-    });
-
-    // Relay MAIN-world captures. The hook posts to the page's own window, which
-    // is the only channel that crosses the world boundary.
-    window.addEventListener('message', (event) => {
-      if (event.source !== window) return;
-      const data = event.data as { source?: string; payload?: PageMessage } | null;
-      if (data?.source !== PAGE_MESSAGE || !data.payload) return;
-      chrome.runtime.sendMessage({ type: 'PAGE_EVENT', payload: data.payload }).catch(() => {
-        // The background worker may be asleep with no listener yet; the panel
-        // re-requests on open, so dropping this is safe.
-      });
     });
 
     // Note: playback position is deliberately *not* pushed on a timer. The
@@ -265,5 +269,114 @@ async function loadCues(track: TextTrack, deadline: number): Promise<TextTrackCu
     return [...(track.cues ?? [])];
   } finally {
     track.mode = previousMode;
+  }
+}
+
+/* ------------------------------------------------ ASR Media Observation */
+
+interface ActiveObserver {
+  observerId: string;
+  video: HTMLVideoElement;
+  eventSeq: number;
+  unbind: () => void;
+}
+
+let activeObserver: ActiveObserver | null = null;
+
+export function startAsrMediaObservation(observerId: string): {
+  ok: boolean;
+  snapshot?: AsrMediaSnapshot;
+  error?: string;
+} {
+  // If an observer is already active, unbind it first
+  if (activeObserver) {
+    activeObserver.unbind();
+    activeObserver = null;
+  }
+
+  const video = findVideo();
+  if (!video) {
+    return { ok: false, error: 'no-video' };
+  }
+
+  const currentObserver: ActiveObserver = {
+    observerId,
+    video,
+    eventSeq: 0,
+    unbind: () => {},
+  };
+
+  const handleMediaEvent = (eventType: AsrMediaEventType) => {
+    if (activeObserver !== currentObserver || currentObserver.video !== video) return;
+    const seq = ++currentObserver.eventSeq;
+    const message: AsrMediaEventMessage = {
+      type: 'ASR_MEDIA_EVENT',
+      observerId,
+      eventSeq: seq,
+      eventType,
+      currentMs: Math.round(video.currentTime * 1000),
+      playbackRate: video.playbackRate || 1,
+      paused: video.paused,
+      seeking: video.seeking,
+      timestamp: Date.now(),
+    };
+    chrome.runtime.sendMessage(message).catch(() => {
+      // background may have stopped or closed
+    });
+  };
+
+  const onPlay = () => handleMediaEvent('play');
+  const onPause = () => handleMediaEvent('pause');
+  const onSeeking = () => handleMediaEvent('seeking');
+  const onSeeked = () => handleMediaEvent('seeked');
+  const onRateChange = () => handleMediaEvent('ratechange');
+
+  video.addEventListener('play', onPlay);
+  video.addEventListener('pause', onPause);
+  video.addEventListener('seeking', onSeeking);
+  video.addEventListener('seeked', onSeeked);
+  video.addEventListener('ratechange', onRateChange);
+
+  currentObserver.unbind = () => {
+    video.removeEventListener('play', onPlay);
+    video.removeEventListener('pause', onPause);
+    video.removeEventListener('seeking', onSeeking);
+    video.removeEventListener('seeked', onSeeked);
+    video.removeEventListener('ratechange', onRateChange);
+  };
+
+  activeObserver = currentObserver;
+
+  const snapshot: AsrMediaSnapshot = {
+    currentMs: Math.round(video.currentTime * 1000),
+    paused: video.paused,
+    seeking: video.seeking,
+    playbackRate: video.playbackRate || 1,
+    durationMs: Number.isFinite(video.duration) ? Math.round(video.duration * 1000) : 0,
+  };
+
+  return { ok: true, snapshot };
+}
+
+export function stopAsrMediaObservation(observerId: string): { ok: boolean } {
+  if (activeObserver && activeObserver.observerId === observerId) {
+    activeObserver.unbind();
+    activeObserver = null;
+  }
+  return { ok: true };
+}
+
+export function getActiveObserverForTesting(): { observerId: string; eventSeq: number } | null {
+  if (!activeObserver) return null;
+  return {
+    observerId: activeObserver.observerId,
+    eventSeq: activeObserver.eventSeq,
+  };
+}
+
+export function resetObserverForTesting(): void {
+  if (activeObserver) {
+    activeObserver.unbind();
+    activeObserver = null;
   }
 }
