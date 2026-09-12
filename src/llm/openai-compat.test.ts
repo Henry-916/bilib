@@ -37,6 +37,161 @@ function stubFetch(response: Response) {
 }
 
 describe('streamChat', () => {
+  it('merges continuation fragments that repeat the same id without an index', () => {
+    // Several gateways that omit `index` echo the id on every fragment.
+    // Allocating a new bucket per fragment split the arguments in half and
+    // handed the model a truncated, unparseable object.
+    return (async () => {
+      stubFetch(
+        sseResponse([
+          data({
+            choices: [
+              { delta: { tool_calls: [{ id: 'a', function: { name: 'only', arguments: '{"x":' } }] } },
+            ],
+          }),
+          data({ choices: [{ delta: { tool_calls: [{ id: 'a', function: { arguments: '1}' } }] } }] }),
+          data({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }),
+        ]),
+      );
+
+      const result = await streamChat(provider, messages, []);
+      expect(result.toolCalls).toHaveLength(1);
+      expect(result.toolCalls[0]?.function.arguments).toBe('{"x":1}');
+    })();
+  });
+
+  it('recovers two chunks packed into one event without a blank line', async () => {
+    // Not spec-legal, but gateways do it. Joining the lines yields invalid
+    // JSON, and before the per-line fallback both chunks were discarded.
+    const a = JSON.stringify({ choices: [{ delta: { content: 'one' } }] });
+    const b = JSON.stringify({ choices: [{ delta: { content: 'two' } }] });
+    stubFetch(sseResponse([`data: ${a}\ndata: ${b}\n\n`]));
+
+    const result = await streamChat(provider, messages, []);
+    expect(result.content).toBe('onetwo');
+  });
+
+  it('merges continuation fragments of one tool call when `index` is absent', () => {
+    // A continuation fragment carries neither id nor name. Giving each one a
+    // fresh bucket splits a single call's arguments into truncated pieces.
+    return (async () => {
+      stubFetch(
+        sseResponse([
+          data({
+            choices: [
+              { delta: { tool_calls: [{ id: 'a', function: { name: 'only', arguments: '{"x":' } }] } },
+            ],
+          }),
+          data({ choices: [{ delta: { tool_calls: [{ function: { arguments: '1}' } }] } }] }),
+          data({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }),
+        ]),
+      );
+
+      const result = await streamChat(provider, messages, []);
+      expect(result.toolCalls).toHaveLength(1);
+      expect(result.toolCalls[0]?.function.arguments).toBe('{"x":1}');
+    })();
+  });
+
+  it('stops reading the body when the caller aborts mid-stream', async () => {
+    // The fetch signal keeps new bytes from arriving but never settles a read
+    // that is already pending, so abort has to reject the read directly.
+    const controller = new AbortController();
+    const encoder = new TextEncoder();
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(streamController) {
+        streamController.enqueue(encoder.encode(data({ choices: [{ delta: { content: 'hi' } }] })));
+        // Deliberately never closed: this is a stream still in flight.
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    stubFetch(new Response(stream, { status: 200 }));
+
+    const pending = streamChat(provider, messages, [], {
+      signal: controller.signal,
+      onDelta: () => controller.abort(),
+    });
+
+    await expect(pending).rejects.toThrow();
+    expect(cancelled).toBe(true);
+  });
+
+  it('rejects a 200 whose body is not an SSE stream', async () => {
+    // A gateway that ignores `stream: true` answers with a plain completion
+    // object. Nothing here starts with `data:`, so the parser collects
+    // nothing — which must not read as "the model replied with silence".
+    // A Response body is single-use, so each attempt needs its own.
+    const body = '{"choices":[{"message":{"content":"hi"}}]}';
+    stubFetch(sseResponse([body]));
+
+    const error = await streamChat(provider, messages, []).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(LlmError);
+    expect((error as LlmError).message).toContain('非流式响应');
+    expect((error as LlmError).message).toContain('"choices"');
+  });
+
+  it('rejects a 200 with an entirely empty body', async () => {
+    stubFetch(sseResponse(['']));
+    await expect(streamChat(provider, messages, [])).rejects.toThrow(/空响应/);
+  });
+
+  it('reassembles a data field split across several lines', async () => {
+    // The SSE spec allows one event to carry several `data:` lines; the
+    // payload is their concatenation. Parsing each line alone finds nothing.
+    const pretty = JSON.stringify({ choices: [{ delta: { content: 'ok' } }] }, null, 2);
+    const event = pretty
+      .split('\n')
+      .map((line) => `data: ${line}`)
+      .join('\n');
+    stubFetch(sseResponse([`${event}\n\n`, data({ choices: [{ delta: {}, finish_reason: 'stop' }] })]));
+
+    const result = await streamChat(provider, messages, []);
+    expect(result.content).toBe('ok');
+  });
+
+  it('keeps parallel tool calls apart when the provider omits `index`', async () => {
+    // Several gateways drop `index` entirely. Without a fallback key every
+    // fragment lands in one bucket and the two argument strings are
+    // concatenated into invalid JSON.
+    stubFetch(
+      sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { id: 'a', function: { name: 'first', arguments: '{"x":1}' } },
+                ],
+              },
+            },
+          ],
+        }),
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { id: 'b', function: { name: 'second', arguments: '{"y":2}' } },
+                ],
+              },
+            },
+          ],
+        }),
+        data({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }),
+      ]),
+    );
+
+    const result = await streamChat(provider, messages, []);
+    expect(result.toolCalls.map((call) => call.function.name)).toEqual(['first', 'second']);
+    expect(result.toolCalls.map((call) => call.function.arguments)).toEqual([
+      '{"x":1}',
+      '{"y":2}',
+    ]);
+  });
+
   it('accumulates text deltas and reports them incrementally', async () => {
     stubFetch(
       sseResponse([
