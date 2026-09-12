@@ -13,6 +13,7 @@ export function ConversationDrawer({
 }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
@@ -28,8 +29,17 @@ export function ConversationDrawer({
         </div>
         <div className="flex items-center gap-1.5">
           <button
+            type="button"
             onClick={async () => {
-              await convs.create();
+              setCreateError(null);
+              try {
+                await convs.create();
+              } catch (error) {
+                // `create` rejects on a page with no detected video. Without
+                // this the drawer just stays open and says nothing.
+                setCreateError(error instanceof Error ? error.message : String(error));
+                return;
+              }
               onClose();
             }}
             className="inline-flex items-center gap-1 rounded bg-blue-50 px-2 py-1 text-xs font-medium text-blue-600 transition hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
@@ -46,6 +56,15 @@ export function ConversationDrawer({
           </button>
         </div>
       </div>
+
+      {createError && (
+        <div
+          role="alert"
+          className="border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+        >
+          {createError}
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto p-2 space-y-1">
         {convs.conversations.length === 0 ? (

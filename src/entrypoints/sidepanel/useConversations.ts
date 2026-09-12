@@ -344,6 +344,14 @@ export function useConversations(
 
       const video = stableVideoRef.current;
       const videoKey = videoKeyRef.current;
+      // Durable conversations are listed by videoKey, so one created without a
+      // video would be written to the database and then never appear in any
+      // list again. Refuse rather than leave an orphan behind — and throw
+      // rather than return null, or the 新会话 button is a silent no-op.
+      if (!video || !videoKey) {
+        throw new Error('这个页面上没有检测到视频，无法新建会话。');
+      }
+
       const generation = generationRef.current;
       const created = await createDurable(video, nextTitle, generation, videoKey);
       if (!created) return null;

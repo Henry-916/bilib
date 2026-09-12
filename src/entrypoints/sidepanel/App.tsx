@@ -96,6 +96,9 @@ export function App() {
   const flushingActionsRef = useRef(false);
   const inFlightChatActionRef = useRef<InFlightChatAction | null>(null);
   const [queuedActionVersion, setQueuedActionVersion] = useState(0);
+  // Failures that belong to the dispatch queue rather than to a chat turn, so
+  // they have nowhere to go in `chat.error`.
+  const [queueError, setQueueError] = useState<string | null>(null);
 
   saveHistoryRef.current = saveHistory;
 
@@ -156,6 +159,7 @@ export function App() {
 
   const queueChatAction = useCallback(
     (action: ChatAction) => {
+      setQueueError(null);
       pendingChatActionsRef.current.push({
         action,
         persistence: saveHistoryRef.current,
@@ -194,8 +198,32 @@ export function App() {
           pendingChatActionsRef.current.shift();
           continue;
         }
-        const session = await conversations.ensureActive();
-        if (!session) return;
+        let session: Awaited<ReturnType<typeof conversations.ensureActive>>;
+        try {
+          session = await conversations.ensureActive();
+        } catch (error) {
+          // The worker can be asleep. Dropping the action here is better than
+          // leaving it at the head of the queue where it blocks everything
+          // behind it with no way for the user to find out.
+          pendingChatActionsRef.current.shift();
+          setQueueError(
+            `会话准备失败：${error instanceof Error ? error.message : String(error)}`,
+          );
+          continue;
+        }
+
+        if (!session) {
+          // With history on, a durable conversation is keyed to a video. On a
+          // page where none was detected there is nothing to key it to, and
+          // this used to park the action in the queue forever in total
+          // silence — the input box cleared and nothing else happened.
+          if (saveHistoryRef.current === true && videoKeyRef.current == null) {
+            pendingChatActionsRef.current.shift();
+            setQueueError('这个页面上没有检测到视频，暂时无法开始对话。');
+            continue;
+          }
+          return;
+        }
         if (videoKeyRef.current !== pending.videoKey) {
           pendingChatActionsRef.current.shift();
           continue;
@@ -443,7 +471,12 @@ export function App() {
             </button>
             <button
               type="button"
-              onClick={() => void conversations.create()}
+              onClick={() => {
+                setQueueError(null);
+                void conversations.create().catch((error: unknown) => {
+                  setQueueError(error instanceof Error ? error.message : String(error));
+                });
+              }}
               className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-blue-600 transition hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40"
               title="新建会话"
               aria-label="新建会话"
@@ -465,6 +498,8 @@ export function App() {
           quickPrompts={quickPrompts}
           onSend={sendChat}
           onSummarize={summarizeChat}
+          queueError={queueError}
+          onDismissQueueError={() => setQueueError(null)}
         />
       ) : (
         <TranscriptPane
@@ -559,6 +594,8 @@ function ChatPane({
   quickPrompts,
   onSend,
   onSummarize,
+  queueError,
+  onDismissQueueError,
 }: {
   chat: ReturnType<typeof useChat>;
   tabId: number | null;
@@ -568,6 +605,9 @@ function ChatPane({
   quickPrompts: PromptPreset[];
   onSend: (text: string, attachments?: ChatAttachment[]) => void;
   onSummarize: () => void;
+  /** A message that never reached a chat turn, so `chat.error` cannot carry it. */
+  queueError: string | null;
+  onDismissQueueError: () => void;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const enabledPrompts = useMemo(
@@ -606,9 +646,30 @@ function ChatPane({
         ))}
 
         {chat.error && (
-          <div className="flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
+          <div
+            role="alert"
+            className="flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+          >
             <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-red-500" />
             <span className="break-words">{chat.error}</span>
+          </div>
+        )}
+
+        {queueError && (
+          <div
+            role="alert"
+            className="flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+          >
+            <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+            <span className="min-w-0 flex-1 break-words">{queueError}</span>
+            <button
+              type="button"
+              onClick={onDismissQueueError}
+              className="shrink-0 text-amber-500"
+              aria-label="关闭提示"
+            >
+              ×
+            </button>
           </div>
         )}
         <div ref={bottomRef} />
@@ -653,15 +714,35 @@ function ChatInput({
   const [draft, setDraft] = useState('');
   const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
   const [capturing, setCapturing] = useState(false);
+  const [captureError, setCaptureError] = useState<string | null>(null);
 
   const captureFrame = async () => {
     if (tabId == null || capturing) return;
     setCapturing(true);
+    setCaptureError(null);
     try {
-      const result = await send({ type: 'CAPTURE_FRAME', tabId });
+      let result = await send({ type: 'CAPTURE_FRAME', tabId });
+
+      // The video frame could not be read. The fallback photographs the whole
+      // visible tab, so it needs a yes before that leaves the machine.
+      if (!result.ok && result.needsPageShot) {
+        const consented = window.confirm(
+          `${result.error}\n\n可以改为截取整个标签页的可见区域，但那会包含页面上的其它内容，` +
+            '并一起发送给你配置的模型。要继续吗？',
+        );
+        if (!consented) {
+          setCaptureError('已取消截图。');
+          return;
+        }
+        result = await send({ type: 'CAPTURE_FRAME', tabId, allowPageShot: true });
+      }
+
       if (result.ok) setAttachment({ type: 'image', dataUrl: result.dataUrl });
+      else setCaptureError(`截图失败：${result.error}`);
     } catch (error) {
-      console.error('[vsub] frame capture failed', error);
+      // Previously only logged, which left the button looking like it did
+      // nothing at all.
+      setCaptureError(`截图失败：${error instanceof Error ? error.message : String(error)}`);
     } finally {
       setCapturing(false);
     }
@@ -693,6 +774,22 @@ function ChatInput({
                 {prompt.name}
               </button>
             ))}
+          </div>
+        )}
+        {captureError && (
+          <div
+            role="alert"
+            className="mb-1.5 flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+          >
+            <span className="min-w-0 flex-1 break-words">{captureError}</span>
+            <button
+              type="button"
+              onClick={() => setCaptureError(null)}
+              className="shrink-0 text-amber-500"
+              aria-label="关闭提示"
+            >
+              ×
+            </button>
           </div>
         )}
         {attachment && (

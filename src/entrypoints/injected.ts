@@ -19,6 +19,17 @@ import { PAGE_MESSAGE, type PageMessage } from '@/core/messaging';
 export default defineUnlistedScript(() => {
   // The background worker registers this for user-added sites as well as the
   // built-in ones; patching fetch twice would report every response twice.
+  //
+  // A plain boolean, deliberately. This runs in the page's MAIN world, where
+  // `chrome` is the page's own stub: `chrome.runtime.getManifest` does not
+  // exist there, so stamping the flag with the extension version — as
+  // content.ts does — throws on the very first line and the fetch patch is
+  // never installed at all.
+  //
+  // Surviving an extension reload is fine here anyway: the hook reports
+  // through `window.postMessage` under a constant marker, not through the
+  // extension context, so a hook installed by a previous build still reaches
+  // the relay in the new one.
   const world = window as typeof window & { __vsubHookInstalled?: boolean };
   if (world.__vsubHookInstalled) return;
   world.__vsubHookInstalled = true;

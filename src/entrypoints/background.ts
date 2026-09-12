@@ -10,6 +10,7 @@ import {
   type PageMessage,
   type PageVideo,
   type Request,
+  errorReply,
   type TranslatePortCommand,
   type TranslatePortEvent,
   type VideoState,
@@ -42,7 +43,7 @@ import {
 } from '@/core/repositories/knowledge';
 import { batchTranslate } from '@/core/translation';
 import { capture, clearSniffedPayloads, recordSniffedPayload } from '@/capture';
-import { injectionMatches, SUPPORTED_MATCHES } from '@/core/sites';
+import { dynamicExtraMatches, injectionMatches, SUPPORTED_MATCHES } from '@/core/sites';
 import { runTurn, summarize } from '@/llm/agent';
 import { repairHistory, trimHistory } from '@/llm/history';
 import * as asr from '@/asr/session';
@@ -104,7 +105,25 @@ export default defineBackground(() => {
     // The handler is asynchronous, so keep the one-shot response channel open.
     void handleMessage(message, sender).then(sendResponse, (error: unknown) => {
       console.error('[vsub] handler failed', message.type, error);
-      sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) });
+      // Only the request types whose contract is actually a result object can
+      // carry a failure inline. `GET_TRANSLATION` answers `Transcript | null`
+      // and `GET_VIDEO_STATE` a `VideoState`: giving either an `{ok:false}`
+      // made the caller read the error as the value, and `undefined` made it
+      // dereference nothing. Both get a tagged reply that `send` rethrows.
+      if (!RESULT_SHAPED_REQUESTS.has(message.type)) {
+        sendResponse(errorReply(error instanceof Error ? error.message : String(error)));
+        return;
+      }
+
+      // `reason` matters: FETCH_TRANSCRIPT's contract is a FetchFailure, and a
+      // response carrying only `error` left the panel rendering a blank
+      // warning while still marking the video as attempted — so auto-fetch
+      // stayed off for it with nothing on screen to explain why.
+      sendResponse({
+        ok: false,
+        reason: 'network-error',
+        error: error instanceof Error ? error.message : String(error),
+      });
     });
     return true;
   });
@@ -115,6 +134,29 @@ export default defineBackground(() => {
     if (port.name === TRANSLATE_PORT) attachTranslatePort(port);
   });
 });
+
+/**
+ * Request types whose declared response is a `{ ok, ... }` object, and which
+ * can therefore be answered with a synthetic failure when the handler throws.
+ */
+const RESULT_SHAPED_REQUESTS = new Set<string>([
+  'FETCH_TRANSCRIPT',
+  'SET_SETTINGS',
+  'SEEK',
+  'CS_SEEK',
+  'DELETE_CONVERSATION',
+  'TEST_PROVIDER',
+  'INDEX_TRANSCRIPT',
+  'DELETE_KNOWLEDGE_DOCUMENT',
+  'CLEAR_STORAGE_DATA',
+  'MCP_CONNECT',
+  'MCP_TEST',
+  'MCP_DISCONNECT',
+  'CS_CAPTURE_FRAME',
+  'CAPTURE_FRAME',
+  'ASR_SLICE',
+  'PAGE_EVENT',
+]);
 
 type RouterMessage =
   | Request
@@ -187,7 +229,14 @@ async function handleMessage(
 
       if (result.ok) {
         await saveTranscript(result.transcript);
-        await saveTranscriptToDB(result.transcript);
+        // Best effort. The transcript is already in chrome.storage and on its
+        // way to the panel; an IndexedDB quota or version error here must not
+        // turn a successful capture into a failed one.
+        try {
+          await saveTranscriptToDB(result.transcript);
+        } catch (error: unknown) {
+          console.error('[vsub] could not mirror the transcript into IndexedDB', error);
+        }
       }
       return result;
     }
@@ -251,7 +300,9 @@ async function handleMessage(
       return { ok: true };
 
     case 'GET_TRANSLATION':
-      return loadTranscriptFromDB(message.videoRef, undefined, message.targetLang);
+      // Only ever a translation. Asking without the kind returned the video's
+      // own subtitles whenever their language matched the target.
+      return loadTranscriptFromDB(message.videoRef, undefined, message.targetLang, 'translated');
 
     case 'CAPTURE_FRAME': {
       try {
@@ -260,6 +311,21 @@ async function handleMessage(
           .catch(() => null);
         if (contentResult?.ok && contentResult.dataUrl) {
           return { ok: true, dataUrl: contentResult.dataUrl };
+        }
+
+        // Falling back to `captureVisibleTab` grabs the *whole* visible tab —
+        // the page around the player, and whatever else is on screen — and
+        // this image is about to be uploaded to a third-party model. That is
+        // not something to do silently because a canvas was tainted, so the
+        // caller is told it needs consent and asks again with `allowPageShot`.
+        if (!message.allowPageShot) {
+          return {
+            ok: false,
+            needsPageShot: true,
+            error:
+              contentResult?.error ??
+              '无法直接截取视频画面（播放器可能有跨域或 DRM 限制）。',
+          };
         }
 
         const tab = await chrome.tabs.get(message.tabId);
@@ -406,9 +472,18 @@ async function registerInjectedScript(): Promise<void> {
   const contentId = 'vsub-content-extra';
   const settings = await getSettings();
   const matches = injectionMatches(settings.extraSites);
-  const extras = matches.filter((match) => !(SUPPORTED_MATCHES as readonly string[]).includes(match));
+  const extras = dynamicExtraMatches(settings.extraSites);
 
-  for (const id of [hookId, contentId]) {
+  // Includes the per-site ids the fallback below may have created on an
+  // earlier run; leaving those behind would inject the content script twice.
+  const registeredIds = await chrome.scripting
+    .getRegisteredContentScripts()
+    .catch(() => [] as chrome.scripting.RegisteredContentScript[]);
+  const stale = registeredIds
+    .map((script) => script.id)
+    .filter((id) => id === hookId || id === contentId || id.startsWith(`${contentId}-`));
+
+  for (const id of new Set([hookId, contentId, ...stale])) {
     try {
       await chrome.scripting.unregisterContentScripts({ ids: [id] });
     } catch {
@@ -416,31 +491,66 @@ async function registerInjectedScript(): Promise<void> {
     }
   }
 
-  const scripts: chrome.scripting.RegisteredContentScript[] = [
-    {
+  // Registered separately, and the hook first.
+  //
+  // `registerContentScripts` rejects the *whole batch* on a single invalid
+  // match pattern, and the unregister above has already succeeded by then. One
+  // malformed site added under Settings therefore used to take the MAIN-world
+  // hook down on YouTube and Bilibili too, leaving nothing but a console line.
+  const register = async (script: chrome.scripting.RegisteredContentScript) => {
+    try {
+      await chrome.scripting.registerContentScripts([script]);
+      return true;
+    } catch (error) {
+      console.error(`[vsub] could not register the capture script ${script.id}`, error);
+      return false;
+    }
+  };
+
+  // Retry with only the supported sites: if an extra pattern is what Chrome
+  // refused, the built-in adapters must still work.
+  const hookRegistered = await register({
+    id: hookId,
+    js: ['injected.js'],
+    matches,
+    runAt: 'document_start',
+    allFrames: true,
+    world: 'MAIN',
+  });
+  if (!hookRegistered && matches.length > SUPPORTED_MATCHES.length) {
+    await register({
       id: hookId,
       js: ['injected.js'],
-      matches,
+      matches: [...SUPPORTED_MATCHES],
       runAt: 'document_start',
       allFrames: true,
       world: 'MAIN',
-    },
-  ];
+    });
+  }
 
   if (extras.length > 0) {
-    scripts.push({
+    // Same isolation as the hook: one pattern Chrome refuses would otherwise
+    // reject the whole batch and take the content script down for every other
+    // user-added site. Drop the offender and keep the rest.
+    const registered = await register({
       id: contentId,
       js: ['content-scripts/content.js'],
       matches: extras,
       runAt: 'document_idle',
       allFrames: false,
     });
-  }
 
-  try {
-    await chrome.scripting.registerContentScripts(scripts);
-  } catch (error) {
-    console.error('[vsub] could not register the capture scripts', error);
+    if (!registered && extras.length > 1) {
+      for (const [index, match] of extras.entries()) {
+        await register({
+          id: `${contentId}-${index}`,
+          js: ['content-scripts/content.js'],
+          matches: [match],
+          runAt: 'document_idle',
+          allFrames: false,
+        });
+      }
+    }
   }
 }
 
@@ -833,6 +943,18 @@ async function runCommand(
       return;
     }
 
+    // Sending image content parts to a text-only model is a provider-side 400
+    // whose wording comes straight from the gateway. Say what is actually
+    // wrong instead, while the screenshot is still in the composer.
+    if (attachments && attachments.length > 0 && provider.capabilities?.vision !== true) {
+      wrappedEmit({
+        type: 'error',
+        message: `当前模型「${provider.name || provider.model}」没有标记为支持图片。请到设置页为它勾选「支持视觉 / 多模态截帧问答」，或换一个视觉模型。`,
+      });
+      await persistTerminal('failed');
+      return;
+    }
+
     const page = await probe(command.tabId);
     if (!page) {
       wrappedEmit({ type: 'error', message: '这个标签页上没找到视频。' });
@@ -859,7 +981,11 @@ async function runCommand(
         provider,
         emit: wrappedEmit,
         signal,
-        language: settings.language === 'zh-CN' ? 'Chinese' : 'English',
+        // Chapters are always written in Chinese. `settings.language` is a
+        // preference about which subtitle *track* to fetch, and using it here
+        // meant watching an English video silently switched the summary out
+        // of the language the reader actually wants.
+        language: 'Chinese',
       });
       await persistTerminal('complete');
       return;

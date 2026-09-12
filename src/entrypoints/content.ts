@@ -17,13 +17,6 @@ export default defineContentScript({
   allFrames: false,
 
   main() {
-    // The background worker registers this same script at runtime for
-    // user-added sites; if one of those overlaps a match above, Chrome injects
-    // twice and every message would be answered twice.
-    const w = window as typeof window & { __vsubLoaded?: boolean };
-    if (w.__vsubLoaded) return;
-    w.__vsubLoaded = true;
-
     chrome.runtime.onMessage.addListener((message: Request, _sender, sendResponse) => {
       switch (message.type) {
         case 'CS_PROBE_VIDEO':
@@ -123,7 +116,10 @@ function probeVideo(): PageVideo | null {
     vid: detectVid(),
     url: location.href,
     title: detectTitle(),
-    durationMs: Math.round(video.duration * 1000),
+    // A live stream's duration is Infinity, which JSON.stringify turns into
+    // null on the way through sendMessage — in violation of this field's type,
+    // and that null then gets persisted and injected into the model prompt.
+    durationMs: Number.isFinite(video.duration) ? Math.round(video.duration * 1000) : 0,
     currentMs: Math.round(video.currentTime * 1000),
     paused: video.paused,
   };
@@ -137,16 +133,79 @@ function detectTid(): Tid {
 
 function detectVid(): string {
   const url = new URL(location.href);
-  const v = url.searchParams.get('v');
-  if (v) return v;
+  const tid = detectTid();
+
+  // `?v=` only means "video id" on YouTube. On an arbitrary site it is far
+  // more often a cache-buster, and honouring it there gave two unrelated
+  // pages the same id — so one would load the other's cached transcript and
+  // the model answered about the wrong video with plausible timestamps.
+  if (tid === 'youtube') {
+    const v = url.searchParams.get('v');
+    if (v) return v;
+  }
+
   const bv = /\/video\/(BV[\w]+)/.exec(url.pathname)?.[1];
-  if (bv) return url.searchParams.get('p') ? `${bv}_${url.searchParams.get('p')}` : bv;
+  // `?p=1` and no `?p` are the same part, so they must produce the same id;
+  // they used to be cached separately and re-fetched against each other.
+  if (bv) {
+    const part = url.searchParams.get('p');
+    return part && part !== '1' ? `${bv}_${part}` : bv;
+  }
   const short = /^\/(?:shorts|embed)\/([\w-]{6,})/.exec(url.pathname)?.[1];
   if (short) return short;
-  // Generic sites have no id of their own; the URL without its query is the
-  // most stable thing available.
-  return `${url.hostname}${url.pathname}`;
+  // Generic sites have no id of their own. Some of the query has to stay:
+  // plenty of players identify the video entirely by a parameter
+  // (`/watch?v=…`), and dropping it gives every video on the site one shared
+  // id — the second then loads the first one's cached transcript and the model
+  // answers about the wrong video with timestamps that look plausible.
+  //
+  // But keeping *all* of it is just as wrong: referrer and playback-position
+  // parameters differ per entry point, so the same episode opened from a feed
+  // and from search would be two videos, re-fetched and with its conversation
+  // lost. Drop those, sort the rest so parameter order does not matter.
+  const params = [...url.searchParams.entries()]
+    .filter(([key]) => !isVolatileParam(key))
+    .sort(([a], [b]) => a.localeCompare(b));
+  const query = params.map(([key, value]) => `${key}=${value}`).join('&');
+  return `${url.hostname}${url.pathname}${query ? `?${query}` : ''}`;
 }
+
+/** Referrer, campaign and playback-position parameters: never part of identity. */
+function isVolatileParam(key: string): boolean {
+  const name = key.toLowerCase();
+  return (
+    name.startsWith('utm_') ||
+    name.startsWith('spm') ||
+    name.startsWith('from_spm') ||
+    VOLATILE_PARAMS.has(name)
+  );
+}
+
+const VOLATILE_PARAMS = new Set([
+  'from',
+  'seid',
+  'vd_source',
+  'referrer',
+  'ref',
+  'ref_src',
+  'share_source',
+  'share_medium',
+  'share_plat',
+  'share_tag',
+  'timestamp',
+  'unique_k',
+  'buvid',
+  'is_story_h5',
+  'gclid',
+  'fbclid',
+  // Playback position: these move while the video plays, and some players
+  // rewrite them through history.replaceState as they go.
+  't',
+  'time',
+  'start',
+  'start_time',
+  'begin',
+]);
 
 function detectTitle(): string {
   const og = document
