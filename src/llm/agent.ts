@@ -23,7 +23,7 @@ export interface McpBridge {
   owns: (name: string) => boolean;
   needsConfirm: (name: string) => boolean;
   describe: (name: string) => { display: string; write: boolean };
-  call: (name: string, args: string) => Promise<string>;
+  call: (name: string, args: string, signal?: AbortSignal) => Promise<string>;
 }
 
 export interface AgentDeps {
@@ -197,7 +197,7 @@ export async function summarize(
 
 /** Route built-in tools directly and MCP tools through confirmation when needed. */
 async function execute(call: ToolCall, deps: AgentDeps): Promise<string> {
-  const { mcp, confirm, tools } = deps;
+  const { mcp, confirm, tools, signal } = deps;
   const { name, arguments: args } = call.function;
   if (!mcp?.owns(name)) return runTool(name, args, tools);
 
@@ -214,7 +214,9 @@ async function execute(call: ToolCall, deps: AgentDeps): Promise<string> {
     }
   }
 
-  return mcp.call(name, args);
+  // Pass the turn's signal along: without it, pressing Stop left an
+  // already-approved write running to completion against the server.
+  return mcp.call(name, args, signal);
 }
 
 function preview(output: string): string {

@@ -55,6 +55,16 @@ const WRITE_VERBS = new Set([
   'enable', 'disable', 'start', 'stop', 'restart', 'deploy', 'cancel',
   'approve', 'reject', 'assign', 'close', 'reopen', 'transfer', 'pay',
   'resolve', 'unresolve', 'complete', 'subscribe', 'unsubscribe',
+  // Arbitrary code and command execution. `run`/`exec`/`execute` above only
+  // cover the tools that say so; a shell server's tool is as likely to be
+  // called `bash`, `shell` or `evaluate`. `browser_click` was already caught
+  // while `browser_evaluate` was not, which is the wrong way round.
+  'bash', 'sh', 'shell', 'cmd', 'command', 'script', 'eval', 'evaluate',
+  'interpret', 'compile', 'invoke', 'trigger', 'dispatch', 'sudo',
+  // Money. An unconfirmed refund or transfer is the most expensive thing on
+  // this list to get wrong.
+  'buy', 'sell', 'purchase', 'order', 'charge', 'refund', 'withdraw',
+  'deposit', 'transact', 'checkout', 'book', 'reserve',
 ]);
 
 /**
@@ -82,6 +92,15 @@ const NEVER_NOUN_WRITE_VERBS = new Set([
   'overwrite',
   'uninstall',
   'revoke',
+  // Running code is never a read, whatever noun follows it. `get_bash_output`
+  // is the sort of name that would otherwise read as safe, and the cost of
+  // being wrong about a shell is unbounded.
+  'bash',
+  'shell',
+  'sudo',
+  'eval',
+  'refund',
+  'withdraw',
 ]);
 
 export interface ToolAnnotations {

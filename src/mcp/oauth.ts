@@ -273,7 +273,30 @@ async function storeToken(
   await saveRuntime();
 }
 
-export async function refreshAccessToken(server: McpServer): Promise<boolean> {
+/**
+ * One refresh at a time per server.
+ *
+ * The agent runs tool calls in parallel, so N calls to the same server all
+ * find the access token expired at once and would each POST the *same*
+ * refresh token. OAuth 2.1 requires rotation for public clients, and a server
+ * that implements the spec's recommended replay detection responds to the
+ * duplicates by revoking the whole grant — signing the user out for good
+ * rather than for an hour.
+ */
+const refreshInFlight = new Map<string, Promise<boolean>>();
+
+export function refreshAccessToken(server: McpServer): Promise<boolean> {
+  const existing = refreshInFlight.get(server.id);
+  if (existing) return existing;
+
+  const attempt = doRefreshAccessToken(server).finally(() => {
+    refreshInFlight.delete(server.id);
+  });
+  refreshInFlight.set(server.id, attempt);
+  return attempt;
+}
+
+async function doRefreshAccessToken(server: McpServer): Promise<boolean> {
   const st = await serverState(server.id);
   if (!st.refreshToken || !st.tokenEndpoint || !st.clientId) return false;
 

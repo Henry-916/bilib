@@ -56,4 +56,36 @@ describe('isWriteTool', () => {
     expect(isWriteTool('query')).toBe(false);
     expect(isWriteTool('query_update')).toBe(true);
   });
+
+  it('treats code and command execution as a write', () => {
+    // The reference shell server's tool is called exactly this. Without it in
+    // the verb list the highest-blast-radius tool on any server runs unasked.
+    expect(isWriteTool('bash')).toBe(true);
+    expect(isWriteTool('shell')).toBe(true);
+    expect(isWriteTool('run_command')).toBe(true);
+    expect(isWriteTool('shell_command')).toBe(true);
+    // browser_click was already caught; browser_evaluate runs arbitrary JS in
+    // the page and must not be the lenient one of the pair.
+    expect(isWriteTool('browser_click')).toBe(true);
+    expect(isWriteTool('browser_evaluate')).toBe(true);
+    expect(isWriteTool('puppeteer_evaluate')).toBe(true);
+    // Reading a shell's output is still a shell.
+    expect(isWriteTool('get_bash_output')).toBe(true);
+  });
+
+  it('treats money movement as a write', () => {
+    expect(isWriteTool('refund_charge')).toBe(true);
+    expect(isWriteTool('create_refund')).toBe(true);
+    expect(isWriteTool('withdraw_funds')).toBe(true);
+    expect(isWriteTool('place_order')).toBe(true);
+    // A plain lookup is still a read.
+    expect(isWriteTool('get_balance')).toBe(false);
+    expect(isWriteTool('list_charges')).toBe(false);
+  });
+
+  it('still leaves ordinary reads alone after the additions', () => {
+    expect(isWriteTool('get_page')).toBe(false);
+    expect(isWriteTool('search_transcript')).toBe(false);
+    expect(isWriteTool('list_databases')).toBe(false);
+  });
 });

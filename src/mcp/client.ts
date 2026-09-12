@@ -175,7 +175,11 @@ function clip(text: string, limit: number) {
  * Confirmation is the caller's job — the agent loop has the port to ask on.
  * By the time this is called, the answer is yes.
  */
-export async function callTool(name: string, rawArgs: string): Promise<string> {
+export async function callTool(
+  name: string,
+  rawArgs: string,
+  signal?: AbortSignal,
+): Promise<string> {
   const entry = toolIndex[name];
   if (!entry) return `Error: 未知的 MCP 工具 ${name}。`;
 
@@ -198,10 +202,12 @@ export async function callTool(name: string, rawArgs: string): Promise<string> {
     // nothing after the first time.
     await handshake(entry.server);
 
-    const result = (await rpc(entry.server, 'tools/call', {
-      name: entry.mcpName,
-      arguments: args,
-    })) as {
+    const result = (await rpc(
+      entry.server,
+      'tools/call',
+      { name: entry.mcpName, arguments: args },
+      { signal },
+    )) as {
       content?: Array<{ type: string; text?: string; resource?: { text?: string; uri?: string } }>;
       structuredContent?: unknown;
       isError?: boolean;
