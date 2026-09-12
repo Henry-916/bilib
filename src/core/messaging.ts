@@ -50,7 +50,12 @@ export type Request =
   | { type: 'CS_SEEK'; ms: number }
   | { type: 'CS_READ_TEXT_TRACKS' }
   | { type: 'CS_CAPTURE_FRAME' }
-  | { type: 'CAPTURE_FRAME'; tabId: number };
+  /**
+   * `allowPageShot` opts in to the whole-visible-tab fallback when the video
+   * frame itself cannot be read. It is a separate, explicit step because that
+   * image contains the rest of the page and is about to leave the machine.
+   */
+  | { type: 'CAPTURE_FRAME'; tabId: number; allowPageShot?: boolean };
 
 export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
   ? VideoState
@@ -93,7 +98,9 @@ export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
                                       : R extends 'CS_READ_TEXT_TRACKS'
                                         ? { lang: string; cues: Cue[] } | null
                                         : R extends 'CS_CAPTURE_FRAME' | 'CAPTURE_FRAME'
-                                          ? { ok: true; dataUrl: string } | { ok: false; error: string }
+                                          ?
+                                            | { ok: true; dataUrl: string }
+                                            | { ok: false; error: string; needsPageShot?: boolean }
                                           : { ok: boolean };
 
 export type FetchFailure =
@@ -258,6 +265,12 @@ export interface AsrSettings {
   baseURL: string;
   apiKey: string;
   model: string;
+  /**
+   * Language hint for the recognition endpoint. `auto` sends no hint at all
+   * and lets the endpoint detect it, which is the only correct default: the
+   * language of the audio has nothing to do with the language of the UI.
+   */
+  language: 'auto' | 'zh' | 'en';
 }
 
 /** `system` follows the OS; the other two override it. */
@@ -267,6 +280,10 @@ export interface Settings {
   providers: Provider[];
   activeProviderId: string | null;
   asr: AsrSettings;
+  /**
+   * Which subtitle track to prefer when a video offers several. This is a
+   * *content* preference; the interface is Chinese either way.
+   */
   language: 'zh-CN' | 'en';
   autoFetchOnLoad: boolean;
   theme: Theme;
@@ -335,7 +352,7 @@ export const DEFAULT_QUICK_PROMPTS: PromptPreset[] = [
 export const DEFAULT_SETTINGS: Settings = {
   providers: [],
   activeProviderId: null,
-  asr: { enabled: false, baseURL: '', apiKey: '', model: 'whisper-large-v3' },
+  asr: { enabled: false, baseURL: '', apiKey: '', model: 'whisper-large-v3', language: 'auto' },
   language: 'zh-CN',
   autoFetchOnLoad: true,
   theme: 'system',
@@ -395,8 +412,32 @@ export interface OperationState {
 }
 
 /** Typed wrapper so callers get the right response type without casting. */
+/**
+ * Marks a reply that is a handler failure rather than a result.
+ *
+ * A request whose contract is a plain value (`GET_VIDEO_STATE` answers a
+ * `VideoState`, `GET_TRANSLATION` a `Transcript | null`) has nowhere to put an
+ * error: an `{ok:false}` object gets read as the value, and `undefined` makes
+ * the caller dereference nothing. Both happened. So the worker tags the reply
+ * and `send` turns it back into a rejection, which callers can actually catch.
+ */
+export const ERROR_REPLY = 'vsub-agent:error';
+
+export interface ErrorReply {
+  [ERROR_REPLY]: true;
+  message: string;
+}
+
+export const errorReply = (message: string): ErrorReply => ({ [ERROR_REPLY]: true, message });
+
+function isErrorReply(value: unknown): value is ErrorReply {
+  return typeof value === 'object' && value !== null && ERROR_REPLY in value;
+}
+
 export async function send<R extends Request>(message: R): Promise<Response<R['type']>> {
-  return (await chrome.runtime.sendMessage(message)) as Response<R['type']>;
+  const reply = (await chrome.runtime.sendMessage(message)) as unknown;
+  if (isErrorReply(reply)) throw new Error(reply.message);
+  return reply as Response<R['type']>;
 }
 
 export async function sendToTab<R extends Request>(
