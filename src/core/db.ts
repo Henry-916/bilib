@@ -1,5 +1,11 @@
 export const DB_NAME = 'vsub-agent';
-export const DB_VERSION = 1;
+/**
+ * Bumped to 2 so `createSchema` runs again on existing databases. It is
+ * idempotent, which also repairs a database whose first upgrade was
+ * interrupted — previously an unrecoverable state that left the knowledge
+ * stores missing for good.
+ */
+export const DB_VERSION = 2;
 
 export const STORES = {
   conversations: 'conversations',

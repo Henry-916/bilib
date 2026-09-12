@@ -56,7 +56,7 @@ export async function batchTranslate(
     return {
       tid: videoRef.tid,
       vid: videoRef.vid,
-      source: 'native',
+      source: 'translated',
       lang: targetLang,
       cues: [],
       fetchedAt: Date.now(),
@@ -93,7 +93,7 @@ export async function batchTranslate(
   return {
     tid: videoRef.tid,
     vid: videoRef.vid,
-    source: 'native',
+    source: 'translated',
     lang: targetLang,
     cues: translatedCues,
     fetchedAt: Date.now(),

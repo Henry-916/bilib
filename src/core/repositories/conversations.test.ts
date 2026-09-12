@@ -12,7 +12,13 @@ import {
   updateMessage,
   getConversationStats,
 } from './conversations';
-import { saveTranscriptToDB, loadTranscriptFromDB, getTranscriptsStats } from './transcripts';
+import {
+  saveTranscriptToDB,
+  loadTranscriptFromDB,
+  getTranscriptsStats,
+  purgeLegacyTranscriptRecords,
+} from './transcripts';
+import { dbGet, dbPut, STORES } from '../db';
 import type { ConversationMessage } from '../messaging';
 import type { Transcript } from '../transcript';
 
@@ -158,6 +164,82 @@ describe('IndexedDB repositories', () => {
 
       const stats = await getTranscriptsStats();
       expect(stats.transcriptsCount).toBeGreaterThan(0);
+    });
+
+    it('keeps a zh-CN original and a zh-CN translation as separate records', async () => {
+      // The two used to share the key `${videoKey}:${lang}`. On any Chinese
+      // video that meant the captured original was served as the translation,
+      // and translating one overwrote the original outright.
+      const video = { tid: 'bilibili' as const, vid: 'BV1collide' };
+      const original: Transcript = {
+        ...video,
+        lang: 'zh-CN',
+        source: 'native',
+        fetchedAt: 1,
+        cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: '原文' }],
+      };
+      const translated: Transcript = {
+        ...video,
+        lang: 'zh-CN',
+        source: 'translated',
+        fetchedAt: 2,
+        cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: '译文' }],
+      };
+
+      await saveTranscriptToDB(original);
+      await saveTranscriptToDB(translated);
+
+      expect((await loadTranscriptFromDB(video, undefined, 'zh-CN'))?.cues[0]?.content).toBe('原文');
+      expect(
+        (await loadTranscriptFromDB(video, undefined, 'zh-CN', 'translated'))?.cues[0]?.content,
+      ).toBe('译文');
+      // And without a language, the two kinds still do not bleed into each other.
+      expect((await loadTranscriptFromDB(video))?.source).toBe('native');
+      expect((await loadTranscriptFromDB(video, undefined, undefined, 'translated'))?.source).toBe(
+        'translated',
+      );
+    });
+
+    it('drops records written before the kind was part of the key', async () => {
+      // Legacy rows are `${videoKey}:${lang}` with no `kind`. Translations used
+      // to be stored with source 'native', so they cannot be told apart after
+      // the fact — re-keying by `source` would present an old machine
+      // translation as the publisher's own subtitles. They are dropped, and
+      // nothing may resolve through them.
+      const video = { tid: 'youtube' as const, vid: 'legacy-row' };
+      await dbPut(STORES.transcripts, {
+        id: 'youtube:legacy-row:zh-CN',
+        videoKey: 'youtube:legacy-row',
+        lang: 'zh-CN',
+        transcript: {
+          ...video,
+          lang: 'zh-CN',
+          source: 'native',
+          fetchedAt: 1,
+          cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: '旧数据' }],
+        },
+        updatedAt: 1,
+      });
+
+      // Driven directly: in a real worker the purge runs on first access,
+      // before any legacy row could be written after it.
+      await purgeLegacyTranscriptRecords();
+
+      expect(await dbGet(STORES.transcripts, 'youtube:legacy-row:zh-CN')).toBeNull();
+      expect(await loadTranscriptFromDB(video, undefined, 'zh-CN')).toBeNull();
+    });
+
+    it('reports no translation when only an original was ever stored', async () => {
+      const video = { tid: 'youtube' as const, vid: 'only-original' };
+      await saveTranscriptToDB({
+        ...video,
+        lang: 'zh-CN',
+        source: 'native',
+        fetchedAt: 1,
+        cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: '原文' }],
+      });
+
+      expect(await loadTranscriptFromDB(video, undefined, 'zh-CN', 'translated')).toBeNull();
     });
   });
 });

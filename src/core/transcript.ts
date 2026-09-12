@@ -7,7 +7,12 @@
  */
 
 export type Tid = 'youtube' | 'bilibili' | 'generic';
-export type TranscriptSource = 'native' | 'track' | 'network' | 'asr' | 'file';
+/**
+ * Where a transcript came from. `translated` matters beyond bookkeeping: a
+ * machine translation must never be stored or displayed as if it were the
+ * track the publisher shipped.
+ */
+export type TranscriptSource = 'native' | 'track' | 'network' | 'asr' | 'file' | 'translated';
 
 export interface Cue {
   idx: number;
