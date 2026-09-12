@@ -4,6 +4,7 @@ import {
   exportToVtt,
   exportToTxt,
   exportToMarkdown,
+  exportToJson,
   exportBilingualToSrt,
   exportBilingualToMarkdown,
   exportBilingualToTxt,
@@ -64,6 +65,10 @@ describe('export formatters', () => {
     expect(md).toContain('# Test Video');
     expect(md).toContain('https://youtube.com/watch?v=test-123');
     expect(md).toContain('- **`00:01`** First subtitle');
+
+    const mdNoTs = exportToMarkdown(transcript, { title: 'Test Video', url: 'https://youtube.com/watch?v=test-123' }, false);
+    expect(mdNoTs).toContain('- First subtitle');
+    expect(mdNoTs).not.toContain('**`00:01`**');
   });
 
   it('exports conversation to Markdown and JSON', () => {
@@ -108,6 +113,27 @@ describe('export formatters', () => {
     expect(parsed.messages).toHaveLength(2);
   });
 
+  it('preserves timing structure in SRT, VTT, and JSON regardless of timestamp settings', () => {
+    const srt = exportToSrt(cues);
+    expect(srt).toMatch(/\d{2}:\d{2}:\d{2},\d{3} --> \d{2}:\d{2}:\d{2},\d{3}/);
+
+    const vtt = exportToVtt(cues);
+    expect(vtt).toMatch(/\d{2}:\d{2}:\d{2}\.\d{3} --> \d{2}:\d{2}:\d{2}\.\d{3}/);
+
+    const transcriptObj: Transcript = {
+      tid: 'youtube',
+      vid: 'test-123',
+      source: 'native',
+      lang: 'en',
+      cues,
+      fetchedAt: 1700000000000,
+    };
+    const jsonStr = exportToJson(transcriptObj);
+    const parsed = JSON.parse(jsonStr);
+    expect(parsed.cues[0].fromMs).toBe(1234);
+    expect(parsed.cues[0].toMs).toBe(5678);
+  });
+
   it('exports bilingual subtitles to SRT and Markdown', () => {
     const alignments: CueAlignment[] = [
       {
@@ -139,7 +165,16 @@ describe('export formatters', () => {
     const md = exportBilingualToMarkdown(bundle, { title: 'Bilingual Video' });
     expect(md).toContain('# Bilingual Video');
     expect(md).toContain('原语言: en · 目标语言: zh-CN');
+    expect(md).toContain('- **`00:00`**');
     expect(md).toContain('**[en]** Hello');
     expect(md).toContain('**[zh-CN]** 你好');
+
+    const mdNoTs = exportBilingualToMarkdown(bundle, { title: 'Bilingual Video' }, false);
+    expect(mdNoTs).not.toContain('**`00:00`**');
+    expect(mdNoTs).toContain('- **[en]** Hello');
+    expect(mdNoTs).toContain('  - **[zh-CN]** 你好');
+
+    const txtWithTs = exportBilingualToTxt(alignments, true);
+    expect(txtWithTs).toBe('[00:00] Hello / 你好');
   });
 });

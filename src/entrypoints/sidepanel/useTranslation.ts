@@ -21,30 +21,44 @@ export interface UseTranslationReturn {
   abortTranslate: () => void;
 }
 
+export interface UseTranslationOptions {
+  targetLang?: string;
+  bilingual?: boolean;
+}
+
 export function useTranslation(
   video: VideoInfo | null,
   cues: Cue[],
+  options?: UseTranslationOptions,
 ): UseTranslationReturn {
-  const [viewMode, setViewMode] = useState<SubtitleViewMode>('original');
+  const targetLang = options?.targetLang || 'zh-CN';
+  const bilingualPref = options?.bilingual ?? false;
+
+  const [viewMode, setViewModeState] = useState<SubtitleViewMode>('original');
   const [translating, setTranslating] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [translatedTranscript, setTranslatedTranscript] = useState<Transcript | null>(null);
   const currentVideoKey = video ? `${video.tid}\u0000${video.vid}` : null;
   const currentVideoKeyRef = useRef<string | null>(currentVideoKey);
+  const currentTargetLangRef = useRef<string>(targetLang);
+  const manualModesRef = useRef<Map<string, SubtitleViewMode>>(new Map());
+  const prevBilingualPrefRef = useRef<boolean>(bilingualPref);
   const taskSequenceRef = useRef(0);
   const activeTaskRef = useRef<
     | {
         id: number;
         videoKey: string;
+        targetLang: string;
         port: chrome.runtime.Port;
       }
     | null
   >(null);
 
   // Keep this in render so a queued event cannot update the old task after a
-  // new video has rendered but before React runs the effect cleanup.
+  // new video or targetLang has rendered but before React runs the effect cleanup.
   currentVideoKeyRef.current = currentVideoKey;
+  currentTargetLangRef.current = targetLang;
 
   const cancelActiveTranslation = useCallback((resetState: boolean) => {
     const task = activeTaskRef.current;
@@ -67,13 +81,27 @@ export function useTranslation(
     }
   }, []);
 
-  // Check stored translation when video changes
+  // When the bilingual setting itself changes, apply the new preference immediately
+  useEffect(() => {
+    if (prevBilingualPrefRef.current !== bilingualPref) {
+      prevBilingualPrefRef.current = bilingualPref;
+      if (currentVideoKey) {
+        manualModesRef.current.delete(`${currentVideoKey}::${targetLang}`);
+      }
+      if (translatedTranscript) {
+        setViewModeState(bilingualPref ? 'bilingual' : 'translation');
+      }
+    }
+  }, [bilingualPref, currentVideoKey, targetLang, translatedTranscript]);
+
+  // Check stored translation when video or targetLang changes
   useEffect(() => {
     cancelActiveTranslation(false);
     setTranslatedTranscript(null);
     setError(null);
     setProgress(null);
     setTranslating(false);
+    setViewModeState('original');
 
     if (!video) {
       return;
@@ -81,16 +109,20 @@ export function useTranslation(
 
     let active = true;
     const videoKey = currentVideoKey;
+    const lang = targetLang;
     void send({
       type: 'GET_TRANSLATION',
       videoRef: { tid: video.tid, vid: video.vid },
-      targetLang: 'zh-CN',
+      targetLang: lang,
     }).then((stored) => {
-      if (!active || currentVideoKeyRef.current !== videoKey) return;
+      if (!active || currentVideoKeyRef.current !== videoKey || currentTargetLangRef.current !== lang) return;
       if (stored) {
         setTranslatedTranscript(stored);
+        const manual = videoKey ? manualModesRef.current.get(`${videoKey}::${lang}`) : undefined;
+        setViewModeState(manual ?? (bilingualPref ? 'bilingual' : 'translation'));
       } else {
         setTranslatedTranscript(null);
+        setViewModeState('original');
       }
     });
 
@@ -98,14 +130,25 @@ export function useTranslation(
       active = false;
       cancelActiveTranslation(false);
     };
-  }, [video?.tid, video?.vid, cancelActiveTranslation]);
+  }, [video?.tid, video?.vid, targetLang, bilingualPref, cancelActiveTranslation, currentVideoKey]);
 
   const abortTranslate = useCallback(() => {
     cancelActiveTranslation(true);
   }, [cancelActiveTranslation]);
 
+  const setViewMode = useCallback(
+    (mode: SubtitleViewMode) => {
+      if (currentVideoKey) {
+        manualModesRef.current.set(`${currentVideoKey}::${currentTargetLangRef.current}`, mode);
+      }
+      setViewModeState(mode);
+    },
+    [currentVideoKey],
+  );
+
   const startTranslate = useCallback(
-    (targetLang = 'zh-CN') => {
+    (overrideTargetLang?: string) => {
+      const activeLang = overrideTargetLang || currentTargetLangRef.current;
       const videoKey = currentVideoKey;
       if (!video || !videoKey || cues.length === 0 || translating) return;
 
@@ -118,17 +161,19 @@ export function useTranslation(
       const task = {
         id: ++taskSequenceRef.current,
         videoKey,
+        targetLang: activeLang,
         port,
       };
       activeTaskRef.current = task;
 
       const isCurrentTask = () =>
-        activeTaskRef.current === task && currentVideoKeyRef.current === task.videoKey;
+        activeTaskRef.current === task &&
+        currentVideoKeyRef.current === task.videoKey &&
+        currentTargetLangRef.current === task.targetLang;
 
       port.onMessage.addListener((event: TranslatePortEvent) => {
         // A disconnect/abort can race with an already queued event. Both the
-        // task identity and the video identity must still match before any
-        // callback is allowed to touch state.
+        // task identity, video identity, and target language must still match.
         if (!isCurrentTask()) return;
 
         if (event.type === 'progress') {
@@ -138,7 +183,8 @@ export function useTranslation(
           setTranslatedTranscript(event.transcript);
           setTranslating(false);
           setProgress(null);
-          setViewMode('bilingual');
+          const manual = manualModesRef.current.get(`${task.videoKey}::${task.targetLang}`);
+          setViewModeState(manual ?? (bilingualPref ? 'bilingual' : 'translation'));
           try {
             port.disconnect();
           } catch {
@@ -168,11 +214,11 @@ export function useTranslation(
         type: 'start',
         videoRef: { tid: video.tid, vid: video.vid },
         cues,
-        targetLang,
+        targetLang: activeLang,
       };
       port.postMessage(startCmd);
     },
-    [video, cues, translating, currentVideoKey, abortTranslate],
+    [video, cues, translating, currentVideoKey, abortTranslate, bilingualPref],
   );
 
   const alignments = alignCues(cues, translatedTranscript?.cues);

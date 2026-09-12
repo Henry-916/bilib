@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { searchTranscript } from '@/core/search';
 import {
+  DEFAULT_SETTINGS,
   send,
   type ChatAttachment,
+  type ExportSettings,
   type FetchFailure,
   type PromptPreset,
   type Settings,
+  type SettingsPatch,
+  type SubtitleSettings,
   type Theme,
 } from '@/core/messaging';
 import type { KnowledgeChunk } from '@/core/repositories/knowledge';
@@ -88,10 +92,14 @@ export function App() {
   const [asrEnabled, setAsrEnabled] = useState(false);
   const [saveHistory, setSaveHistory] = useState<boolean | null>(null);
   const [quickPrompts, setQuickPrompts] = useState<PromptPreset[]>([]);
+  const [subtitleSettings, setSubtitleSettings] = useState<SubtitleSettings>(DEFAULT_SETTINGS.subtitle);
+  const [exportSettings, setExportSettings] = useState<ExportSettings>(DEFAULT_SETTINGS.export);
   const [showHistory, setShowHistory] = useState(false);
   const attempted = useRef<string | null>(null);
   const saveHistoryRef = useRef<boolean | null>(saveHistory);
   const storageSaveHistoryRef = useRef<boolean | undefined>(undefined);
+  const liveOverridesRef = useRef<SettingsPatch>({});
+  const settingsRevisionRef = useRef(0);
   const pendingChatActionsRef = useRef<PendingChatAction[]>([]);
   const flushingActionsRef = useRef(false);
   const inFlightChatActionRef = useRef<InFlightChatAction | null>(null);
@@ -106,23 +114,99 @@ export function App() {
     let active = true;
     const onStorage = (changes: Record<string, chrome.storage.StorageChange>) => {
       const nextSettings = changes.settings?.newValue as Partial<Settings> | undefined;
-      const nextSaveHistory = nextSettings?.chat?.saveHistory;
-      if (typeof nextSaveHistory !== 'boolean') return;
-      storageSaveHistoryRef.current = nextSaveHistory;
-      saveHistoryRef.current = nextSaveHistory;
-      setSaveHistory(nextSaveHistory);
+      if (!nextSettings) return;
+
+      settingsRevisionRef.current += 1;
+
+      if (typeof nextSettings.autoFetchOnLoad === 'boolean') {
+        liveOverridesRef.current.autoFetchOnLoad = nextSettings.autoFetchOnLoad;
+        setAutoFetch(nextSettings.autoFetchOnLoad);
+      }
+
+      if (typeof nextSettings.asr?.enabled === 'boolean') {
+        liveOverridesRef.current.asr = {
+          ...liveOverridesRef.current.asr,
+          enabled: nextSettings.asr.enabled,
+        };
+        setAsrEnabled(nextSettings.asr.enabled);
+      }
+
+      const nextSaveHistory = nextSettings.chat?.saveHistory;
+      if (typeof nextSaveHistory === 'boolean') {
+        storageSaveHistoryRef.current = nextSaveHistory;
+        saveHistoryRef.current = nextSaveHistory;
+        liveOverridesRef.current.chat = {
+          ...liveOverridesRef.current.chat,
+          saveHistory: nextSaveHistory,
+        };
+        setSaveHistory(nextSaveHistory);
+      }
+
+      if (Array.isArray(nextSettings.quickPrompts)) {
+        liveOverridesRef.current.quickPrompts = nextSettings.quickPrompts;
+        setQuickPrompts(nextSettings.quickPrompts);
+      }
+
+      if (nextSettings.subtitle) {
+        liveOverridesRef.current.subtitle = {
+          ...liveOverridesRef.current.subtitle,
+          ...nextSettings.subtitle,
+        };
+        setSubtitleSettings((prev) => ({ ...prev, ...nextSettings.subtitle }));
+      }
+
+      if (nextSettings.export) {
+        liveOverridesRef.current.export = {
+          ...liveOverridesRef.current.export,
+          ...nextSettings.export,
+        };
+        setExportSettings((prev) => ({ ...prev, ...nextSettings.export }));
+      }
     };
 
     chrome.storage.local.onChanged.addListener(onStorage);
     void send({ type: 'GET_SETTINGS' })
       .then((settings: Settings) => {
         if (!active) return;
-        setAutoFetch(settings.autoFetchOnLoad);
-        setAsrEnabled(settings.asr.enabled);
+        const overrides = liveOverridesRef.current;
+
+        if (typeof overrides.autoFetchOnLoad === 'boolean') {
+          setAutoFetch(overrides.autoFetchOnLoad);
+        } else {
+          setAutoFetch(settings.autoFetchOnLoad);
+        }
+
+        if (typeof overrides.asr?.enabled === 'boolean') {
+          setAsrEnabled(overrides.asr.enabled);
+        } else {
+          setAsrEnabled(settings.asr.enabled);
+        }
+
         if (storageSaveHistoryRef.current === undefined) {
           setSaveHistory(settings.chat.saveHistory);
         }
-        setQuickPrompts(settings.quickPrompts ?? []);
+
+        if (Array.isArray(overrides.quickPrompts)) {
+          setQuickPrompts(overrides.quickPrompts);
+        } else {
+          setQuickPrompts(settings.quickPrompts ?? []);
+        }
+
+        if (settings.subtitle || overrides.subtitle) {
+          setSubtitleSettings({
+            ...DEFAULT_SETTINGS.subtitle,
+            ...(settings.subtitle ?? {}),
+            ...(overrides.subtitle ?? {}),
+          });
+        }
+
+        if (settings.export || overrides.export) {
+          setExportSettings({
+            ...DEFAULT_SETTINGS.export,
+            ...(settings.export ?? {}),
+            ...(overrides.export ?? {}),
+          });
+        }
       })
       .catch((error: unknown) => {
         if (active) console.error('[vsub] failed to load side panel settings', error);
@@ -511,6 +595,8 @@ export function App() {
           currentMs={state.currentMs}
           onSeek={seek}
           onAskSelection={handleAskSelection}
+          subtitleSettings={subtitleSettings}
+          exportSettings={exportSettings}
         />
       )}
 
@@ -1111,6 +1197,46 @@ function Switch({
 
 type TranscriptExportFormat = 'srt' | 'vtt' | 'txt' | 'md' | 'json' | 'bi-srt' | 'bi-md' | 'bi-txt';
 
+const DEFAULT_FORMAT_MAP: Record<
+  ExportSettings['defaultFormat'],
+  { format: TranscriptExportFormat; label: string; ext: string }
+> = {
+  markdown: { format: 'md', label: 'Markdown', ext: 'MD' },
+  srt: { format: 'srt', label: 'SRT', ext: 'SRT' },
+  vtt: { format: 'vtt', label: 'WebVTT', ext: 'VTT' },
+  txt: { format: 'txt', label: '纯文本', ext: 'TXT' },
+  json: { format: 'json', label: 'JSON', ext: 'JSON' },
+};
+
+const FONT_SIZE_STYLES = {
+  sm: {
+    timestamp: 'text-xs',
+    cueText: 'text-xs',
+    translatedSecondary: 'text-[11px]',
+  },
+  base: {
+    timestamp: 'text-xs',
+    cueText: 'text-sm',
+    translatedSecondary: 'text-xs',
+  },
+  lg: {
+    timestamp: 'text-sm',
+    cueText: 'text-base',
+    translatedSecondary: 'text-sm',
+  },
+} as const;
+
+const TARGET_LANG_NAMES: Record<string, string> = {
+  'zh-CN': '中文',
+  en: 'English',
+  ja: '日本語',
+  ko: '한국어',
+};
+
+function getTargetLangLabel(code: string): string {
+  return TARGET_LANG_NAMES[code] || code;
+}
+
 function ExportTranscriptMenu({
   title,
   video,
@@ -1118,7 +1244,9 @@ function ExportTranscriptMenu({
   cues,
   alignments,
   primaryLang,
-  targetLang,
+  targetLang = 'zh-CN',
+  defaultFormat = 'markdown',
+  includeTimestamps = true,
 }: {
   title?: string;
   video?: VideoInfo | null;
@@ -1127,6 +1255,8 @@ function ExportTranscriptMenu({
   alignments: CueAlignment[];
   primaryLang?: string;
   targetLang?: string;
+  defaultFormat?: ExportSettings['defaultFormat'];
+  includeTimestamps?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -1154,9 +1284,13 @@ function ExportTranscriptMenu({
     setOpen(false);
     if (format === 'srt') downloadFile(exportToSrt(cues), `${safeTitle}.srt`, 'text/plain;charset=utf-8');
     if (format === 'vtt') downloadFile(exportToVtt(cues), `${safeTitle}.vtt`, 'text/vtt;charset=utf-8');
-    if (format === 'txt') downloadFile(exportToTxt(cues), `${safeTitle}.txt`, 'text/plain;charset=utf-8');
+    if (format === 'txt') downloadFile(exportToTxt(cues, includeTimestamps), `${safeTitle}.txt`, 'text/plain;charset=utf-8');
     if (format === 'md') {
-      downloadFile(exportToMarkdown(exportTranscript, { title, url: video?.url }), `${safeTitle}.md`, 'text/markdown;charset=utf-8');
+      downloadFile(
+        exportToMarkdown(exportTranscript, { title, url: video?.url }, includeTimestamps),
+        `${safeTitle}.md`,
+        'text/markdown;charset=utf-8',
+      );
     }
     if (format === 'json') {
       downloadFile(exportToJson({ ...exportTranscript }, { title }), `${safeTitle}.json`, 'application/json;charset=utf-8');
@@ -1165,7 +1299,7 @@ function ExportTranscriptMenu({
       downloadFile(exportBilingualToSrt(alignments), `${safeTitle}.bilingual.srt`, 'text/plain;charset=utf-8');
     }
     if (format === 'bi-txt') {
-      downloadFile(exportBilingualToTxt(alignments, true), `${safeTitle}.bilingual.txt`, 'text/plain;charset=utf-8');
+      downloadFile(exportBilingualToTxt(alignments, includeTimestamps), `${safeTitle}.bilingual.txt`, 'text/plain;charset=utf-8');
     }
     if (format === 'bi-md') {
       const bundle = {
@@ -1173,7 +1307,11 @@ function ExportTranscriptMenu({
         targetLang: targetLang || 'zh-CN',
         alignments,
       };
-      downloadFile(exportBilingualToMarkdown(bundle, { title, url: video?.url }), `${safeTitle}.bilingual.md`, 'text/markdown;charset=utf-8');
+      downloadFile(
+        exportBilingualToMarkdown(bundle, { title, url: video?.url }, includeTimestamps),
+        `${safeTitle}.bilingual.md`,
+        'text/markdown;charset=utf-8',
+      );
     }
   };
 
@@ -1185,30 +1323,47 @@ function ExportTranscriptMenu({
     ['json', 'JSON 数据 (.json)'],
   ];
   const hasTranslation = alignments.some((alignment) => alignment.translatedCue);
+  const defaultMeta = DEFAULT_FORMAT_MAP[defaultFormat] || DEFAULT_FORMAT_MAP.markdown;
 
   return (
-    <div className="relative" ref={menuRef}>
+    <div className="relative inline-flex items-center rounded border border-neutral-200 bg-white dark:border-neutral-700 dark:bg-neutral-800" ref={menuRef}>
+      <button
+        type="button"
+        onClick={() => exportFile(defaultMeta.format)}
+        className="inline-flex items-center gap-1 rounded-l px-1.5 py-0.5 text-xs text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-700 dark:hover:text-white"
+        title={`按默认格式导出 (${defaultMeta.label})`}
+        aria-label={`按默认格式导出 (${defaultMeta.label})`}
+      >
+        <DownloadIcon className="h-3.5 w-3.5" />
+        <span className="text-[11px] font-medium">导出 ({defaultMeta.ext})</span>
+      </button>
       <button
         type="button"
         onClick={() => setOpen(!open)}
-        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-neutral-500"
-        title="导出字幕"
+        className="border-l border-neutral-200 px-1 py-0.5 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-600 dark:border-neutral-700 dark:hover:bg-neutral-700 dark:hover:text-neutral-200"
+        title="更多导出格式"
+        aria-label="更多导出格式"
       >
-        <DownloadIcon className="h-3.5 w-3.5" />
-        <span className="text-[11px]">导出</span>
+        <ChevronRightIcon className={`h-3 w-3 transition-transform ${open ? 'rotate-90' : 'rotate-0'}`} />
       </button>
       {open && (
-        <div className="absolute right-0 top-full z-20 mt-1 w-36 rounded-lg border border-neutral-200 bg-white py-1 shadow-lg dark:border-neutral-700 dark:bg-neutral-800">
-          {options.map(([format, label]) => (
-            <button
-              type="button"
-              key={format}
-              onClick={() => exportFile(format)}
-              className="flex w-full items-center px-3 py-1.5 text-left text-xs hover:bg-neutral-100 dark:hover:bg-neutral-700"
-            >
-              {label}
-            </button>
-          ))}
+        <div className="absolute right-0 top-full z-20 mt-1 w-40 rounded-lg border border-neutral-200 bg-white py-1 shadow-lg dark:border-neutral-700 dark:bg-neutral-800">
+          {options.map(([format, label]) => {
+            const isDefault = format === defaultMeta.format;
+            return (
+              <button
+                type="button"
+                key={format}
+                onClick={() => exportFile(format)}
+                className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs hover:bg-neutral-100 dark:hover:bg-neutral-700 ${
+                  isDefault ? 'font-medium text-blue-600 dark:text-blue-400' : 'text-neutral-700 dark:text-neutral-200'
+                }`}
+              >
+                <span>{label}</span>
+                {isDefault && <span className="text-[10px] text-blue-500">默认</span>}
+              </button>
+            );
+          })}
           {hasTranslation && (
             <>
               <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
@@ -1262,6 +1417,8 @@ function TranscriptPane({
   currentMs,
   onSeek,
   onAskSelection,
+  subtitleSettings = DEFAULT_SETTINGS.subtitle,
+  exportSettings = DEFAULT_SETTINGS.export,
 }: {
   video?: VideoInfo | null;
   title?: string;
@@ -1271,6 +1428,8 @@ function TranscriptPane({
   currentMs: number;
   onSeek: (ms: number) => void;
   onAskSelection?: (text: string) => void;
+  subtitleSettings?: SubtitleSettings;
+  exportSettings?: ExportSettings;
 }) {
   const [query, setQuery] = useState('');
   const [follow, setFollow] = useState(true);
@@ -1281,7 +1440,10 @@ function TranscriptPane({
   const [knowledgeResults, setKnowledgeResults] = useState<Array<KnowledgeChunk & { score: number }>>([]);
   const [knowledgeLoading, setKnowledgeLoading] = useState(false);
   const activeRef = useRef<HTMLButtonElement>(null);
-  const translation = useTranslation(video ?? null, cues);
+  const translation = useTranslation(video ?? null, cues, {
+    targetLang: subtitleSettings.targetLang,
+    bilingual: subtitleSettings.bilingual,
+  });
   const activeIdx = useMemo(() => activeCueIndex(cues, currentMs), [cues, currentMs]);
   const searchResults = useMemo(
     () => (query.trim() ? searchTranscript(cues, query) : null),
@@ -1412,9 +1574,9 @@ function TranscriptPane({
           ) : !translation.translatedTranscript ? (
             <button
               type="button"
-              onClick={() => translation.startTranslate('zh-CN')}
+              onClick={() => translation.startTranslate(subtitleSettings.targetLang)}
               className="inline-flex items-center gap-1 rounded bg-blue-50 px-1.5 py-0.5 text-[11px] font-medium text-blue-600"
-              title="使用当前 AI 模型将字幕翻译为中文"
+              title={`使用当前 AI 模型将字幕翻译为${getTargetLangLabel(subtitleSettings.targetLang)}`}
               disabled={cues.length === 0}
             >
               AI 翻译
@@ -1439,7 +1601,9 @@ function TranscriptPane({
             cues={cues}
             alignments={translation.alignments}
             primaryLang={primaryLang}
-            targetLang="zh-CN"
+            targetLang={subtitleSettings.targetLang}
+            defaultFormat={exportSettings.defaultFormat}
+            includeTimestamps={exportSettings.includeTimestamps}
           />
         </div>
       </div>
@@ -1496,6 +1660,7 @@ function TranscriptPane({
             const isActive = cue.idx === activeIdx;
             const translatedText = translation.alignments[cue.idx]?.translatedCue?.content;
             const matches = searchMap?.get(cue.idx);
+            const sizeStyle = FONT_SIZE_STYLES[subtitleSettings.fontSize] || FONT_SIZE_STYLES.sm;
             return (
               <button
                 type="button"
@@ -1507,16 +1672,18 @@ function TranscriptPane({
                     : 'border-transparent'
                 }`}
                 onClick={() => onSeek(cue.fromMs)}
+                data-cue-idx={cue.idx}
+                data-font-size={subtitleSettings.fontSize}
               >
                 <span
-                  className={`shrink-0 font-mono text-xs ${
+                  className={`shrink-0 font-mono ${sizeStyle.timestamp} ${
                     isActive ? 'font-semibold text-blue-600 dark:text-blue-400' : 'text-neutral-400 dark:text-neutral-500'
                   }`}
                 >
                   {formatTimestamp(cue.fromMs)}
                 </span>
                 <span
-                  className={`flex min-w-0 flex-1 flex-col text-xs leading-relaxed ${
+                  className={`flex min-w-0 flex-1 flex-col ${sizeStyle.cueText} leading-relaxed ${
                     isActive ? 'font-medium text-neutral-900 dark:text-neutral-100' : 'text-neutral-700 dark:text-neutral-300'
                   }`}
                 >
@@ -1526,7 +1693,7 @@ function TranscriptPane({
                     <>
                       <HighlightedText text={cue.content} matchIndices={matches} />
                       {translation.viewMode === 'bilingual' && translatedText && (
-                        <span className="mt-0.5 text-[11px] text-neutral-500">{translatedText}</span>
+                        <span className={`mt-0.5 ${sizeStyle.translatedSecondary} text-neutral-500`}>{translatedText}</span>
                       )}
                     </>
                   )}

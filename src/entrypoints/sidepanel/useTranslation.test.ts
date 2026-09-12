@@ -65,13 +65,15 @@ function transcript(vid: string, content: string): Transcript {
 function HookHarness({
   videoInfo,
   cues,
+  options,
   onValue,
 }: {
   videoInfo: VideoInfo | null;
   cues: Cue[];
+  options?: { targetLang?: string; bilingual?: boolean };
   onValue: (value: UseTranslationReturn) => void;
 }) {
-  const value = useTranslation(videoInfo, cues);
+  const value = useTranslation(videoInfo, cues, options);
   onValue(value);
   return null;
 }
@@ -81,6 +83,7 @@ describe('useTranslation message-port lifecycle', () => {
   let container: HTMLElement;
   let current: UseTranslationReturn | undefined;
   let ports: FakePort[];
+  let sendMessageMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
@@ -90,6 +93,7 @@ describe('useTranslation message-port lifecycle', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 
     ports = [];
+    sendMessageMock = vi.fn(async () => null);
     vi.stubGlobal('chrome', {
       runtime: {
         connect: vi.fn(() => {
@@ -97,7 +101,7 @@ describe('useTranslation message-port lifecycle', () => {
           ports.push(port);
           return port;
         }),
-        sendMessage: vi.fn(async () => null),
+        sendMessage: sendMessageMock,
       },
     });
 
@@ -113,12 +117,16 @@ describe('useTranslation message-port lifecycle', () => {
     vi.unstubAllGlobals();
   });
 
-  async function render(videoInfo: VideoInfo | null) {
+  async function render(
+    videoInfo: VideoInfo | null,
+    options: { targetLang?: string; bilingual?: boolean } = { bilingual: true },
+  ) {
     await act(async () => {
       root.render(
         createElement(HookHarness, {
           videoInfo,
           cues: [cue],
+          options,
           onValue: (value: UseTranslationReturn) => {
             current = value;
           },
@@ -164,6 +172,124 @@ describe('useTranslation message-port lifecycle', () => {
       portB.emit({ type: 'done', transcript: transcript('B', 'valid B') });
     });
     expect(current!.translatedTranscript).toEqual(transcript('B', 'valid B'));
+    expect(current!.viewMode).toBe('bilingual');
+  });
+
+  it('drives translation cache lookup and requests by subtitle.targetLang', async () => {
+    await render(video('A'), { targetLang: 'en', bilingual: false });
+
+    // Stored translation lookup should query 'en'
+    expect(sendMessageMock).toHaveBeenCalledWith({
+      type: 'GET_TRANSLATION',
+      videoRef: { tid: 'youtube', vid: 'A' },
+      targetLang: 'en',
+    });
+
+    // Starting translation should send targetLang: 'en'
+    await act(async () => {
+      current!.startTranslate();
+    });
+    const port = ports[0]!;
+    expect(port.postMessage).toHaveBeenCalledWith({
+      type: 'start',
+      videoRef: { tid: 'youtube', vid: 'A' },
+      cues: [cue],
+      targetLang: 'en',
+    });
+  });
+
+  it('prevents old targetLang translation result from mixing after a language change', async () => {
+    await render(video('A'), { targetLang: 'zh-CN', bilingual: true });
+
+    await act(async () => {
+      current!.startTranslate();
+    });
+    const portZh = ports[0]!;
+    expect(portZh.postMessage).toHaveBeenCalledWith({
+      type: 'start',
+      videoRef: { tid: 'youtube', vid: 'A' },
+      cues: [cue],
+      targetLang: 'zh-CN',
+    });
+
+    // Language switches to Japanese
+    await render(video('A'), { targetLang: 'ja', bilingual: true });
+    expect(portZh.postMessage).toHaveBeenCalledWith({ type: 'abort' });
+    expect(current!.translatedTranscript).toBeNull();
+
+    // Stale delayed event from zh port should be rejected
+    await act(async () => {
+      portZh.emit({ type: 'done', transcript: transcript('A', '旧中文译文') });
+    });
+    expect(current!.translatedTranscript).toBeNull();
+
+    // New translation for ja completes
+    await act(async () => {
+      current!.startTranslate();
+    });
+    const portJa = ports[1]!;
+    expect(portJa.postMessage).toHaveBeenCalledWith({
+      type: 'start',
+      videoRef: { tid: 'youtube', vid: 'A' },
+      cues: [cue],
+      targetLang: 'ja',
+    });
+
+    await act(async () => {
+      portJa.emit({ type: 'done', transcript: transcript('A', '日本語訳') });
+    });
+    expect(current!.translatedTranscript).toEqual(transcript('A', '日本語訳'));
+  });
+
+  it('manages viewMode: defaults to original without translation, uses bilingual setting when translation exists, manual toggle wins per video+lang, setting change updates preference', async () => {
+    // 1. Without translation: defaults to 'original', does NOT auto-start translation
+    await render(video('A'), { bilingual: true });
+    expect(current!.translatedTranscript).toBeNull();
+    expect(current!.viewMode).toBe('original');
+    expect(ports).toHaveLength(0); // no auto-translate port opened
+
+    // 2. Complete translation when bilingual: true -> defaults to 'bilingual'
+    await act(async () => {
+      current!.startTranslate();
+    });
+    const port1 = ports[0]!;
+    await act(async () => {
+      port1.emit({ type: 'done', transcript: transcript('A', '译文 A') });
+    });
+    expect(current!.viewMode).toBe('bilingual');
+
+    // 3. User manually toggles to 'original'
+    await act(async () => {
+      current!.setViewMode('original');
+    });
+    expect(current!.viewMode).toBe('original');
+
+    // 4. Switch to video B: has translation, no manual toggle -> defaults to 'bilingual'
+    await render(video('B'), { bilingual: true });
+    await act(async () => {
+      current!.startTranslate();
+    });
+    const portB = ports[1]!;
+    await act(async () => {
+      portB.emit({ type: 'done', transcript: transcript('B', '译文 B') });
+    });
+    expect(current!.viewMode).toBe('bilingual');
+
+    // 5. Switch back to video A: manual toggle 'original' is preserved for (video A, zh-CN)
+    // Mock stored translation return for video A
+    sendMessageMock.mockImplementation(async (msg: { type: string }) => {
+      if (msg.type === 'GET_TRANSLATION') return transcript('A', '译文 A');
+      return null;
+    });
+    await render(video('A'), { bilingual: true });
+    expect(current!.viewMode).toBe('original');
+
+    // 6. Setting change: bilingual changes to false -> "设置本身变化时应用新偏好"
+    await render(video('A'), { bilingual: false });
+    expect(current!.viewMode).toBe('translation');
+
+    // 7. Setting change back to true -> updates to 'bilingual'
+    await render(video('A'), { bilingual: true });
     expect(current!.viewMode).toBe('bilingual');
   });
 });

@@ -24,6 +24,9 @@ export interface KnowledgeDocument {
   createdAt: number;
   updatedAt: number;
   status: 'indexed' | 'failed';
+  transcriptVersion?: string;
+  lastAttemptedVersion?: string;
+  errorMessage?: string;
 }
 
 export interface KnowledgeChunk {
@@ -137,15 +140,43 @@ export function scoreChunk(chunk: KnowledgeChunk, queryTokens: string[]): number
   return score;
 }
 
+export function computeTranscriptVersion(transcript: Transcript): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x27d4eb2f;
+
+  const update = (str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ code, 0x01000193);
+      h2 = Math.imul(h2 ^ ((code >> 8) | (code << 8)), 0x5bd1e995);
+    }
+  };
+
+  update(transcript.lang);
+  update(transcript.source);
+  update(String(transcript.cues.length));
+
+  for (let i = 0; i < transcript.cues.length; i++) {
+    const cue = transcript.cues[i]!;
+    update(`${cue.idx}:${cue.fromMs}-${cue.toMs}:${cue.content};`);
+  }
+
+  const hex1 = (h1 >>> 0).toString(16).padStart(8, '0');
+  const hex2 = (h2 >>> 0).toString(16).padStart(8, '0');
+  return `v1_${transcript.lang}_${transcript.cues.length}_${hex1}${hex2}`;
+}
+
 export async function indexVideoTranscript(
   video: VideoRef,
   title: string,
   transcript: Transcript,
   url?: string,
+  options?: { transcriptVersion?: string },
 ): Promise<KnowledgeDocument> {
   return serializeKnowledgeMutation(async () => {
     const vKey = makeVideoKey(video.tid, video.vid);
     const docId = `doc_${vKey}`;
+    const transcriptVersion = options?.transcriptVersion ?? computeTranscriptVersion(transcript);
 
     // Chunking is intentionally performed before opening the write transaction.
     const chunks = chunkTranscript(docId, vKey, title, transcript.cues);
@@ -174,6 +205,9 @@ export async function indexVideoTranscript(
                 createdAt: existing?.createdAt ?? now,
                 updatedAt: now,
                 status: 'indexed',
+                transcriptVersion,
+                errorMessage: undefined,
+                lastAttemptedVersion: undefined,
               };
 
               deleteChunksInTransaction(
@@ -196,8 +230,78 @@ export async function indexVideoTranscript(
               fail(error);
             }
           };
+          existingRequest.onerror = () => fail(existingRequest.error);
         } catch (error) {
           fail(error);
+        }
+      },
+    );
+  });
+}
+
+export async function recordKnowledgeFailure(
+  video: VideoRef,
+  title: string,
+  error: unknown,
+  transcriptVersion?: string,
+  url?: string,
+): Promise<KnowledgeDocument> {
+  return serializeKnowledgeMutation(async () => {
+    const vKey = makeVideoKey(video.tid, video.vid);
+    const docId = `doc_${vKey}`;
+    const now = Date.now();
+    const errorMessage = error instanceof Error ? error.message : String(error);
+
+    return dbTransaction<KnowledgeDocument>(
+      [STORES.knowledgeDocuments],
+      'readwrite',
+      (transaction, complete, fail) => {
+        try {
+          const documents = transaction.objectStore(STORES.knowledgeDocuments);
+          const existingRequest = documents.get(docId);
+
+          existingRequest.onsuccess = () => {
+            try {
+              const existing = existingRequest.result as KnowledgeDocument | undefined;
+
+              // If document is already successfully indexed, preserve its indexed status,
+              // version, and cue/chunk counts. Record the attempted version and error
+              // without corrupting searchable state.
+              if (existing && existing.status === 'indexed') {
+                const doc: KnowledgeDocument = {
+                  ...existing,
+                  lastAttemptedVersion: transcriptVersion,
+                  errorMessage,
+                };
+                documents.put(doc);
+                complete(doc);
+                return;
+              }
+
+              // Otherwise (no prior index, or prior index was already failed):
+              const doc: KnowledgeDocument = {
+                id: docId,
+                videoKey: vKey,
+                title,
+                url,
+                lang: existing?.lang,
+                cuesCount: existing?.cuesCount ?? 0,
+                chunksCount: existing?.chunksCount ?? 0,
+                createdAt: existing?.createdAt ?? now,
+                updatedAt: now,
+                status: 'failed',
+                transcriptVersion,
+                errorMessage,
+              };
+              documents.put(doc);
+              complete(doc);
+            } catch (putErr) {
+              fail(putErr);
+            }
+          };
+          existingRequest.onerror = () => fail(existingRequest.error);
+        } catch (txErr) {
+          fail(txErr);
         }
       },
     );

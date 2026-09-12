@@ -47,6 +47,7 @@ export type Request =
   | { type: 'SEARCH_KNOWLEDGE'; query: string; limit?: number }
   | { type: 'GET_STORAGE_USAGE' }
   | { type: 'CLEAR_STORAGE_DATA'; target: 'transcripts' | 'conversations' | 'knowledge' | 'all' }
+  | { type: 'GET_AUTO_INDEX_STATUS'; videoKey: string }
   /** MCP, all from the options page. */
   | { type: 'MCP_CONNECT'; server: McpServer }
   | { type: 'MCP_TEST'; server: McpServer }
@@ -66,10 +67,31 @@ export type Request =
    */
   | { type: 'CAPTURE_FRAME'; tabId: number; allowPageShot?: boolean };
 
+export interface AutoIndexStatus {
+  videoKey: string;
+  status: 'idle' | 'indexing' | 'indexed' | 'skipped' | 'failed';
+  version?: string;
+  updatedAt?: number;
+  error?: string;
+  reason?: string;
+}
+
 export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
   ? VideoState
   : R extends 'FETCH_TRANSCRIPT'
-    ? { ok: true; transcript: Transcript } | { ok: false; reason: FetchFailure }
+    ?
+        | {
+            ok: true;
+            transcript: Transcript;
+            autoIndex?: {
+              ok: boolean;
+              status: 'indexed' | 'skipped' | 'failed';
+              version?: string;
+              error?: string;
+              reason?: string;
+            };
+          }
+        | { ok: false; reason: FetchFailure }
     : R extends 'GET_SETTINGS' | 'UPDATE_SETTINGS'
       ? Settings
       : R extends 'SET_SETTINGS' | 'SEEK' | 'CS_SEEK' | 'DELETE_CONVERSATION'
@@ -98,6 +120,8 @@ export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
                               ? StorageUsageInfo
                               : R extends 'CLEAR_STORAGE_DATA'
                                 ? { ok: true } | { ok: false; error: string }
+                                : R extends 'GET_AUTO_INDEX_STATUS'
+                                  ? { ok: true; status: AutoIndexStatus } | { ok: false; error: string }
                                 : R extends 'MCP_STATUS'
                                   ? McpStatus
                                   : R extends 'MCP_CONNECT' | 'MCP_TEST'

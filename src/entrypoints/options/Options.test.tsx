@@ -297,4 +297,75 @@ describe("Options component navigation and behaviors", () => {
     expect(errorAlert.children).toContain("清理失败：");
     expect(errorAlert.children).toContain("知识库正忙");
   });
+
+  it("modifies subtitle and export settings and submits them on save with clear scope descriptions", async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Options />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Navigate to sessions panel (会话与字幕及导出)
+    const sessionsTab = renderer.root.findAll((node) => node.props.role === "tab").find((t) => t.props.id === "tab-sessions");
+    await act(async () => {
+      sessionsTab?.props.onClick();
+    });
+
+    // Verify scope descriptions are rendered
+    const allText = JSON.stringify(renderer.toJSON());
+    expect(allText).toContain("驱动 AI 翻译请求与译文缓存匹配");
+    expect(allText).toContain("实时改变侧栏字幕正文及译文字号");
+    expect(allText).toContain("导出入口提供明确的默认格式快捷操作");
+    expect(allText).toContain("应用于字幕 TXT、Markdown 及双语版本；SRT/VTT 必须保留时轴");
+
+    // Toggle bilingual checkbox
+    const bilingualSpan = renderer.root.findAllByType("span").find((s) => s.props.children === "默认双语字幕");
+    const bilingualCheckbox = bilingualSpan?.parent?.findByType("input");
+    await act(async () => {
+      bilingualCheckbox?.props.onChange({ target: { checked: true } });
+    });
+
+    // Change target language to Japanese
+    const targetLangSelect = renderer.root.findAllByType("select").find((s) => s.props.value === "zh-CN");
+    await act(async () => {
+      targetLangSelect?.props.onChange({ target: { value: "ja" } });
+    });
+
+    // Change fontSize to lg
+    const fontSizeSelect = renderer.root.findAllByType("select").find((s) => s.props.value === "sm");
+    await act(async () => {
+      fontSizeSelect?.props.onChange({ target: { value: "lg" } });
+    });
+
+    // Change default export format to SRT
+    const exportFormatSelect = renderer.root.findAllByType("select").find((s) => s.props.value === "markdown");
+    await act(async () => {
+      exportFormatSelect?.props.onChange({ target: { value: "srt" } });
+    });
+
+    // Toggle includeTimestamps to false
+    const tsSpan = renderer.root.findAllByType("span").find((s) => s.props.children === "导出时包含时间戳");
+    const tsCheckbox = tsSpan?.parent?.findByType("input");
+    await act(async () => {
+      tsCheckbox?.props.onChange({ target: { checked: false } });
+    });
+
+    // Click Save
+    const saveButton = renderer.root.findAllByType("button").find((b) => b.props.children === "保存设置");
+    await act(async () => {
+      saveButton?.props.onClick();
+      await Promise.resolve();
+    });
+
+    const setCalls = send.mock.calls.filter(([m]) => m.type === "SET_SETTINGS");
+    expect(setCalls).toHaveLength(1);
+    const saved: Settings = setCalls[0]![0].settings;
+    expect(saved.subtitle.bilingual).toBe(true);
+    expect(saved.subtitle.targetLang).toBe("ja");
+    expect(saved.subtitle.fontSize).toBe("lg");
+    expect(saved.export.defaultFormat).toBe("srt");
+    expect(saved.export.includeTimestamps).toBe(false);
+  });
 });

@@ -43,6 +43,15 @@ import {
 } from '@/core/repositories/knowledge';
 import { batchTranslate } from '@/core/translation';
 import { capture, clearSniffedPayloads, recordSniffedPayload } from '@/capture';
+import {
+  autoIndexTranscript,
+  clearAutoIndexStatus,
+  getAutoIndexStatus,
+  recordManualIndexSuccess,
+  resetAutoIndexStateForTesting,
+  trackPendingAutoIndex,
+  waitForPendingAutoIndex,
+} from '@/core/auto-index';
 import { dynamicExtraMatches, injectionMatches, SUPPORTED_MATCHES } from '@/core/sites';
 import { runTurn, summarize } from '@/llm/agent';
 import { repairHistory, trimHistory } from '@/llm/history';
@@ -150,6 +159,7 @@ const RESULT_SHAPED_REQUESTS = new Set<string>([
   'INDEX_TRANSCRIPT',
   'DELETE_KNOWLEDGE_DOCUMENT',
   'CLEAR_STORAGE_DATA',
+  'GET_AUTO_INDEX_STATUS',
   'MCP_CONNECT',
   'MCP_TEST',
   'MCP_DISCONNECT',
@@ -287,7 +297,20 @@ export async function handleMessage(
 
       if (!message.force) {
         const cached = await loadTranscript(page.tid, page.vid);
-        if (cached) return { ok: true, transcript: cached };
+        if (cached) {
+          let autoIndexOutcome;
+          try {
+            autoIndexOutcome = await autoIndexTranscript({
+              video: { tid: page.tid, vid: page.vid },
+              title: page.title || '未命名视频',
+              url: page.url,
+              transcript: cached,
+            });
+          } catch (autoIndexErr) {
+            console.error('[vsub] auto-index cache hit failed', autoIndexErr);
+          }
+          return { ok: true, transcript: cached, autoIndex: autoIndexOutcome };
+        }
       }
 
       const settings = await getSettings();
@@ -313,6 +336,19 @@ export async function handleMessage(
         } catch (error: unknown) {
           console.error('[vsub] could not mirror the transcript into IndexedDB', error);
         }
+
+        let autoIndexOutcome;
+        try {
+          autoIndexOutcome = await autoIndexTranscript({
+            video: { tid: page.tid, vid: page.vid },
+            title: page.title || stored?.title || '未命名视频',
+            url: page.url || stored?.url,
+            transcript: result.transcript,
+          });
+        } catch (autoIndexErr) {
+          console.error('[vsub] auto-index capture failed', autoIndexErr);
+        }
+        return { ...result, autoIndex: autoIndexOutcome };
       }
       return result;
     }
@@ -423,6 +459,8 @@ export async function handleMessage(
           message.transcript,
           message.url,
         );
+        const vKey = `${message.video.tid}:${message.video.vid}`;
+        recordManualIndexSuccess(vKey, document);
         return { ok: true, document };
       } catch (error: unknown) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -434,7 +472,19 @@ export async function handleMessage(
 
     case 'DELETE_KNOWLEDGE_DOCUMENT':
       await deleteKnowledgeDocument(message.documentId);
+      if (message.documentId.startsWith('doc_')) {
+        clearAutoIndexStatus(message.documentId.slice(4));
+      }
       return { ok: true };
+
+    case 'GET_AUTO_INDEX_STATUS': {
+      try {
+        const status = await getAutoIndexStatus(message.videoKey);
+        return { ok: true, status };
+      } catch (error: unknown) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    }
 
     case 'SEARCH_KNOWLEDGE':
       return searchKnowledgeChunks(message.query, message.limit);
@@ -505,6 +555,7 @@ export async function clearStorageData(
 
     if (target === 'knowledge' || target === 'all') {
       operations.push(clearKnowledgeBase());
+      resetAutoIndexStateForTesting();
     }
 
     const results = await Promise.allSettled(operations);
@@ -756,7 +807,48 @@ export function attachAsrPort(port: chrome.runtime.Port): void {
               if (event.type === 'done') {
                 if (!hasSavedTranscriptForRun.has(runId)) {
                   hasSavedTranscriptForRun.add(runId);
-                  void saveTranscript(event.transcript);
+                  const runTask = (async () => {
+                    let p1: unknown;
+                    try {
+                      p1 = saveTranscript(event.transcript);
+                      const p2 = saveTranscriptToDB(event.transcript);
+                      if (p1 && typeof (p1 as Promise<unknown>).then === 'function') await p1;
+                      if (p2 && typeof (p2 as Promise<unknown>).then === 'function') await p2;
+                    } catch (saveError) {
+                      if (activeRunId === runId) activeRunId = null;
+                      if (flushingRunId === runId) flushingRunId = null;
+                      emitPortMessage({
+                        type: 'error',
+                        message: `保存转录结果失败: ${saveError instanceof Error ? saveError.message : String(saveError)}`,
+                      });
+                      return;
+                    }
+
+                    // After durable transcript persistence succeeds, await autoIndexTranscript as explicitly
+                    // nonfatal BEFORE emitting success done.
+                    try {
+                      if (settings?.knowledgeBase?.autoIndex || (p1 && typeof (p1 as Promise<unknown>).then === 'function')) {
+                        const currentSettings = await getSettings();
+                        if (currentSettings?.knowledgeBase?.autoIndex) {
+                          await autoIndexTranscript({
+                            video: { tid: event.transcript.tid, vid: event.transcript.vid },
+                            title: page.title || '未命名视频',
+                            url: page.url,
+                            transcript: event.transcript,
+                          });
+                        }
+                      }
+                    } catch (indexError) {
+                      console.error('[vsub] ASR autoIndex failed', indexError);
+                    }
+
+                    if (activeRunId === runId) activeRunId = null;
+                    if (flushingRunId === runId) flushingRunId = null;
+
+                    emitPortMessage(event);
+                  })();
+                  trackPendingAutoIndex(runTask);
+                  return;
                 }
               }
 
@@ -1254,3 +1346,13 @@ async function runCommand(
     await persistTerminal('failed');
   }
 }
+
+export {
+  autoIndexTranscript,
+  clearAutoIndexStatus,
+  getAutoIndexStatus,
+  recordManualIndexSuccess,
+  resetAutoIndexStateForTesting,
+  trackPendingAutoIndex,
+  waitForPendingAutoIndex,
+};

@@ -782,18 +782,26 @@ export function Options() {
               <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
                 字幕设置
               </h3>
-              <label className="flex cursor-pointer items-center gap-2 text-xs">
-                <input
-                  type="checkbox"
-                  checked={settings.subtitle.bilingual}
-                  onChange={(event) =>
-                    update({ subtitle: { ...settings.subtitle, bilingual: event.target.checked } })
-                  }
-                />
-                <span>显示双语字幕</span>
-              </label>
+              <div className="space-y-1">
+                <label className="flex cursor-pointer items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={settings.subtitle.bilingual}
+                    onChange={(event) =>
+                      update({ subtitle: { ...settings.subtitle, bilingual: event.target.checked } })
+                    }
+                  />
+                  <span className="font-medium">默认双语字幕</span>
+                </label>
+                <p className="pl-5 text-[11px] leading-relaxed text-neutral-400 dark:text-neutral-500">
+                  有有效译文时默认以双语对照展示；在面板中手动切换后，当前视频与语言内保留选择；无译文时显示原文，不自动发起付费翻译。
+                </p>
+              </div>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <Field label="字幕翻译目标语言">
+                <Field
+                  label="字幕翻译目标语言"
+                  hint="驱动 AI 翻译请求与译文缓存匹配，同时作为导出时的目标语言标注。"
+                >
                   <select
                     className={inputClass}
                     value={settings.subtitle.targetLang}
@@ -801,13 +809,16 @@ export function Options() {
                       update({ subtitle: { ...settings.subtitle, targetLang: event.target.value } })
                     }
                   >
-                    <option value="zh-CN">中文</option>
-                    <option value="en">English</option>
-                    <option value="ja">日本語</option>
-                    <option value="ko">한국어</option>
+                    <option value="zh-CN">中文 (zh-CN)</option>
+                    <option value="en">English (en)</option>
+                    <option value="ja">日本語 (ja)</option>
+                    <option value="ko">한국어 (ko)</option>
                   </select>
                 </Field>
-                <Field label="字幕字号">
+                <Field
+                  label="字幕字号"
+                  hint="实时改变侧栏字幕正文及译文字号（小 / 中 / 大），保持排版可读。"
+                >
                   <select
                     className={inputClass}
                     value={settings.subtitle.fontSize}
@@ -820,9 +831,9 @@ export function Options() {
                       })
                     }
                   >
-                    <option value="sm">小</option>
-                    <option value="base">中</option>
-                    <option value="lg">大</option>
+                    <option value="sm">小 (sm)</option>
+                    <option value="base">中 (base)</option>
+                    <option value="lg">大 (lg)</option>
                   </select>
                 </Field>
               </div>
@@ -834,7 +845,10 @@ export function Options() {
                 导出与知识库
               </h3>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <Field label="默认导出格式">
+                <Field
+                  label="默认导出格式"
+                  hint="导出入口提供明确的默认格式快捷操作，同时保留其他格式选择。"
+                >
                   <select
                     className={inputClass}
                     value={settings.export.defaultFormat}
@@ -854,31 +868,41 @@ export function Options() {
                     <option value="json">JSON 结构数据 (.json)</option>
                   </select>
                 </Field>
-                <div className="flex items-end pb-1.5">
-                  <label className="flex cursor-pointer items-center gap-2 text-xs">
-                    <input
-                      type="checkbox"
-                      checked={settings.export.includeTimestamps}
-                      onChange={(event) =>
-                        update({ export: { ...settings.export, includeTimestamps: event.target.checked } })
-                      }
-                    />
-                    <span>导出时包含时间戳</span>
-                  </label>
+                <div className="space-y-1 pt-1 sm:pt-0">
+                  <Field
+                    label="时间戳设置"
+                    hint="应用于字幕 TXT、Markdown 及双语版本；SRT/VTT 必须保留时轴，JSON 保留结构化时间字段。"
+                  >
+                    <label className="flex cursor-pointer items-center gap-2 pt-1 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={settings.export.includeTimestamps}
+                        onChange={(event) =>
+                          update({ export: { ...settings.export, includeTimestamps: event.target.checked } })
+                        }
+                      />
+                      <span>导出时包含时间戳</span>
+                    </label>
+                  </Field>
                 </div>
               </div>
-              <label className="flex cursor-pointer items-center gap-2 pt-1 text-xs">
-                <input
-                  type="checkbox"
-                  checked={settings.knowledgeBase.autoIndex}
-                  onChange={(event) =>
-                    update({
-                      knowledgeBase: { ...settings.knowledgeBase, autoIndex: event.target.checked },
-                    })
-                  }
-                />
-                <span>获取字幕后自动建立个人知识库索引</span>
-              </label>
+              <div className="space-y-1 pt-1">
+                <label className="flex cursor-pointer items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={settings.knowledgeBase.autoIndex}
+                    onChange={(event) =>
+                      update({
+                        knowledgeBase: { ...settings.knowledgeBase, autoIndex: event.target.checked },
+                      })
+                    }
+                  />
+                  <span className="font-medium">获取字幕后自动建立个人知识库索引</span>
+                </label>
+                <p className="pl-5 text-[11px] leading-relaxed text-neutral-400 dark:text-neutral-500">
+                  在原始字幕成功获取或 ASR 最终成功落库后自动入库；关闭时保留手动存库。
+                </p>
+              </div>
             </div>
           </section>
 

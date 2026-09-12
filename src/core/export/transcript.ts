@@ -71,6 +71,7 @@ export function exportToTxt(cues: Cue[], includeTimestamps = true): string {
 export function exportToMarkdown(
   transcript: { cues: Cue[]; lang?: string; fetchedAt?: number },
   videoMeta?: { title?: string; url?: string },
+  includeTimestamps = true,
 ): string {
   const lines: string[] = [];
   lines.push(`# ${videoMeta?.title || '视频字幕'}`);
@@ -84,14 +85,18 @@ export function exportToMarkdown(
   lines.push('');
 
   for (const cue of transcript.cues) {
-    lines.push(`- **\`${formatTimestamp(cue.fromMs)}\`** ${cue.content}`);
+    if (includeTimestamps) {
+      lines.push(`- **\`${formatTimestamp(cue.fromMs)}\`** ${cue.content}`);
+    } else {
+      lines.push(`- ${cue.content}`);
+    }
   }
 
   return lines.join('\n');
 }
 
 export function exportToJson(
-  transcript: { cues: Cue[]; [key: string]: unknown },
+  transcript: { cues: Cue[] } & object,
   meta?: Record<string, unknown>,
 ): string {
   return JSON.stringify({ ...transcript, ...meta }, null, 2);
@@ -140,6 +145,7 @@ export function exportBilingualToTxt(alignments: CueAlignment[], includeTimestam
 export function exportBilingualToMarkdown(
   bundle: TranscriptBundle,
   videoMeta?: { title?: string; url?: string },
+  includeTimestamps = true,
 ): string {
   const lines: string[] = [];
   lines.push(`# ${videoMeta?.title || '双语视频字幕'}`);
@@ -153,10 +159,17 @@ export function exportBilingualToMarkdown(
 
   const alignments = bundle.alignments || [];
   for (const align of alignments) {
-    lines.push(`- **\`${formatTimestamp(align.originalCue.fromMs)}\`**`);
-    lines.push(`  - **[${origLang}]** ${align.originalCue.content}`);
-    if (align.translatedCue) {
-      lines.push(`  - **[${transLang}]** ${align.translatedCue.content}`);
+    if (includeTimestamps) {
+      lines.push(`- **\`${formatTimestamp(align.originalCue.fromMs)}\`**`);
+      lines.push(`  - **[${origLang}]** ${align.originalCue.content}`);
+      if (align.translatedCue) {
+        lines.push(`  - **[${transLang}]** ${align.translatedCue.content}`);
+      }
+    } else {
+      lines.push(`- **[${origLang}]** ${align.originalCue.content}`);
+      if (align.translatedCue) {
+        lines.push(`  - **[${transLang}]** ${align.translatedCue.content}`);
+      }
     }
   }
 
