@@ -319,14 +319,14 @@ export function App() {
   const hasVideo = state.video != null;
 
   useEffect(() => {
-    const vid = state.video?.vid;
     // Do not mark a video attempted until a usable tab id exists. A failure
     // also stops this effect, allowing the user to retry explicitly.
-    if (!autoFetch || !vid || tabId == null || state.transcript || loading || failure) return;
-    if (attempted.current === vid) return;
-    attempted.current = vid;
+    if (!autoFetch || !videoKey || tabId == null || state.transcript || loading || failure) return;
+    const attemptKey = `${tabId}:${videoKey}`;
+    if (attempted.current === attemptKey) return;
+    attempted.current = attemptKey;
     void fetchTranscript();
-  }, [autoFetch, failure, fetchTranscript, loading, state.transcript, state.video?.vid, tabId]);
+  }, [autoFetch, failure, fetchTranscript, loading, state.transcript, tabId, videoKey]);
 
   const handleAskSelection = (text: string) => {
     setTab('chat');

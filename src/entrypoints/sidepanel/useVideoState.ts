@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { send, type FetchFailure, type VideoState } from '@/core/messaging';
+import { videoKey, type Tid } from '@/core/transcript';
+
+interface FetchRequestIdentity {
+  tabId: number;
+  key: string;
+  seq: number;
+}
+
+interface FailedIdentity {
+  tabId: number;
+  key: string;
+}
 
 /**
  * Tracks the active tab's video, transcript, and playback position.
@@ -14,10 +26,27 @@ export function useVideoState() {
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState<FetchFailure | null>(null);
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      activeFetchRef.current = null;
+    };
+  }, []);
+
   // Refreshes and transcript fetches race: a refresh started before a fetch
   // completed would otherwise resolve afterwards and overwrite the transcript
   // it knows nothing about with a stale null. Only the newest refresh wins.
   const refreshSeq = useRef(0);
+
+  // Transcript fetch requests sequence and active identity tracking.
+  const fetchSeq = useRef(0);
+  const activeFetchRef = useRef<FetchRequestIdentity | null>(null);
+
+  // Incremented on every committed tab or full-video identity change.
+  // Pending probes checking this generation will safely drop stale results.
+  const pollGenerationRef = useRef(0);
 
   // Lets async callbacks read the current video without taking it as a
   // dependency, which would rebuild them on every playback tick.
@@ -36,13 +65,13 @@ export function useVideoState() {
   // script directly exists to avoid.
   const promotingRef = useRef(false);
 
-  // And a cap per video id. If the worker's own `probe` keeps answering null
+  // And a cap per video key. If the worker's own `probe` keeps answering null
   // for a page where the content script does see a video, the ids never agree
   // and the guard above alone would still allow one refresh per second for as
   // long as the panel is open. A few attempts is enough to cover a slow start;
   // after that, wait for a real tab event.
-  const promotionAttemptsRef = useRef<{ vid: string | null; count: number }>({
-    vid: null,
+  const promotionAttemptsRef = useRef<{ key: string | null; count: number }>({
+    key: null,
     count: 0,
   });
   const MAX_PROMOTION_ATTEMPTS = 3;
@@ -52,9 +81,18 @@ export function useVideoState() {
   const tabIdRef = useRef<number | null>(null);
   tabIdRef.current = tabId;
 
-  // Which video the current `failure` describes, so it can be retired when we
-  // move to a different one.
-  const failedVid = useRef<string | null>(null);
+  // Which tab and video the current `failure` describes, so it is strictly bound
+  // to its identity and cleared on any tab or video crossing.
+  const failedIdentity = useRef<FailedIdentity | null>(null);
+
+  const isRequestCurrent = (req: FetchRequestIdentity): boolean => {
+    if (!mountedRef.current) return false;
+    if (tabIdRef.current !== req.tabId) return false;
+    const currentKey = stateRef.current.video ? videoKey(stateRef.current.video) : null;
+    if (currentKey !== req.key) return false;
+    if (activeFetchRef.current?.seq !== req.seq) return false;
+    return true;
+  };
 
   const refresh = useCallback(async () => {
     const seq = ++refreshSeq.current;
@@ -72,62 +110,84 @@ export function useVideoState() {
       console.error('[vsub] could not read the video state', error);
       return;
     }
-    if (seq !== refreshSeq.current) return;
+    if (!mountedRef.current || seq !== refreshSeq.current) return;
 
-    setTabId(tab?.id ?? null);
+    const nextTabId = tab?.id ?? null;
+    const prevTabId = tabIdRef.current;
+    const prevKey = stateRef.current.video ? videoKey(stateRef.current.video) : null;
+    const nextKey = next.video ? videoKey(next.video) : null;
+    const identityChanged = prevTabId !== nextTabId || prevKey !== nextKey;
 
-    // A failure belongs to the video that produced it. Carrying it across a
-    // navigation shows a warning about the wrong video, and — because the
-    // auto-fetch effect bails while a failure is set — silently disables
-    // auto-fetch for the rest of the session.
-    const nextVid = next.video?.vid ?? null;
-    if (nextVid !== failedVid.current) {
-      failedVid.current = null;
+    setTabId(nextTabId);
+    tabIdRef.current = nextTabId;
+
+    if (identityChanged) {
+      pollGenerationRef.current++;
+      fetchSeq.current++;
+      activeFetchRef.current = null;
+      setLoading(false);
+      failedIdentity.current = null;
+      setFailure(null);
+    } else if (
+      !nextKey ||
+      failedIdentity.current?.tabId !== nextTabId ||
+      failedIdentity.current?.key !== nextKey
+    ) {
+      failedIdentity.current = null;
       setFailure(null);
     }
 
-    setState((prev) => {
-      // A transcript already in hand beats a null from the worker: the fetch
-      // that produced it may not have been persisted when this call was made.
-      const sameVideo = prev.video?.vid === next.video?.vid;
-      return {
-        ...next,
-        transcript: next.transcript ?? (sameVideo ? prev.transcript : null),
-      };
-    });
+    const sameVideo = prevKey !== null && prevKey === nextKey;
+    const resolvedState: VideoState = {
+      ...next,
+      transcript: next.transcript ?? (sameVideo ? stateRef.current.transcript : null),
+    };
+    stateRef.current = resolvedState;
+    setState(resolvedState);
   }, []);
   refreshRef.current = refresh;
 
   const fetchTranscript = useCallback(
     async (force = false) => {
-      if (tabId == null) return;
-      // Read before the await: a navigation during the request would otherwise
-      // pin the failure to whatever video is showing when it returns, and the
-      // auto-fetch effect bails while a failure is set — so the *new* video
-      // would silently never be fetched.
-      const requestedVid = stateRef.current.video?.vid ?? null;
+      const currentTab = tabIdRef.current;
+      const currentVideo = stateRef.current.video;
+      if (currentTab == null || !currentVideo) return;
+      const currentKey = videoKey(currentVideo);
+
+      const seq = ++fetchSeq.current;
+      const reqId: FetchRequestIdentity = { tabId: currentTab, key: currentKey, seq };
+      activeFetchRef.current = reqId;
+
       setLoading(true);
       setFailure(null);
       try {
-        const result = await send({ type: 'FETCH_TRANSCRIPT', tabId, force });
+        const result = await send({ type: 'FETCH_TRANSCRIPT', tabId: currentTab, force });
+        if (!isRequestCurrent(reqId)) return;
+
         if (result.ok) {
-          setState((prev) => ({ ...prev, transcript: result.transcript }));
+          if (result.transcript && videoKey(result.transcript) === reqId.key) {
+            setState((prev) => ({ ...prev, transcript: result.transcript }));
+          }
         } else {
-          failedVid.current = requestedVid;
+          failedIdentity.current = { tabId: reqId.tabId, key: reqId.key };
           // A handler that threw answers without a reason. Treat that as a
           // network error rather than `undefined`, which rendered an empty
           // warning box and told the user nothing at all.
           setFailure(result.reason ?? 'network-error');
         }
       } catch (error) {
-        failedVid.current = requestedVid;
+        if (!isRequestCurrent(reqId)) return;
+        failedIdentity.current = { tabId: reqId.tabId, key: reqId.key };
         setFailure('network-error');
         console.error('[vsub] fetching the transcript failed', error);
       } finally {
-        setLoading(false);
+        if (isRequestCurrent(reqId)) {
+          setLoading(false);
+          activeFetchRef.current = null;
+        }
       }
     },
-    [tabId],
+    [],
   );
 
   const seek = useCallback(
@@ -172,11 +232,17 @@ export function useVideoState() {
   // every tick.
   useEffect(() => {
     if (tabId == null) return;
+    let active = true;
     const timer = setInterval(async () => {
+      const probeGen = pollGenerationRef.current;
+      const probeTabId = tabId;
       try {
-        const page = (await chrome.tabs.sendMessage(tabId, { type: 'CS_PROBE_VIDEO' })) as
-          | { vid: string; currentMs: number }
+        const page = (await chrome.tabs.sendMessage(probeTabId, { type: 'CS_PROBE_VIDEO' })) as
+          | { vid: string; currentMs: number; tid?: Tid }
           | null;
+        if (!active || !mountedRef.current) return;
+        if (tabIdRef.current !== probeTabId) return;
+        if (pollGenerationRef.current !== probeGen) return;
         if (!page) return;
 
         // Position first, and unconditionally. Both guards below `return`, so
@@ -191,12 +257,16 @@ export function useVideoState() {
         // "此标签页没有视频" and auto-fetch never armed until the user
         // switched tabs and back. This poll is already making the call that
         // settles it, so use the answer.
-        if (stateRef.current.video?.vid !== page.vid) {
+        const currentVideo = stateRef.current.video;
+        const pageKey = page.tid ? videoKey(page.tid, page.vid) : page.vid;
+        const currentKey = currentVideo ? (page.tid ? videoKey(currentVideo) : currentVideo.vid) : null;
+
+        if (currentKey !== pageKey) {
           if (promotingRef.current) return;
 
           const attempts = promotionAttemptsRef.current;
-          if (attempts.vid !== page.vid) {
-            attempts.vid = page.vid;
+          if (attempts.key !== pageKey) {
+            attempts.key = pageKey;
             attempts.count = 0;
           }
           if (attempts.count >= MAX_PROMOTION_ATTEMPTS) return;
@@ -216,12 +286,15 @@ export function useVideoState() {
         }
 
         // The ids agree, so a later mismatch is a genuinely new video.
-        promotionAttemptsRef.current = { vid: null, count: 0 };
+        promotionAttemptsRef.current = { key: null, count: 0 };
       } catch {
         // Tab navigated away or has no content script; `refresh` recovers.
       }
     }, 1000);
-    return () => clearInterval(timer);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
   }, [tabId]);
 
   return { tabId, state, loading, failure, refresh, fetchTranscript, seek };
