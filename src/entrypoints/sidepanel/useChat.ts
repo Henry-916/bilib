@@ -43,6 +43,10 @@ export interface ChatEntry {
  */
 export function useChat(sessionId?: string | null, tabId?: number | null) {
   const portRef = useRef<chrome.runtime.Port | null>(null);
+  // Read by the reconnect path, which has to re-attach without re-running the
+  // effect that owns the port every time the active tab changes.
+  const tabIdRef = useRef<number | null>(tabId ?? null);
+  tabIdRef.current = tabId ?? null;
   const streamingRef = useRef(false);
   const activeSessionRef = useRef<string | null>(sessionId ?? null);
   const restorationGenerationRef = useRef(0);
@@ -136,15 +140,55 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
     return true;
   }, []);
 
+  // Installed by the port effect below; reconnects on demand.
+  const reconnectRef = useRef<() => chrome.runtime.Port | null>(() => null);
+
+  /**
+   * Returns false when the command could not be delivered.
+   *
+   * Reconnects on demand rather than reporting a dead port. Optional chaining
+   * used to swallow the failure entirely, so after a single service-worker
+   * eviction every send, abort and confirm vanished and the panel sat on
+   * "正在思考…" forever with nothing in the console.
+   *
+   * On demand, and not on a timer: Chrome terminates a worker holding an open
+   * port after about five minutes, and an eager retry loop would immediately
+   * wake it again — keeping the worker alive for as long as the panel is open,
+   * which is the very thing the direct content-script poll avoids.
+   */
   const post = useCallback((command: ChatPortCommand) => {
-    portRef.current?.postMessage(command);
+    let port = portRef.current;
+    if (!port) port = reconnectRef.current();
+    if (!port) return false;
+    try {
+      port.postMessage(command);
+      return true;
+    } catch {
+      // Torn down between the null check and the send. One more try on a
+      // freshly opened port, then give up and let the caller report it.
+      portRef.current = null;
+      const retry = reconnectRef.current();
+      if (!retry) return false;
+      try {
+        retry.postMessage(command);
+        return true;
+      } catch {
+        portRef.current = null;
+        return false;
+      }
+    }
   }, []);
 
   useEffect(() => {
-    const port = chrome.runtime.connect({ name: CHAT_PORT });
-    portRef.current = port;
+    // The worker can be evicted at any time, taking the port with it. Without
+    // a way back the panel is dead for the rest of its life: `post` has
+    // nothing to send on and every later message is dropped in silence.
+    let disposed = false;
+    let current: chrome.runtime.Port | null = null;
+    let currentCleanup: (() => void) | null = null;
 
     const handleMessage = (event: ChatPortEvent) => {
+      if (disposed) return;
       if (!isCurrentEvent(event)) return;
 
       switch (event.type) {
@@ -208,28 +252,102 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
       }
     };
 
-    const handleDisconnect = () => {
-      portRef.current = null;
-      if (streamingRef.current) {
-        setError('与扩展的连接断开了，重新打开侧栏再试一次。');
-      }
-      setEntries((prev) => patchLast(prev, (entry) => ({ ...entry, pending: false })));
-      activeTurnRef.current = null;
-      setStreamingBoth(false);
-    };
+    function connect(): chrome.runtime.Port | null {
+      if (disposed) return null;
 
-    port.onMessage.addListener(handleMessage);
-    port.onDisconnect.addListener(handleDisconnect);
+      let port: chrome.runtime.Port;
+      try {
+        // Throws synchronously with "Extension context invalidated" after the
+        // extension reloads. Callers treat null as "could not send".
+        port = chrome.runtime.connect({ name: CHAT_PORT });
+      } catch {
+        return null;
+      }
+
+      current = port;
+      portRef.current = port;
+
+      const handleDisconnect = () => {
+        if (disposed || portRef.current !== port) return;
+
+        portRef.current = null;
+        if (current === port) {
+          current = null;
+          currentCleanup = null;
+        }
+
+        // A turn that was in flight cannot be resumed — the worker's half is
+        // gone — so surface it. An idle disconnect is routine MV3 behaviour and
+        // the user never needs to hear about it.
+        if (streamingRef.current) {
+          setError('与扩展的连接断开了，刚才那次回答没有完成，请重新发送。');
+        }
+        setEntries((prev) => patchLast(prev, (entry) => ({ ...entry, pending: false })));
+        activeTurnRef.current = null;
+        setStreamingBoth(false);
+
+        // Deliberately no reconnect here. An idle disconnect is ordinary MV3
+        // behaviour, and `post` opens a new port the moment there is something
+        // to say.
+      };
+
+      const handlePortMessage = (event: ChatPortEvent) => {
+        if (disposed || portRef.current !== port) return;
+        handleMessage(event);
+      };
+
+      port.onMessage.addListener(handlePortMessage);
+      port.onDisconnect.addListener(handleDisconnect);
+
+      currentCleanup = () => {
+        try {
+          port.onMessage.removeListener?.(handlePortMessage);
+          port.onDisconnect.removeListener?.(handleDisconnect);
+        } catch {
+          // ignore
+        }
+      };
+
+      // Re-bind the session on the new port, or the worker has no idea which
+      // conversation this panel is looking at and cannot restore its history.
+      const sessionToAttach = activeSessionRef.current;
+      const tab = tabIdRef.current;
+      if (sessionToAttach && tab != null) {
+        try {
+          port.postMessage({ type: 'attach', sessionId: sessionToAttach, tabId: tab });
+        } catch {
+          // The command that follows will report the failure.
+        }
+      }
+      return port;
+    }
+
+    reconnectRef.current = connect;
+    connect();
 
     return () => {
-      port.onMessage.removeListener(handleMessage);
-      port.onDisconnect.removeListener(handleDisconnect);
-      if (portRef.current === port) portRef.current = null;
+      disposed = true;
+      const port = current;
+      current = null;
+      currentCleanup?.();
+      currentCleanup = null;
+      if (port) {
+        if (portRef.current === port) portRef.current = null;
+        try {
+          port.disconnect();
+        } catch {
+          // ignore
+        }
+      }
       activeTurnRef.current = null;
-      port.disconnect();
     };
   }, [isCurrentEvent, setStreamingBoth]);
 
+  // Resetting the visible conversation belongs to the *session* changing, and
+  // nothing else. `tabId` used to be a dependency here, and since the panel
+  // tracks the active tab, switching browser tabs mid-answer wiped the
+  // entries, cleared `activeTurnRef` — so every later delta was discarded as
+  // stale — and lost the reply for good when history was off.
   useEffect(() => {
     if (!sessionId) {
       setEntries([]);
@@ -247,10 +365,14 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
     activeTurnRef.current = null;
     setStreamingBoth(false);
     void loadMessages(sessionId, generation);
-    if (tabId != null) {
-      post({ type: 'attach', sessionId, tabId });
-    }
-  }, [sessionId, tabId, beginRestoration, loadMessages, post, setStreamingBoth]);
+  }, [sessionId, beginRestoration, loadMessages, setStreamingBoth]);
+
+  // Telling the worker which session and tab to work against is cheap and
+  // idempotent, so it can track `tabId` on its own without touching state.
+  useEffect(() => {
+    if (!sessionId || tabId == null) return;
+    post({ type: 'attach', sessionId, tabId });
+  }, [sessionId, tabId, post]);
 
   const start = useCallback(
     (text: string, command: ChatPortCommand, attachments?: ChatAttachment[]) => {
@@ -267,13 +389,32 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
         }
         activeTurnRef.current = { sessionId: activeSessionRef.current, turnId: command.turnId };
       }
+      const userEntry: ChatEntry = {
+        role: 'user',
+        text,
+        attachments,
+        reasoning: '',
+        tools: [],
+        progress: null,
+        pending: false,
+      };
+
+      if (!post(command)) {
+        // No live port. Keep the user's message in the transcript anyway: the
+        // composer has already cleared the draft and the screenshot, so
+        // dropping it here would lose both with nothing to recover them from.
+        activeTurnRef.current = null;
+        setEntries((prev) => [...prev, userEntry]);
+        setError('没能连上扩展后台，这条消息没有发出去，请稍后重新发送。');
+        return;
+      }
+
       setStreamingBoth(true);
       setEntries((prev) => [
         ...prev,
-        { role: 'user', text, attachments, reasoning: '', tools: [], progress: null, pending: false },
+        userEntry,
         { role: 'assistant', text: '', reasoning: '', tools: [], progress: null, pending: true },
       ]);
-      post(command);
     },
     [isRestored, post, setStreamingBoth],
   );
