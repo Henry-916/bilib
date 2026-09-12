@@ -22,6 +22,9 @@ export function McpPanel({
   servers: McpServer[];
   onChange: (next: McpServer[]) => void;
 }) {
+  const serversRef = useRef(servers);
+  serversRef.current = servers;
+
   const add = () => {
     onChange([
       ...servers,
@@ -40,6 +43,27 @@ export function McpPanel({
     ]);
   };
 
+  /**
+   * Dropping a server from the list is not enough: the worker holds its OAuth
+   * tokens, its cached tool table and — the part that outlives this page — a
+   * session declarativeNetRequest rule stripping `Origin` from every request
+   * to that host. Only `MCP_DISCONNECT` can take those down, and once the id
+   * is gone from settings nothing else can ever find them again.
+   */
+  const removeServer = async (server: McpServer) => {
+    try {
+      await send({ type: 'MCP_DISCONNECT', serverId: server.id });
+    } catch (error) {
+      // Removing from the config still has to happen — a worker that was
+      // asleep leaves no rule installed anyway.
+      console.error('[vsub/mcp] could not disconnect before removing', error);
+    }
+    // Read the list again rather than the array captured at render: the
+    // disconnect round trip is long enough for the user to have edited another
+    // server, and filtering the stale copy would silently revert that edit.
+    onChange(serversRef.current.filter((s) => s.id !== server.id));
+  };
+
   return (
     <div className="space-y-3">
       {servers.map((server) => (
@@ -49,7 +73,7 @@ export function McpPanel({
           onPatch={(patch) =>
             onChange(servers.map((s) => (s.id === server.id ? { ...s, ...patch } : s)))
           }
-          onRemove={() => onChange(servers.filter((s) => s.id !== server.id))}
+          onRemove={() => void removeServer(server)}
         />
       ))}
       <button
@@ -120,44 +144,67 @@ function ServerCard({
     }, AUTH_POLL_MS);
   };
 
+  /**
+   * Every button here is disabled while `busy` is set, so a rejected message
+   * that skips `setBusy(null)` locks the card until the page is reloaded. The
+   * worker restarting mid-click is enough to cause it.
+   */
+  const describeError = (error: unknown) =>
+    error instanceof Error ? error.message : String(error);
+
   const connect = async () => {
     setBusy('connect');
     setMessage(null);
-    const result = await send({ type: 'MCP_CONNECT', server });
-    if (!result.ok) {
+    try {
+      const result = await send({ type: 'MCP_CONNECT', server });
+      if (!result.ok) {
+        setBusy(null);
+        setMessage({ ok: false, text: result.error });
+        return;
+      }
+      if (result.pending) {
+        setMessage({ ok: true, text: '已打开授权页，完成后回到这里。' });
+        pollForAuth();
+        return;
+      }
       setBusy(null);
-      setMessage({ ok: false, text: result.error });
-      return;
+      setMessage({ ok: true, text: `连接成功，拿到 ${result.toolCount ?? 0} 个工具。` });
+      void refresh();
+    } catch (error: unknown) {
+      setBusy(null);
+      setMessage({ ok: false, text: `连接失败：${describeError(error)}` });
     }
-    if (result.pending) {
-      setMessage({ ok: true, text: '已打开授权页，完成后回到这里。' });
-      pollForAuth();
-      return;
-    }
-    setBusy(null);
-    setMessage({ ok: true, text: `连接成功，拿到 ${result.toolCount ?? 0} 个工具。` });
-    void refresh();
   };
 
   const test = async () => {
     setBusy('test');
     setMessage(null);
-    const result = await send({ type: 'MCP_TEST', server });
-    setBusy(null);
-    setMessage(
-      result.ok
-        ? { ok: true, text: `连接正常，拿到 ${result.toolCount ?? 0} 个工具。` }
-        : { ok: false, text: result.error },
-    );
-    void refresh();
+    try {
+      const result = await send({ type: 'MCP_TEST', server });
+      setMessage(
+        result.ok
+          ? { ok: true, text: `连接正常，拿到 ${result.toolCount ?? 0} 个工具。` }
+          : { ok: false, text: result.error },
+      );
+      void refresh();
+    } catch (error: unknown) {
+      setMessage({ ok: false, text: `测试失败：${describeError(error)}` });
+    } finally {
+      setBusy(null);
+    }
   };
 
   const disconnect = async () => {
     setBusy('disconnect');
-    await send({ type: 'MCP_DISCONNECT', serverId: server.id });
-    setBusy(null);
-    setMessage({ ok: true, text: '已断开，token 和工具缓存都清掉了。' });
-    void refresh();
+    try {
+      await send({ type: 'MCP_DISCONNECT', serverId: server.id });
+      setMessage({ ok: true, text: '已断开，token 和工具缓存都清掉了。' });
+      void refresh();
+    } catch (error: unknown) {
+      setMessage({ ok: false, text: `断开失败：${describeError(error)}` });
+    } finally {
+      setBusy(null);
+    }
   };
 
   const toggleTool = (name: string, on: boolean) => {
