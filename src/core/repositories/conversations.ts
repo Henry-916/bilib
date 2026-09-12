@@ -161,6 +161,78 @@ export async function saveMessage(msg: ConversationMessage): Promise<boolean> {
   );
 }
 
+/**
+ * Atomically writes the user summary instruction and final assistant summary
+ * in a single IndexedDB transaction. Checks AbortSignal and ownership guard
+ * to abort the transaction cleanly on supersession or cancellation.
+ */
+export async function saveSummaryTurn(
+  userMsg: ConversationMessage,
+  assistantMsg: ConversationMessage,
+  options?: { signal?: AbortSignal; owns?: () => boolean },
+): Promise<boolean> {
+  if (options?.signal?.aborted || (options?.owns && !options.owns())) {
+    return false;
+  }
+
+  return dbTransaction<boolean>(
+    [STORES.conversations, STORES.messages],
+    'readwrite',
+    (transaction, complete) => {
+      let settled = false;
+      const finish = (result: boolean) => {
+        if (settled) return;
+        settled = true;
+        complete(result);
+      };
+
+      const abortTx = () => {
+        try {
+          transaction.abort();
+        } catch {
+          // Transaction may already be finished or aborted
+        }
+        finish(false);
+      };
+
+      if (options?.signal?.aborted || (options?.owns && !options.owns())) {
+        abortTx();
+        return;
+      }
+
+      if (options?.signal) {
+        options.signal.addEventListener('abort', abortTx, { once: true });
+      }
+
+      const messages = transaction.objectStore(STORES.messages);
+      const conversations = transaction.objectStore(STORES.conversations);
+
+      const request = conversations.get(userMsg.conversationId);
+      request.onsuccess = () => {
+        if (options?.signal?.aborted || (options?.owns && !options.owns())) {
+          abortTx();
+          return;
+        }
+
+        const conversation = request.result as Conversation | undefined;
+        if (!conversation || conversation.status === 'deleted') {
+          finish(false);
+          return;
+        }
+
+        messages.put(userMsg);
+        messages.put(assistantMsg);
+        conversations.put({ ...conversation, updatedAt: Date.now() });
+        finish(true);
+      };
+
+      request.onerror = () => {
+        finish(false);
+      };
+    },
+  );
+}
+
 export async function updateMessage(
   id: string,
   patch: Partial<ConversationMessage>,

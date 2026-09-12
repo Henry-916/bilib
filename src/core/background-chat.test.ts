@@ -63,6 +63,7 @@ vi.mock('@/core/repositories/conversations', () => ({
   listConversations: vi.fn(),
   listMessages,
   saveMessage,
+  saveSummaryTurn: vi.fn(async () => true),
   updateConversation,
   updateConversationTitleIfDefault,
 }));

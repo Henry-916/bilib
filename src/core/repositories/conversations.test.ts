@@ -8,6 +8,7 @@ import {
   updateConversationTitleIfDefault,
   deleteConversation,
   saveMessage,
+  saveSummaryTurn,
   listMessages,
   updateMessage,
   getConversationStats,
@@ -105,6 +106,135 @@ describe('IndexedDB repositories', () => {
 
       const messagesAfterDel = await listMessages(conv.id);
       expect(messagesAfterDel).toHaveLength(0);
+    });
+
+    it('saveSummaryTurn atomically saves user and assistant summary messages in a single transaction', async () => {
+      const conv = await createConversation({ title: '总结原子保存' });
+
+      const userMsg: ConversationMessage = {
+        id: 'sum-user-1',
+        conversationId: conv.id,
+        turnId: 'turn-sum-1',
+        role: 'user',
+        kind: 'summary',
+        content: '把这个视频总结成章节。',
+        status: 'complete',
+        createdAt: 1000,
+      };
+
+      const assistantMsg: ConversationMessage = {
+        id: 'sum-asst-1',
+        conversationId: conv.id,
+        turnId: 'turn-sum-1',
+        role: 'assistant',
+        kind: 'summary',
+        content: '## 章节 1\n## 章节 2',
+        status: 'complete',
+        createdAt: 2000,
+      };
+
+      const saved = await saveSummaryTurn(userMsg, assistantMsg);
+      expect(saved).toBe(true);
+
+      const messages = await listMessages(conv.id);
+      expect(messages).toHaveLength(2);
+      expect(messages[0]?.id).toBe('sum-user-1');
+      expect(messages[0]?.kind).toBe('summary');
+      expect(messages[1]?.id).toBe('sum-asst-1');
+      expect(messages[1]?.kind).toBe('summary');
+    });
+
+    it('saveSummaryTurn aborts and writes zero messages if AbortSignal is already aborted', async () => {
+      const conv = await createConversation({ title: '已取消总结' });
+      const controller = new AbortController();
+      controller.abort();
+
+      const userMsg: ConversationMessage = {
+        id: 'sum-user-aborted',
+        conversationId: conv.id,
+        turnId: 'turn-aborted',
+        role: 'user',
+        kind: 'summary',
+        content: '把这个视频总结成章节。',
+        status: 'complete',
+        createdAt: 1000,
+      };
+
+      const assistantMsg: ConversationMessage = {
+        id: 'sum-asst-aborted',
+        conversationId: conv.id,
+        turnId: 'turn-aborted',
+        role: 'assistant',
+        kind: 'summary',
+        content: '## 章节',
+        status: 'complete',
+        createdAt: 2000,
+      };
+
+      const saved = await saveSummaryTurn(userMsg, assistantMsg, { signal: controller.signal });
+      expect(saved).toBe(false);
+
+      const messages = await listMessages(conv.id);
+      expect(messages).toHaveLength(0);
+    });
+
+    it('saveSummaryTurn aborts and writes zero messages if ownership guard returns false', async () => {
+      const conv = await createConversation({ title: '失去所有权总结' });
+
+      const userMsg: ConversationMessage = {
+        id: 'sum-user-disowned',
+        conversationId: conv.id,
+        turnId: 'turn-disowned',
+        role: 'user',
+        kind: 'summary',
+        content: '把这个视频总结成章节。',
+        status: 'complete',
+        createdAt: 1000,
+      };
+
+      const assistantMsg: ConversationMessage = {
+        id: 'sum-asst-disowned',
+        conversationId: conv.id,
+        turnId: 'turn-disowned',
+        role: 'assistant',
+        kind: 'summary',
+        content: '## 章节',
+        status: 'complete',
+        createdAt: 2000,
+      };
+
+      const saved = await saveSummaryTurn(userMsg, assistantMsg, { owns: () => false });
+      expect(saved).toBe(false);
+
+      const messages = await listMessages(conv.id);
+      expect(messages).toHaveLength(0);
+    });
+
+    it('saveSummaryTurn returns false and writes nothing if conversation does not exist', async () => {
+      const userMsg: ConversationMessage = {
+        id: 'sum-user-nonexistent',
+        conversationId: 'non-existent-conv',
+        turnId: 'turn-nonexistent',
+        role: 'user',
+        kind: 'summary',
+        content: '把这个视频总结成章节。',
+        status: 'complete',
+        createdAt: 1000,
+      };
+
+      const assistantMsg: ConversationMessage = {
+        id: 'sum-asst-nonexistent',
+        conversationId: 'non-existent-conv',
+        turnId: 'turn-nonexistent',
+        role: 'assistant',
+        kind: 'summary',
+        content: '## 章节',
+        status: 'complete',
+        createdAt: 2000,
+      };
+
+      const saved = await saveSummaryTurn(userMsg, assistantMsg);
+      expect(saved).toBe(false);
     });
 
     it('does not save a message for an unknown or temporary conversation id', async () => {

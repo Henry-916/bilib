@@ -437,6 +437,7 @@ export interface ConversationMessage {
   conversationId: string;
   turnId: string;
   role: 'user' | 'assistant' | 'tool';
+  kind?: 'summary' | 'chat';
   content: string;
   reasoning?: string;
   toolName?: string;

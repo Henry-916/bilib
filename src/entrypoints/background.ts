@@ -7,6 +7,7 @@ import {
   type ChatAttachment,
   type ChatPortCommand,
   type ChatPortEvent,
+  type ConversationMessage,
   type PageMessage,
   type PageVideo,
   type Request,
@@ -991,6 +992,57 @@ function attachTranslatePort(port: chrome.runtime.Port): void {
 
 type ChatCommand = Extract<ChatPortCommand, { type: 'send' | 'summarize' }>;
 
+/** Restore model history, excluding incomplete or failed summary pairs. */
+function restoreModelMessages(
+  storedMessages: Array<Partial<ConversationMessage> & { role: string; content: string }>,
+): ChatMessage[] {
+  let currentTurnIndex = 0;
+  const turnKeys: string[] = [];
+  const turnsByTurnId = new Map<
+    string,
+    Array<Partial<ConversationMessage> & { role: string; content: string }>
+  >();
+
+  // Pass 1: compute stable turn keys once and group turns
+  for (let i = 0; i < storedMessages.length; i++) {
+    const msg = storedMessages[i]!;
+    let key = msg.turnId;
+    if (!key) {
+      if (msg.role === 'user' && turnKeys.length > 0) currentTurnIndex++;
+      key = `legacy_turn_${currentTurnIndex}`;
+    }
+    turnKeys.push(key);
+    if (!turnsByTurnId.has(key)) {
+      turnsByTurnId.set(key, []);
+    }
+    turnsByTurnId.get(key)!.push(msg);
+  }
+
+  // Pass 2: restore messages using the precomputed stable turn keys
+  const restored: ChatMessage[] = [];
+  for (let i = 0; i < storedMessages.length; i++) {
+    const msg = storedMessages[i]!;
+    if (msg.role !== 'user' && msg.role !== 'assistant') continue;
+
+    const key = turnKeys[i]!;
+    const turnMessages = turnsByTurnId.get(key) ?? [];
+
+    // Explicit turn kind: check if turn has kind === 'summary' (never infer from prompt text)
+    const isSummaryTurn = turnMessages.some((m) => m.kind === 'summary');
+
+    if (isSummaryTurn) {
+      const assistantMsg = turnMessages.find((m) => m.role === 'assistant');
+      if (!assistantMsg || assistantMsg.status !== 'complete') {
+        continue;
+      }
+    }
+
+    restored.push({ role: msg.role as 'user' | 'assistant', content: msg.content });
+  }
+
+  return restored;
+}
+
 function attachChatPort(port: chrome.runtime.Port): void {
   const history: ChatMessage[] = [];
   let controller: AbortController | null = null;
@@ -1028,12 +1080,22 @@ function attachChatPort(port: chrome.runtime.Port): void {
 
   port.onMessage.addListener((command: ChatPortCommand) => {
     if (command.type === 'attach') {
+      const isSameSession =
+        attachedSessionId !== null && attachedSessionId === command.sessionId;
+
+      if (isSameSession) {
+        // Same-session attach is idempotent: it must not advance active task
+        // ownership/attach epoch, abort the active controller, re-restore or
+        // rewrite history, or erase temporary in-memory summary history.
+        return;
+      }
+
       const sequence = ++attachSequence;
       const switchingSession =
         attachedSessionId !== null && attachedSessionId !== command.sessionId;
       attachedSessionId = command.sessionId;
 
-      if (switchingSession) {
+      if (switchingSession || controller !== null) {
         settleAll();
         controller?.abort();
         controller = null;
@@ -1044,9 +1106,7 @@ function attachChatPort(port: chrome.runtime.Port): void {
         .listMessages(command.sessionId)
         .then((storedMessages) => {
           if (sequence !== attachSequence || attachedSessionId !== command.sessionId) return;
-          const restored = storedMessages
-            .filter((message) => message.role === 'user' || message.role === 'assistant')
-            .map((message) => ({ role: message.role, content: message.content }) as ChatMessage);
+          const restored = restoreModelMessages(storedMessages);
           rewrite(history, restored);
         })
         .catch((error) => {
@@ -1106,7 +1166,12 @@ function attachChatPort(port: chrome.runtime.Port): void {
         emit,
         turnController.signal,
         confirm,
-        () => mine === generation,
+        () =>
+          mine === generation &&
+          sequence === attachSequence &&
+          (command.sessionId === undefined ||
+            attachedSessionId === null ||
+            command.sessionId === attachedSessionId),
       );
     })().catch((error: unknown) => {
       // runCommand handles model and persistence errors itself. This catches a
@@ -1179,6 +1244,7 @@ async function runCommand(
   let autoTitle = false;
 
   const wrappedEmit = (event: ChatPortEvent) => {
+    if (!owns()) return;
     if (event.type === 'delta') assistantText += event.text;
     if (event.type === 'reasoning') reasoningText += event.text;
     emit({ ...event, sessionId: command.sessionId, turnId });
@@ -1188,6 +1254,7 @@ async function runCommand(
     message: Parameters<typeof conversationRepository.saveMessage>[0],
   ): Promise<boolean> => {
     if (!saveHistory || !command.sessionId) return true;
+    if (message.status === 'complete' && !owns()) return false;
     try {
       const persisted = await conversationRepository.saveMessage(message);
       // Older repository test doubles return void. Only an explicit false
@@ -1208,6 +1275,7 @@ async function runCommand(
     status: 'complete' | 'interrupted' | 'failed',
   ): Promise<void> => {
     if (terminalPersistenceAttempted) return;
+    if (status === 'complete' && !owns()) return;
     terminalPersistenceAttempted = true;
 
     await persistMessage({
@@ -1215,6 +1283,7 @@ async function runCommand(
       conversationId: command.sessionId ?? '',
       turnId,
       role: 'assistant',
+      kind: 'chat',
       content: assistantText,
       reasoning: reasoningText || undefined,
       status,
@@ -1244,6 +1313,7 @@ async function runCommand(
     // This is intentionally the first operation for the turn. Its chat values
     // govern every later durable write, even if settings change mid-stream.
     const settings = await getSettings();
+    if (!owns()) return;
     saveHistory = settings.chat.saveHistory;
     autoTitle = settings.chat.autoTitle;
 
@@ -1252,19 +1322,26 @@ async function runCommand(
       settings.providers[0] ??
       null;
 
-    await persistMessage({
-      id: crypto.randomUUID(),
-      conversationId: command.sessionId ?? '',
-      turnId,
-      role: 'user',
-      content: userText,
-      status: 'complete',
-      createdAt: Date.now(),
-    });
+    if (command.type !== 'summarize') {
+      await persistMessage({
+        id: crypto.randomUUID(),
+        conversationId: command.sessionId ?? '',
+        turnId,
+        role: 'user',
+        kind: 'chat',
+        content: userText,
+        status: 'complete',
+        createdAt: Date.now(),
+      });
+
+      if (!owns()) return;
+    }
 
     if (!provider) {
       wrappedEmit({ type: 'error', message: '还没有配置模型，请到设置页加一个。' });
-      await persistTerminal('failed');
+      if (command.type !== 'summarize') {
+        await persistTerminal('failed');
+      }
       return;
     }
 
@@ -1276,18 +1353,24 @@ async function runCommand(
         type: 'error',
         message: `当前模型「${provider.name || provider.model}」没有标记为支持图片。请到设置页为它勾选「支持视觉 / 多模态截帧问答」，或换一个视觉模型。`,
       });
-      await persistTerminal('failed');
+      if (command.type !== 'summarize') {
+        await persistTerminal('failed');
+      }
       return;
     }
 
     const page = await probe(command.tabId);
+    if (!owns()) return;
     if (!page) {
       wrappedEmit({ type: 'error', message: '这个标签页上没找到视频。' });
-      await persistTerminal('failed');
+      if (command.type !== 'summarize') {
+        await persistTerminal('failed');
+      }
       return;
     }
 
     const transcript = await loadTranscript(page.tid, page.vid);
+    if (!owns()) return;
     const prompt = {
       title: page.title,
       url: page.url,
@@ -1295,16 +1378,22 @@ async function runCommand(
       transcript,
     };
 
+    // Remove an abandoned tool round before proceeding, then
+    // keep the in-memory conversation bounded without affecting persistence.
+    rewrite(history, trimHistory(repairHistory(history)));
+
     if (command.type === 'summarize') {
       if (!transcript) {
         wrappedEmit({ type: 'error', message: '请先抓取字幕。' });
-        await persistTerminal('failed');
         return;
       }
 
-      await summarize(transcript, {
+      const summary = await summarize(transcript, {
         provider,
-        emit: wrappedEmit,
+        emit: (event) => {
+          if (event.type === 'done') return;
+          wrappedEmit(event);
+        },
         signal,
         // Chapters are always written in Chinese. `settings.language` is a
         // preference about which subtitle *track* to fetch, and using it here
@@ -1312,13 +1401,75 @@ async function runCommand(
         // of the language the reader actually wants.
         language: 'Chinese',
       });
-      await persistTerminal('complete');
+
+      if (!owns()) return;
+
+      const finalAssistantText = summary.raw || assistantText;
+      assistantText = finalAssistantText;
+
+      // Summary-specific atomic commit boundary
+      if (saveHistory && command.sessionId) {
+        const saved = await conversationRepository.saveSummaryTurn(
+          {
+            id: crypto.randomUUID(),
+            conversationId: command.sessionId,
+            turnId,
+            role: 'user',
+            kind: 'summary',
+            content: userText,
+            status: 'complete',
+            createdAt: Date.now(),
+          },
+          {
+            id: crypto.randomUUID(),
+            conversationId: command.sessionId,
+            turnId,
+            role: 'assistant',
+            kind: 'summary',
+            content: finalAssistantText,
+            reasoning: reasoningText || undefined,
+            status: 'complete',
+            createdAt: Date.now(),
+          },
+          { signal, owns },
+        );
+
+        if (!saved || !owns()) {
+          if (owns()) {
+            wrappedEmit({ type: 'error', message: '保存总结记录失败。' });
+          }
+          return;
+        }
+
+        terminalPersistenceAttempted = true;
+      }
+
+      if (!owns()) return;
+
+      history.push({ role: 'user', content: userText });
+      history.push({ role: 'assistant', content: finalAssistantText });
+
+      wrappedEmit({ type: 'done' });
+
+      // Move auto-title outside that critical boundary
+      if (
+        saveHistory &&
+        command.sessionId &&
+        autoTitle &&
+        !persistenceFailed &&
+        owns()
+      ) {
+        const title = userText.trim().slice(0, 24);
+        const updateTitle = repositoryWithOptionalTitle.updateConversationTitleIfDefault;
+        if (title && updateTitle) {
+          void updateTitle(command.sessionId, title).catch((error: unknown) => {
+            console.error('[vsub] failed to auto-title conversation', error);
+          });
+        }
+      }
       return;
     }
 
-    // Remove an abandoned tool round before sending the next request, then
-    // keep the in-memory conversation bounded without affecting persistence.
-    rewrite(history, trimHistory(repairHistory(history)));
     working = [...history];
 
     let schemas: ToolSchema[] = [];
@@ -1364,15 +1515,21 @@ async function runCommand(
     const errorName = error instanceof Error ? error.name : '';
     if (errorName === 'AbortError') {
       if (working && owns()) rewrite(history, repairHistory(working));
-      await persistTerminal('interrupted');
+      if (command.type !== 'summarize') {
+        await persistTerminal('interrupted');
+      }
       return;
     }
+
+    if (!owns()) return;
 
     wrappedEmit({
       type: 'error',
       message: error instanceof Error ? error.message : String(error),
     });
-    await persistTerminal('failed');
+    if (command.type !== 'summarize') {
+      await persistTerminal('failed');
+    }
   }
 }
 
