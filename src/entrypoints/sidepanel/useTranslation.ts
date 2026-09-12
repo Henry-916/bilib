@@ -1,11 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   send,
   TRANSLATE_PORT,
   type TranslatePortCommand,
   type TranslatePortEvent,
 } from '@/core/messaging';
-import { alignCues, type Cue, type CueAlignment, type Transcript, type VideoInfo } from '@/core/transcript';
+import {
+  alignCues,
+  computeTranscriptFingerprint,
+  type Cue,
+  type CueAlignment,
+  type Transcript,
+  type VideoInfo,
+} from '@/core/transcript';
 
 export type SubtitleViewMode = 'original' | 'translation' | 'bilingual';
 
@@ -24,6 +31,7 @@ export interface UseTranslationReturn {
 export interface UseTranslationOptions {
   targetLang?: string;
   bilingual?: boolean;
+  sourceLang?: string;
 }
 
 export function useTranslation(
@@ -45,11 +53,19 @@ export function useTranslation(
   const manualModesRef = useRef<Map<string, SubtitleViewMode>>(new Map());
   const prevBilingualPrefRef = useRef<boolean>(bilingualPref);
   const taskSequenceRef = useRef(0);
+
+  const fingerprint = useMemo(
+    () => (cues.length > 0 ? computeTranscriptFingerprint(cues, options?.sourceLang ?? '') : null),
+    [cues, options?.sourceLang],
+  );
+  const currentFingerprintRef = useRef<string | null>(fingerprint);
+
   const activeTaskRef = useRef<
     | {
         id: number;
         videoKey: string;
         targetLang: string;
+        originalFingerprint: string | null;
         port: chrome.runtime.Port;
       }
     | null
@@ -59,6 +75,7 @@ export function useTranslation(
   // new video or targetLang has rendered but before React runs the effect cleanup.
   currentVideoKeyRef.current = currentVideoKey;
   currentTargetLangRef.current = targetLang;
+  currentFingerprintRef.current = fingerprint;
 
   const cancelActiveTranslation = useCallback((resetState: boolean) => {
     const task = activeTaskRef.current;
@@ -94,7 +111,7 @@ export function useTranslation(
     }
   }, [bilingualPref, currentVideoKey, targetLang, translatedTranscript]);
 
-  // Check stored translation when video or targetLang changes
+  // Check stored translation when video, targetLang, or original content changes
   useEffect(() => {
     cancelActiveTranslation(false);
     setTranslatedTranscript(null);
@@ -103,19 +120,29 @@ export function useTranslation(
     setTranslating(false);
     setViewModeState('original');
 
-    if (!video) {
+    if (!video || !fingerprint) {
       return;
     }
 
     let active = true;
     const videoKey = currentVideoKey;
     const lang = targetLang;
+    const fp = fingerprint;
+
     void send({
       type: 'GET_TRANSLATION',
       videoRef: { tid: video.tid, vid: video.vid },
       targetLang: lang,
+      originalFingerprint: fp,
     }).then((stored) => {
-      if (!active || currentVideoKeyRef.current !== videoKey || currentTargetLangRef.current !== lang) return;
+      if (
+        !active ||
+        currentVideoKeyRef.current !== videoKey ||
+        currentTargetLangRef.current !== lang ||
+        currentFingerprintRef.current !== fp
+      ) {
+        return;
+      }
       if (stored) {
         setTranslatedTranscript(stored);
         const manual = videoKey ? manualModesRef.current.get(`${videoKey}::${lang}`) : undefined;
@@ -130,7 +157,7 @@ export function useTranslation(
       active = false;
       cancelActiveTranslation(false);
     };
-  }, [video?.tid, video?.vid, targetLang, bilingualPref, cancelActiveTranslation, currentVideoKey]);
+  }, [video?.tid, video?.vid, targetLang, bilingualPref, cancelActiveTranslation, currentVideoKey, fingerprint]);
 
   const abortTranslate = useCallback(() => {
     cancelActiveTranslation(true);
@@ -150,6 +177,7 @@ export function useTranslation(
     (overrideTargetLang?: string) => {
       const activeLang = overrideTargetLang || currentTargetLangRef.current;
       const videoKey = currentVideoKey;
+      const fp = currentFingerprintRef.current;
       if (!video || !videoKey || cues.length === 0 || translating) return;
 
       abortTranslate();
@@ -162,6 +190,7 @@ export function useTranslation(
         id: ++taskSequenceRef.current,
         videoKey,
         targetLang: activeLang,
+        originalFingerprint: fp,
         port,
       };
       activeTaskRef.current = task;
@@ -169,11 +198,12 @@ export function useTranslation(
       const isCurrentTask = () =>
         activeTaskRef.current === task &&
         currentVideoKeyRef.current === task.videoKey &&
-        currentTargetLangRef.current === task.targetLang;
+        currentTargetLangRef.current === task.targetLang &&
+        currentFingerprintRef.current === task.originalFingerprint;
 
       port.onMessage.addListener((event: TranslatePortEvent) => {
-        // A disconnect/abort can race with an already queued event. Both the
-        // task identity, video identity, and target language must still match.
+        // A disconnect/abort can race with an already queued event.
+        // Task sequence, video identity, target language, and original fingerprint must match.
         if (!isCurrentTask()) return;
 
         if (event.type === 'progress') {
@@ -215,10 +245,12 @@ export function useTranslation(
         videoRef: { tid: video.tid, vid: video.vid },
         cues,
         targetLang: activeLang,
+        originalFingerprint: fp ?? undefined,
+        sourceLang: options?.sourceLang,
       };
       port.postMessage(startCmd);
     },
-    [video, cues, translating, currentVideoKey, abortTranslate, bilingualPref],
+    [video, cues, translating, currentVideoKey, abortTranslate, bilingualPref, options?.sourceLang],
   );
 
   const alignments = alignCues(cues, translatedTranscript?.cues);

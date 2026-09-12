@@ -40,7 +40,7 @@ export type Request =
   | { type: 'CREATE_CONVERSATION'; video?: VideoRef; title?: string }
   | { type: 'UPDATE_CONVERSATION'; conversationId: string; patch: Partial<Conversation> }
   | { type: 'DELETE_CONVERSATION'; conversationId: string }
-  | { type: 'GET_TRANSLATION'; videoRef: VideoRef; targetLang?: string }
+  | { type: 'GET_TRANSLATION'; videoRef: VideoRef; targetLang?: string; originalFingerprint?: string }
   | { type: 'INDEX_TRANSCRIPT'; video: VideoRef; title: string; transcript: Transcript; url?: string }
   | { type: 'GET_KNOWLEDGE_DOCUMENTS' }
   | { type: 'DELETE_KNOWLEDGE_DOCUMENT'; documentId: string }
@@ -243,7 +243,14 @@ export type AsrPortEvent =
 export const TRANSLATE_PORT = 'vsub-agent:translate';
 
 export type TranslatePortCommand =
-  | { type: 'start'; videoRef: VideoRef; cues: Cue[]; targetLang: string }
+  | {
+      type: 'start';
+      videoRef: VideoRef;
+      cues: Cue[];
+      targetLang: string;
+      originalFingerprint?: string;
+      sourceLang?: string;
+    }
   | { type: 'abort' };
 
 export type TranslatePortEvent =

@@ -20,7 +20,7 @@ import {
 } from './transcripts';
 import { dbGet, dbPut, STORES } from '../db';
 import type { ConversationMessage } from '../messaging';
-import type { Transcript } from '../transcript';
+import { computeTranscriptFingerprint, type Transcript } from '../transcript';
 
 describe('IndexedDB repositories', () => {
   describe('conversations repository', () => {
@@ -240,6 +240,145 @@ describe('IndexedDB repositories', () => {
       });
 
       expect(await loadTranscriptFromDB(video, undefined, 'zh-CN', 'translated')).toBeNull();
+    });
+
+    it('loads translation when originalFingerprint matches expected fingerprint', async () => {
+      const video = { tid: 'youtube' as const, vid: 'fp-match' };
+      const sourceCues = [{ idx: 0, fromMs: 0, toMs: 1000, content: 'Original text' }];
+      const fp = computeTranscriptFingerprint(sourceCues, 'en');
+
+      const translated: Transcript = {
+        ...video,
+        lang: 'zh-CN',
+        source: 'translated',
+        fetchedAt: Date.now(),
+        originalFingerprint: fp,
+        cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: '译文' }],
+      };
+
+      await saveTranscriptToDB(translated);
+
+      const loaded = await loadTranscriptFromDB(video, undefined, 'zh-CN', 'translated', fp);
+      expect(loaded).not.toBeNull();
+      expect(loaded?.cues[0]?.content).toBe('译文');
+    });
+
+    it('invalidates translation when source content or timing change produces different fingerprint', async () => {
+      const video = { tid: 'youtube' as const, vid: 'fp-mismatch' };
+      const oldCues = [{ idx: 0, fromMs: 0, toMs: 1000, content: 'Original text v1' }];
+      const oldFp = computeTranscriptFingerprint(oldCues, 'en');
+
+      const translated: Transcript = {
+        ...video,
+        lang: 'zh-CN',
+        source: 'translated',
+        fetchedAt: Date.now(),
+        originalFingerprint: oldFp,
+        cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: '旧译文' }],
+      };
+
+      await saveTranscriptToDB(translated);
+
+      // Modified cue content or timing produces a new fingerprint
+      const updatedCues = [{ idx: 0, fromMs: 0, toMs: 1000, content: 'Original text v2 (edited)' }];
+      const newFp = computeTranscriptFingerprint(updatedCues, 'en');
+      expect(newFp).not.toBe(oldFp);
+
+      // Loading with new fingerprint must return null (invalidated)
+      const loaded = await loadTranscriptFromDB(video, undefined, 'zh-CN', 'translated', newFp);
+      expect(loaded).toBeNull();
+    });
+
+    it('treats legacy translation without fingerprint as untrusted and returns null without deleting storage', async () => {
+      const video = { tid: 'youtube' as const, vid: 'legacy-translation' };
+      const legacyId = 'youtube:legacy-translation:translated:zh-CN';
+
+      await dbPut(STORES.transcripts, {
+        id: legacyId,
+        videoKey: 'youtube:legacy-translation',
+        lang: 'zh-CN',
+        kind: 'translated',
+        transcript: {
+          ...video,
+          lang: 'zh-CN',
+          source: 'translated',
+          fetchedAt: 1,
+          cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: '无指纹旧译文' }],
+        },
+        updatedAt: 1,
+      });
+
+      const currentFp = computeTranscriptFingerprint([{ idx: 0, fromMs: 0, toMs: 1000, content: 'Hello' }], 'en');
+
+      // Query with expected fingerprint must reject untrusted legacy row
+      const loaded = await loadTranscriptFromDB(video, undefined, 'zh-CN', 'translated', currentFp);
+      expect(loaded).toBeNull();
+
+      // Legacy row must NOT be deleted from storage
+      const stillInDb = await dbGet(STORES.transcripts, legacyId);
+      expect(stillInDb).not.toBeNull();
+    });
+
+    it('retains translation on identical refetch of same video and same cues', async () => {
+      const video = { tid: 'youtube' as const, vid: 'reload-identical' };
+      const cues = [{ idx: 0, fromMs: 0, toMs: 1000, content: 'Identical cues' }];
+      const fp1 = computeTranscriptFingerprint(cues, 'en');
+
+      const translated: Transcript = {
+        ...video,
+        lang: 'zh-CN',
+        source: 'translated',
+        fetchedAt: 100,
+        originalFingerprint: fp1,
+        cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: '译文保持' }],
+      };
+      await saveTranscriptToDB(translated);
+
+      // Reloading / refetching identical cues generates identical fingerprint
+      const reloadedCues = [{ idx: 0, fromMs: 0, toMs: 1000, content: 'Identical cues' }];
+      const fp2 = computeTranscriptFingerprint(reloadedCues, 'en');
+      expect(fp2).toBe(fp1);
+
+      const loaded = await loadTranscriptFromDB(video, undefined, 'zh-CN', 'translated', fp2);
+      expect(loaded).not.toBeNull();
+      expect(loaded?.cues[0]?.content).toBe('译文保持');
+    });
+
+    it('saveTranscriptToDB commits and returns true when isCurrentOwner returns true', async () => {
+      const video = { tid: 'youtube' as const, vid: 'owner-true' };
+      const translated: Transcript = {
+        ...video,
+        lang: 'zh-CN',
+        source: 'translated',
+        fetchedAt: Date.now(),
+        originalFingerprint: 'fp-true',
+        cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: '成功保存' }],
+      };
+
+      const committed = await saveTranscriptToDB(translated, () => true);
+      expect(committed).toBe(true);
+
+      const loaded = await loadTranscriptFromDB(video, undefined, 'zh-CN', 'translated', 'fp-true');
+      expect(loaded).not.toBeNull();
+      expect(loaded?.cues[0]?.content).toBe('成功保存');
+    });
+
+    it('saveTranscriptToDB aborts and performs no committed write when isCurrentOwner returns false', async () => {
+      const video = { tid: 'youtube' as const, vid: 'owner-false' };
+      const translated: Transcript = {
+        ...video,
+        lang: 'zh-CN',
+        source: 'translated',
+        fetchedAt: Date.now(),
+        originalFingerprint: 'fp-stale',
+        cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: '不应写入' }],
+      };
+
+      const committed = await saveTranscriptToDB(translated, () => false);
+      expect(committed).toBe(false);
+
+      const loaded = await loadTranscriptFromDB(video, undefined, 'zh-CN', 'translated', 'fp-stale');
+      expect(loaded).toBeNull();
     });
   });
 });

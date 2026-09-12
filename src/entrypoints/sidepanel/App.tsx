@@ -1443,6 +1443,7 @@ function TranscriptPane({
   const translation = useTranslation(video ?? null, cues, {
     targetLang: subtitleSettings.targetLang,
     bilingual: subtitleSettings.bilingual,
+    sourceLang: primaryLang,
   });
   const activeIdx = useMemo(() => activeCueIndex(cues, currentMs), [cues, currentMs]);
   const searchResults = useMemo(

@@ -3,8 +3,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRANSLATE_PORT, type TranslatePortCommand, type TranslatePortEvent } from '@/core/messaging';
-import type { Cue, Transcript, VideoInfo } from '@/core/transcript';
-import { useTranslation, type UseTranslationReturn } from './useTranslation';
+import { computeTranscriptFingerprint, type Cue, type Transcript, type VideoInfo } from '@/core/transcript';
+import { useTranslation, type UseTranslationOptions, type UseTranslationReturn } from './useTranslation';
 
 interface FakePort {
   name: string;
@@ -70,7 +70,7 @@ function HookHarness({
 }: {
   videoInfo: VideoInfo | null;
   cues: Cue[];
-  options?: { targetLang?: string; bilingual?: boolean };
+  options?: UseTranslationOptions;
   onValue: (value: UseTranslationReturn) => void;
 }) {
   const value = useTranslation(videoInfo, cues, options);
@@ -119,13 +119,14 @@ describe('useTranslation message-port lifecycle', () => {
 
   async function render(
     videoInfo: VideoInfo | null,
-    options: { targetLang?: string; bilingual?: boolean } = { bilingual: true },
+    options: UseTranslationOptions = { bilingual: true },
+    testCues: Cue[] = [cue],
   ) {
     await act(async () => {
       root.render(
         createElement(HookHarness, {
           videoInfo,
-          cues: [cue],
+          cues: testCues,
           options,
           onValue: (value: UseTranslationReturn) => {
             current = value;
@@ -142,12 +143,14 @@ describe('useTranslation message-port lifecycle', () => {
       current!.startTranslate();
     });
     const portA = ports[0]!;
-    expect(portA.postMessage).toHaveBeenCalledWith({
-      type: 'start',
-      videoRef: { tid: 'youtube', vid: 'A' },
-      cues: [cue],
-      targetLang: 'zh-CN',
-    });
+    expect(portA.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'start',
+        videoRef: { tid: 'youtube', vid: 'A' },
+        cues: [cue],
+        targetLang: 'zh-CN',
+      }),
+    );
 
     await render(video('B'));
     expect(portA.postMessage).toHaveBeenCalledWith({ type: 'abort' });
@@ -179,23 +182,27 @@ describe('useTranslation message-port lifecycle', () => {
     await render(video('A'), { targetLang: 'en', bilingual: false });
 
     // Stored translation lookup should query 'en'
-    expect(sendMessageMock).toHaveBeenCalledWith({
-      type: 'GET_TRANSLATION',
-      videoRef: { tid: 'youtube', vid: 'A' },
-      targetLang: 'en',
-    });
+    expect(sendMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'GET_TRANSLATION',
+        videoRef: { tid: 'youtube', vid: 'A' },
+        targetLang: 'en',
+      }),
+    );
 
     // Starting translation should send targetLang: 'en'
     await act(async () => {
       current!.startTranslate();
     });
     const port = ports[0]!;
-    expect(port.postMessage).toHaveBeenCalledWith({
-      type: 'start',
-      videoRef: { tid: 'youtube', vid: 'A' },
-      cues: [cue],
-      targetLang: 'en',
-    });
+    expect(port.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'start',
+        videoRef: { tid: 'youtube', vid: 'A' },
+        cues: [cue],
+        targetLang: 'en',
+      }),
+    );
   });
 
   it('prevents old targetLang translation result from mixing after a language change', async () => {
@@ -205,12 +212,14 @@ describe('useTranslation message-port lifecycle', () => {
       current!.startTranslate();
     });
     const portZh = ports[0]!;
-    expect(portZh.postMessage).toHaveBeenCalledWith({
-      type: 'start',
-      videoRef: { tid: 'youtube', vid: 'A' },
-      cues: [cue],
-      targetLang: 'zh-CN',
-    });
+    expect(portZh.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'start',
+        videoRef: { tid: 'youtube', vid: 'A' },
+        cues: [cue],
+        targetLang: 'zh-CN',
+      }),
+    );
 
     // Language switches to Japanese
     await render(video('A'), { targetLang: 'ja', bilingual: true });
@@ -228,12 +237,14 @@ describe('useTranslation message-port lifecycle', () => {
       current!.startTranslate();
     });
     const portJa = ports[1]!;
-    expect(portJa.postMessage).toHaveBeenCalledWith({
-      type: 'start',
-      videoRef: { tid: 'youtube', vid: 'A' },
-      cues: [cue],
-      targetLang: 'ja',
-    });
+    expect(portJa.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'start',
+        videoRef: { tid: 'youtube', vid: 'A' },
+        cues: [cue],
+        targetLang: 'ja',
+      }),
+    );
 
     await act(async () => {
       portJa.emit({ type: 'done', transcript: transcript('A', '日本語訳') });
@@ -291,5 +302,123 @@ describe('useTranslation message-port lifecycle', () => {
     // 7. Setting change back to true -> updates to 'bilingual'
     await render(video('A'), { bilingual: true });
     expect(current!.viewMode).toBe('bilingual');
+  });
+
+  it('cancels in-flight translation and ignores stale result when original cues change for the same video', async () => {
+    const originalCues = [{ idx: 0, fromMs: 0, toMs: 1000, content: 'Version 1' }];
+    await render(video('A'), { targetLang: 'zh-CN', bilingual: true }, originalCues);
+
+    await act(async () => {
+      current!.startTranslate();
+    });
+    const portOld = ports[0]!;
+    expect(portOld.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'start', targetLang: 'zh-CN' }),
+    );
+
+    // Original subtitle cues change for the same video A (e.g. ASR update or timing correction)
+    const updatedCues = [{ idx: 0, fromMs: 500, toMs: 1500, content: 'Version 2' }];
+    await render(video('A'), { targetLang: 'zh-CN', bilingual: true }, updatedCues);
+
+    // Old task must be aborted
+    expect(portOld.postMessage).toHaveBeenCalledWith({ type: 'abort' });
+    expect(current!.translatedTranscript).toBeNull();
+
+    // Late arriving result from old port must be ignored
+    await act(async () => {
+      portOld.emit({ type: 'done', transcript: transcript('A', '旧版译文') });
+    });
+    expect(current!.translatedTranscript).toBeNull();
+  });
+
+  it('reuses cached translation on identical refetch of same video and same cues', async () => {
+    const testCues = [{ idx: 0, fromMs: 0, toMs: 1000, content: 'Same content' }];
+    const validTranslation = transcript('A', 'Cached translation');
+
+    sendMessageMock.mockImplementation(async (msg: { type: string }) => {
+      if (msg.type === 'GET_TRANSLATION') return validTranslation;
+      return null;
+    });
+
+    await render(video('A'), { targetLang: 'zh-CN', bilingual: true }, testCues);
+    expect(current!.translatedTranscript).toEqual(validTranslation);
+
+    // Refetch identical cues
+    await render(video('A'), { targetLang: 'zh-CN', bilingual: true }, [...testCues]);
+    expect(current!.translatedTranscript).toEqual(validTranslation);
+  });
+
+  it('source language is included in fingerprint: language-only change creates distinct fingerprint, invalidates stale cache/task, while identical language reload remains valid', async () => {
+    const testCues = [{ idx: 0, fromMs: 0, toMs: 1000, content: 'Hello' }];
+
+    // 1. Initial render with sourceLang: 'en'
+    await render(video('A'), { targetLang: 'zh-CN', sourceLang: 'en', bilingual: true }, testCues);
+
+    const expectedFpEn = computeTranscriptFingerprint(testCues, 'en');
+    expect(sendMessageMock).toHaveBeenCalledWith({
+      type: 'GET_TRANSLATION',
+      videoRef: { tid: 'youtube', vid: 'A' },
+      targetLang: 'zh-CN',
+      originalFingerprint: expectedFpEn,
+    });
+
+    // Start translation for English source
+    await act(async () => {
+      current!.startTranslate();
+    });
+    const portEn = ports[0]!;
+    expect(portEn.postMessage).toHaveBeenCalledWith({
+      type: 'start',
+      videoRef: { tid: 'youtube', vid: 'A' },
+      cues: testCues,
+      targetLang: 'zh-CN',
+      originalFingerprint: expectedFpEn,
+      sourceLang: 'en',
+    });
+
+    // 2. Change ONLY source language from 'en' to 'es' (same video, same cues, same times)
+    const expectedFpEs = computeTranscriptFingerprint(testCues, 'es');
+    expect(expectedFpEs).not.toBe(expectedFpEn);
+
+    await render(video('A'), { targetLang: 'zh-CN', sourceLang: 'es', bilingual: true }, testCues);
+
+    // Active English task should be aborted
+    expect(portEn.postMessage).toHaveBeenCalledWith({ type: 'abort' });
+    expect(current!.translatedTranscript).toBeNull();
+
+    // Stale delayed event from English task must be rejected
+    await act(async () => {
+      portEn.emit({ type: 'done', transcript: transcript('A', 'Stale translation from English') });
+    });
+    expect(current!.translatedTranscript).toBeNull();
+
+    // GET_TRANSLATION must query with the new Spanish fingerprint
+    expect(sendMessageMock).toHaveBeenCalledWith({
+      type: 'GET_TRANSLATION',
+      videoRef: { tid: 'youtube', vid: 'A' },
+      targetLang: 'zh-CN',
+      originalFingerprint: expectedFpEs,
+    });
+
+    // 3. Complete Spanish translation
+    await act(async () => {
+      current!.startTranslate();
+    });
+    const portEs = ports[1]!;
+    await act(async () => {
+      portEs.emit({ type: 'done', transcript: transcript('A', 'Traducción válida') });
+    });
+    expect(current!.translatedTranscript).toEqual(transcript('A', 'Traducción válida'));
+
+    // 4. Identical language and cue reload remains cache-valid
+    sendMessageMock.mockImplementation(async (msg: { type: string; originalFingerprint?: string }) => {
+      if (msg.type === 'GET_TRANSLATION' && msg.originalFingerprint === expectedFpEs) {
+        return transcript('A', 'Traducción válida');
+      }
+      return null;
+    });
+
+    await render(video('A'), { targetLang: 'zh-CN', sourceLang: 'es', bilingual: true }, testCues);
+    expect(current!.translatedTranscript).toEqual(transcript('A', 'Traducción válida'));
   });
 });

@@ -28,6 +28,32 @@ export interface Transcript {
   lang: string;
   cues: Cue[];
   fetchedAt: number;
+  originalFingerprint?: string;
+}
+
+export const TRANSCRIPT_FINGERPRINT_VERSION = 'v1';
+
+/**
+ * Deterministic fingerprint of the original transcript content, timestamps,
+ * cue IDs, and source language. Changes to any timing, content, or cue list
+ * yield a different fingerprint; reloading the identical source yields the same.
+ */
+export function computeTranscriptFingerprint(cues: Cue[], sourceLang = ''): string {
+  const parts: string[] = [TRANSCRIPT_FINGERPRINT_VERSION, sourceLang];
+  for (const c of cues) {
+    parts.push(`${c.idx}:${c.fromMs}-${c.toMs}:${c.content}`);
+  }
+  const raw = parts.join('|');
+  let h1 = 0x811c9dc5;
+  let h2 = 0x1000193;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x5bd1e995);
+    h1 ^= h1 >>> 15;
+    h2 = Math.imul(h2 ^ ch, 0x27d4eb2f);
+    h2 ^= h2 >>> 13;
+  }
+  return `${TRANSCRIPT_FINGERPRINT_VERSION}-${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
 export interface VideoInfo {

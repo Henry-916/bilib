@@ -1,4 +1,4 @@
-import { dbClear, dbCount, dbDelete, dbGet, dbGetAll, dbGetByIndex, dbPut, STORES } from '../db';
+import { dbClear, dbCount, dbDelete, dbGet, dbGetAll, dbGetByIndex, dbPut, withTransaction, STORES } from '../db';
 import { videoKey as makeVideoKey, type Transcript, type VideoRef } from '../transcript';
 
 /** An original track and a translation into the same language are different rows. */
@@ -12,6 +12,8 @@ export interface StoredTranscriptRecord {
   kind?: TranscriptKind;
   transcript: Transcript;
   updatedAt: number;
+  /** Fingerprint of the source cues that produced this translation. */
+  originalFingerprint?: string;
 }
 
 export function transcriptKind(t: Pick<Transcript, 'source'>): TranscriptKind {
@@ -58,8 +60,16 @@ function ensureLegacyPurged(): Promise<void> {
   return legacyPurge;
 }
 
-export async function saveTranscriptToDB(t: Transcript): Promise<void> {
+export async function saveTranscriptToDB(
+  t: Transcript,
+  isCurrentOwner?: () => boolean,
+): Promise<boolean> {
   await ensureLegacyPurged();
+
+  if (isCurrentOwner && !isCurrentOwner()) {
+    return false;
+  }
+
   const vKey = makeVideoKey(t.tid, t.vid);
   const kind = transcriptKind(t);
   const record: StoredTranscriptRecord = {
@@ -69,8 +79,29 @@ export async function saveTranscriptToDB(t: Transcript): Promise<void> {
     kind,
     transcript: t,
     updatedAt: Date.now(),
+    originalFingerprint: t.originalFingerprint,
   };
-  await dbPut(STORES.transcripts, record);
+
+  if (!isCurrentOwner) {
+    await dbPut(STORES.transcripts, record);
+    return true;
+  }
+
+  return withTransaction(STORES.transcripts, 'readwrite', (transaction, complete, fail) => {
+    // Check still-current ownership inside the transaction immediately before put
+    if (!isCurrentOwner()) {
+      complete(false);
+      return;
+    }
+    const store = transaction.objectStore(STORES.transcripts);
+    const req = store.put(record);
+    req.onsuccess = () => {
+      complete(true);
+    };
+    req.onerror = () => {
+      fail(req.error);
+    };
+  });
 }
 
 export async function loadTranscriptFromDB(
@@ -78,13 +109,21 @@ export async function loadTranscriptFromDB(
   vid?: string,
   lang?: string,
   kind: TranscriptKind = 'original',
+  expectedFingerprint?: string,
 ): Promise<Transcript | null> {
   await ensureLegacyPurged();
   const vKey = typeof refOrTid === 'string' ? `${refOrTid}:${vid}` : makeVideoKey(refOrTid.tid, refOrTid.vid);
 
   if (lang) {
     const rec = await dbGet<StoredTranscriptRecord>(STORES.transcripts, recordId(vKey, kind, lang));
-    return rec?.transcript ?? null;
+    if (!rec) return null;
+    if (kind === 'translated' && expectedFingerprint !== undefined) {
+      const recordFp = rec.originalFingerprint ?? rec.transcript.originalFingerprint;
+      if (!recordFp || recordFp !== expectedFingerprint) {
+        return null;
+      }
+    }
+    return rec.transcript;
   }
 
   const allForVideo = await dbGetByIndex<StoredTranscriptRecord>(
@@ -92,7 +131,14 @@ export async function loadTranscriptFromDB(
     'by_videoKey',
     vKey,
   );
-  const matching = allForVideo.filter((record) => (record.kind ?? 'original') === kind);
+  const matching = allForVideo.filter((record) => {
+    if ((record.kind ?? 'original') !== kind) return false;
+    if (kind === 'translated' && expectedFingerprint !== undefined) {
+      const recordFp = record.originalFingerprint ?? record.transcript.originalFingerprint;
+      return recordFp !== undefined && recordFp === expectedFingerprint;
+    }
+    return true;
+  });
   if (matching.length === 0) return null;
   matching.sort((a, b) => b.updatedAt - a.updatedAt);
   return matching[0]?.transcript ?? null;

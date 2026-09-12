@@ -2,10 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_SETTINGS,
   CHAT_PORT,
+  TRANSLATE_PORT,
   type ChatPortCommand,
   type ChatPortEvent,
+  type TranslatePortCommand,
+  type TranslatePortEvent,
   type PageVideo,
 } from '@/core/messaging';
+import { saveTranscriptToDB } from '@/core/repositories/transcripts';
 import type { Transcript } from '@/core/transcript';
 
 const getSettings = vi.fn();
@@ -70,7 +74,7 @@ vi.mock('@/core/repositories/transcripts', () => ({
   clearTranscriptsFromDB: vi.fn(),
   getTranscriptsStats: vi.fn(),
   loadTranscriptFromDB: vi.fn(),
-  saveTranscriptToDB: vi.fn(),
+  saveTranscriptToDB: vi.fn(async () => true),
 }));
 
 vi.mock('@/core/repositories/knowledge', () => ({
@@ -486,5 +490,169 @@ describe('background chat Port flow with real Agent and ReadableStream', () => {
       content: 'Some initial text ',
       status: 'interrupted',
     });
+  });
+
+  it('translate port saves validated transcript once and attaches originalFingerprint', async () => {
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { content: '[0] 译文' }, finish_reason: 'stop' }] }),
+      ]),
+    );
+
+    let onMessage: ((command: TranslatePortCommand) => void) | undefined;
+    const emittedEvents: TranslatePortEvent[] = [];
+    const port: FakePort = {
+      name: TRANSLATE_PORT,
+      onMessage: {
+        addListener: (listener) => {
+          onMessage = listener as unknown as (command: TranslatePortCommand) => void;
+        },
+      },
+      onDisconnect: { addListener: vi.fn() },
+      postMessage: (event) => emittedEvents.push(event as TranslatePortEvent),
+    };
+
+    onConnectListeners[0]!(port);
+
+    const testCues = [{ idx: 0, fromMs: 0, toMs: 1000, content: 'Hello' }];
+    onMessage!({
+      type: 'start',
+      videoRef: { tid: 'youtube', vid: 'video-1' },
+      cues: testCues,
+      targetLang: 'zh-CN',
+      originalFingerprint: 'v1-test-fp',
+    });
+
+    await vi.waitFor(() => {
+      expect(emittedEvents.some((e) => e.type === 'done')).toBe(true);
+    });
+
+    expect(saveTranscriptToDB).toHaveBeenCalledOnce();
+    const savedArg = (saveTranscriptToDB as any).mock.calls[0][0];
+    expect(savedArg.originalFingerprint).toBe('v1-test-fp');
+    expect(savedArg.cues[0].content).toBe('译文');
+  });
+
+  it('translate port never saves to DB and emits error on retry exhaustion', async () => {
+    // Model fails to output cue [0] across all attempts
+    stubFetch(async () =>
+      sseResponse([
+        data({ choices: [{ delta: { content: '[99] 错位' }, finish_reason: 'stop' }] }),
+      ]),
+    );
+
+    let onMessage: ((command: TranslatePortCommand) => void) | undefined;
+    const emittedEvents: TranslatePortEvent[] = [];
+    const port: FakePort = {
+      name: TRANSLATE_PORT,
+      onMessage: {
+        addListener: (listener) => {
+          onMessage = listener as unknown as (command: TranslatePortCommand) => void;
+        },
+      },
+      onDisconnect: { addListener: vi.fn() },
+      postMessage: (event) => emittedEvents.push(event as TranslatePortEvent),
+    };
+
+    onConnectListeners[0]!(port);
+
+    const testCues = [{ idx: 0, fromMs: 0, toMs: 1000, content: 'Hello' }];
+    onMessage!({
+      type: 'start',
+      videoRef: { tid: 'youtube', vid: 'video-1' },
+      cues: testCues,
+      targetLang: 'zh-CN',
+      originalFingerprint: 'v1-test-fp',
+    });
+
+    await vi.waitFor(() => {
+      expect(emittedEvents.some((e) => e.type === 'error')).toBe(true);
+    });
+
+    expect(emittedEvents.some((e) => e.type === 'done')).toBe(false);
+    expect(saveTranscriptToDB).not.toHaveBeenCalled();
+    const errorEvent = emittedEvents.find((e) => e.type === 'error') as { type: 'error'; message: string };
+    expect(errorEvent.message).toContain('重试耗尽');
+  });
+
+  it('rejects stalled task A from overwriting cache or emitting done when task B arrives (adversarial deferred save)', async () => {
+    let resolveSaveA!: () => void;
+    const saveAPromise = new Promise<void>((resolve) => {
+      resolveSaveA = resolve;
+    });
+
+    const savedVidOrder: string[] = [];
+
+    (saveTranscriptToDB as any).mockImplementation(async (t: any) => {
+      if (t.vid === 'vid-A') {
+        await saveAPromise;
+      }
+      savedVidOrder.push(t.vid);
+      return true;
+    });
+
+    stubFetch(async () => {
+      // Return translation based on prompt content
+      return sseResponse([
+        data({ choices: [{ delta: { content: '[0] 译文' }, finish_reason: 'stop' }] }),
+      ]);
+    });
+
+    let onMessage: ((command: TranslatePortCommand) => void) | undefined;
+    const emittedEvents: TranslatePortEvent[] = [];
+    const port: FakePort = {
+      name: TRANSLATE_PORT,
+      onMessage: {
+        addListener: (listener) => {
+          onMessage = listener as unknown as (command: TranslatePortCommand) => void;
+        },
+      },
+      onDisconnect: { addListener: vi.fn() },
+      postMessage: (event) => emittedEvents.push(event as TranslatePortEvent),
+    };
+
+    onConnectListeners[0]!(port);
+
+    // 1. Task A starts
+    onMessage!({
+      type: 'start',
+      videoRef: { tid: 'youtube', vid: 'vid-A' },
+      cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: 'Text A' }],
+      targetLang: 'zh-CN',
+      originalFingerprint: 'fp-A',
+    });
+
+    // Wait until Task A reaches saveTranscriptToDB and is stalled
+    await vi.waitFor(() => {
+      expect(saveTranscriptToDB).toHaveBeenCalled();
+    });
+
+    // 2. Task B starts before Task A finishes saving
+    onMessage!({
+      type: 'start',
+      videoRef: { tid: 'youtube', vid: 'vid-B' },
+      cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: 'Text B' }],
+      targetLang: 'zh-CN',
+      originalFingerprint: 'fp-B',
+    });
+
+    // Task B completes and emits done
+    await vi.waitFor(() => {
+      const doneEvent = emittedEvents.find((e) => e.type === 'done') as { type: 'done'; transcript: any };
+      expect(doneEvent).toBeDefined();
+      expect(doneEvent.transcript.vid).toBe('vid-B');
+    });
+
+    // 3. Now resolve Task A's stalled save
+    resolveSaveA();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // Stale Task A must NEVER emit done to the port
+    const doneEvents = emittedEvents.filter((e) => e.type === 'done');
+    expect(doneEvents).toHaveLength(1);
+    expect((doneEvents[0] as any).transcript.vid).toBe('vid-B');
+
+    // Stale Task A must not emit any new events after B finished
+    expect(emittedEvents.some((e) => (e as any).transcript?.vid === 'vid-A')).toBe(false);
   });
 });

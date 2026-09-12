@@ -414,7 +414,13 @@ export async function handleMessage(
     case 'GET_TRANSLATION':
       // Only ever a translation. Asking without the kind returned the video's
       // own subtitles whenever their language matched the target.
-      return loadTranscriptFromDB(message.videoRef, undefined, message.targetLang, 'translated');
+      return loadTranscriptFromDB(
+        message.videoRef,
+        undefined,
+        message.targetLang,
+        'translated',
+        message.originalFingerprint,
+      );
 
     case 'CAPTURE_FRAME': {
       try {
@@ -895,29 +901,38 @@ export function attachAsrPort(port: chrome.runtime.Port): void {
 
 function attachTranslatePort(port: chrome.runtime.Port): void {
   let abortController: AbortController | null = null;
-
-  const emit = (event: TranslatePortEvent) => {
-    try {
-      port.postMessage(event);
-    } catch {
-      // The panel may have closed.
-    }
-  };
+  let generation = 0;
 
   port.onMessage.addListener((command: TranslatePortCommand) => {
     if (command.type === 'abort') {
       abortController?.abort();
       abortController = null;
+      generation++;
       return;
     }
 
     abortController?.abort();
-    abortController = new AbortController();
-    const signal = abortController.signal;
+    const turnController = new AbortController();
+    abortController = turnController;
+    const signal = turnController.signal;
+    const mine = ++generation;
+
+    const isCurrent = () => mine === generation && !signal.aborted;
+
+    const emit = (event: TranslatePortEvent) => {
+      if (!isCurrent()) return;
+      try {
+        port.postMessage(event);
+      } catch {
+        // The panel may have closed.
+      }
+    };
 
     void (async () => {
       try {
         const settings = await getSettings();
+        if (!isCurrent()) return;
+
         const provider =
           settings.providers.find((candidate) => candidate.id === settings.activeProviderId) ??
           settings.providers[0] ??
@@ -934,20 +949,33 @@ function attachTranslatePort(port: chrome.runtime.Port): void {
           command.targetLang,
           {
             signal,
-            onProgress: (done, total) => emit({ type: 'progress', done, total }),
+            originalFingerprint: command.originalFingerprint,
+            sourceLang: command.sourceLang,
+            onProgress: (done, total) => {
+              if (isCurrent()) {
+                emit({ type: 'progress', done, total });
+              }
+            },
           },
         );
 
-        await saveTranscriptToDB(transcript);
+        if (!isCurrent()) return;
+
+        const committed = await saveTranscriptToDB(transcript, isCurrent);
+
+        if (!committed || !isCurrent()) return;
+
         emit({ type: 'done', transcript });
       } catch (error: unknown) {
-        if (signal.aborted) return;
+        if (!isCurrent()) return;
         emit({
           type: 'error',
           message: `翻译失败: ${error instanceof Error ? error.message : String(error)}`,
         });
       } finally {
-        if (abortController?.signal === signal) abortController = null;
+        if (mine === generation && abortController === turnController) {
+          abortController = null;
+        }
       }
     })();
   });
@@ -955,6 +983,7 @@ function attachTranslatePort(port: chrome.runtime.Port): void {
   port.onDisconnect.addListener(() => {
     abortController?.abort();
     abortController = null;
+    generation++;
   });
 }
 

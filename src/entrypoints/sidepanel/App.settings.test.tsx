@@ -1,7 +1,40 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Settings, SettingsPatch } from '@/core/messaging';
-import type { VideoInfo, Transcript } from '@/core/transcript';
+import { computeTranscriptFingerprint, type VideoInfo, type Transcript } from '@/core/transcript';
+
+interface FakePort {
+  name: string;
+  onMessage: { addListener(listener: (event: any) => void): void };
+  onDisconnect: { addListener(listener: () => void): void };
+  postMessage: ReturnType<typeof vi.fn>;
+  disconnect: ReturnType<typeof vi.fn>;
+  emit(event: any): void;
+}
+
+function makePort(name = 'translate'): FakePort {
+  let onMessage: ((event: any) => void) | undefined;
+  let onDisconnect: (() => void) | undefined;
+
+  return {
+    name,
+    onMessage: {
+      addListener(listener) {
+        onMessage = listener;
+      },
+    },
+    onDisconnect: {
+      addListener(listener) {
+        onDisconnect = listener;
+      },
+    },
+    postMessage: vi.fn(),
+    disconnect: vi.fn(() => onDisconnect?.()),
+    emit(event) {
+      onMessage?.(event);
+    },
+  };
+}
 
 const downloadedFiles: Array<{ content: string; filename: string; mimeType?: string }> = [];
 
@@ -54,6 +87,7 @@ describe('App settings live reaction in sidepanel', () => {
   let settings: Settings;
   let currentTranscriptState: Transcript | null = mockTranscript;
   let fetchTranscriptSpy = vi.fn();
+  let ports: FakePort[] = [];
   const renderers: ReactTestRenderer[] = [];
 
   beforeEach(async () => {
@@ -62,6 +96,7 @@ describe('App settings live reaction in sidepanel', () => {
     storageListeners = new Set();
     currentTranscriptState = mockTranscript;
     fetchTranscriptSpy = vi.fn();
+    ports = [];
 
     settings = {
       providers: [],
@@ -82,7 +117,7 @@ describe('App settings live reaction in sidepanel', () => {
     send = vi.fn(async (message: { type: string; [key: string]: any }) => {
       if (message.type === 'GET_SETTINGS') return settings;
       if (message.type === 'GET_VIDEO_STATE') {
-        return { video: mockVideo, transcript: mockTranscript, currentMs: 1500 };
+        return { video: mockVideo, transcript: currentTranscriptState, currentMs: 1500 };
       }
       if (message.type === 'GET_CONVERSATIONS') return [];
       if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
@@ -109,12 +144,11 @@ describe('App settings live reaction in sidepanel', () => {
     vi.stubGlobal('chrome', {
       runtime: {
         sendMessage: send,
-        connect: vi.fn(() => ({
-          onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
-          onDisconnect: { addListener: vi.fn(), removeListener: vi.fn() },
-          postMessage: vi.fn(),
-          disconnect: vi.fn(),
-        })),
+        connect: vi.fn((info?: { name?: string }) => {
+          const p = makePort(info?.name);
+          ports.push(p);
+          return p;
+        }),
         openOptionsPage: vi.fn(),
       },
       storage: {
@@ -396,6 +430,136 @@ describe('App settings live reaction in sidepanel', () => {
       .findAllByType('button')
       .find((b) => getNodeText(b).trim() === 'AI 翻译');
     expect(translateBtn?.props.title).toContain('English');
+  });
+
+  it('REAL App regression: source language change with same video/cues/timing produces distinct fingerprint, invalidates prior task and rejects stale cache/task, while identical language reload remains valid', async () => {
+    // 1. Same video, same cues, same timing, initial language is 'en'
+    currentTranscriptState = {
+      ...mockTranscript,
+      lang: 'en',
+    };
+
+    const expectedFpEn = computeTranscriptFingerprint(mockTranscript.cues, 'en');
+
+    const renderer = await mountAppAndSwitchToTranscript();
+
+    // Verify GET_TRANSLATION was sent with English fingerprint
+    const getCallsEn = send.mock.calls.filter(([m]) => m.type === 'GET_TRANSLATION');
+    expect(getCallsEn.length).toBeGreaterThan(0);
+    expect(getCallsEn[getCallsEn.length - 1]![0].originalFingerprint).toBe(expectedFpEn);
+
+    // Click "AI 翻译" button in real App to start translation task for English
+    const translateBtnEn = renderer.root
+      .findAllByType('button')
+      .find((b) => getNodeText(b).trim() === 'AI 翻译');
+    expect(translateBtnEn).toBeDefined();
+
+    await act(async () => {
+      translateBtnEn?.props.onClick();
+    });
+
+    // Task for English connected with expectedFpEn and sourceLang: 'en'
+    expect(ports.length).toBeGreaterThan(0);
+    const portEn = ports[ports.length - 1]!;
+    expect(portEn.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'start',
+        originalFingerprint: expectedFpEn,
+        sourceLang: 'en',
+      }),
+    );
+
+    // 2. Source language changes to 'es' on the same video, cues, and timing
+    const expectedFpEs = computeTranscriptFingerprint(mockTranscript.cues, 'es');
+    expect(expectedFpEs).not.toBe(expectedFpEn);
+
+    currentTranscriptState = {
+      ...mockTranscript,
+      lang: 'es',
+    };
+
+    // Trigger state refresh in App
+    await act(async () => {
+      emitSettingsStorageChange({ subtitle: { ...settings.subtitle } });
+      await Promise.resolve();
+    });
+
+    // Active prior English task must be aborted
+    expect(portEn.postMessage).toHaveBeenCalledWith({ type: 'abort' });
+
+    // Next GET_TRANSLATION must include the distinct Spanish fingerprint
+    const getCallsEs = send.mock.calls.filter(([m]) => m.type === 'GET_TRANSLATION');
+    expect(getCallsEs[getCallsEs.length - 1]![0].originalFingerprint).toBe(expectedFpEs);
+
+    // Stale delayed response from prior English task arrives -> MUST BE REJECTED
+    await act(async () => {
+      portEn.emit({
+        type: 'done',
+        transcript: {
+          ...mockTranscript,
+          lang: 'zh-CN',
+          cues: [{ idx: 0, fromMs: 1000, toMs: 3000, content: 'Stale English Translation' }],
+        },
+      });
+      await Promise.resolve();
+    });
+
+    // Cue list in App must NOT display stale translation
+    const allRenderedText = JSON.stringify(renderer.toJSON());
+    expect(allRenderedText).not.toContain('Stale English Translation');
+
+    // 3. Stale cache response with English fingerprint must also be rejected
+    send.mockImplementation(async (msg: { type: string; originalFingerprint?: string }) => {
+      if (msg.type === 'GET_TRANSLATION') {
+        if (msg.originalFingerprint === expectedFpEn) {
+          return {
+            ...mockTranscript,
+            lang: 'zh-CN',
+            cues: [{ idx: 0, fromMs: 1000, toMs: 3000, content: 'Old English Cached Translation' }],
+          };
+        }
+      }
+      return null;
+    });
+
+    await act(async () => {
+      emitSettingsStorageChange({ subtitle: { ...settings.subtitle } });
+      await Promise.resolve();
+    });
+
+    expect(JSON.stringify(renderer.toJSON())).not.toContain('Old English Cached Translation');
+
+    // 4. Identical language and cue reload remains cache-valid
+    const validSpanishTranslation = {
+      ...mockTranscript,
+      lang: 'zh-CN',
+      originalFingerprint: expectedFpEs,
+      cues: [
+        { idx: 0, fromMs: 1000, toMs: 3000, content: 'Valid Spanish Translation' },
+        { idx: 1, fromMs: 4000, toMs: 7000, content: 'Segunda línea traducida' },
+      ],
+    };
+
+    send.mockImplementation(async (msg: { type: string; [key: string]: any }) => {
+      if (msg.type === 'GET_SETTINGS') return settings;
+      if (msg.type === 'GET_VIDEO_STATE') {
+        return { video: mockVideo, transcript: currentTranscriptState, currentMs: 1500 };
+      }
+      if (msg.type === 'GET_CONVERSATIONS') return [];
+      if (msg.type === 'GET_CONVERSATION_MESSAGES') return [];
+      if (msg.type === 'GET_TRANSLATION') {
+        if (msg.originalFingerprint === expectedFpEs) {
+          return validSpanishTranslation;
+        }
+      }
+      return null;
+    });
+
+    // Reload with identical video, language 'es', and identical cues
+    const reloadRenderer = await mountAppAndSwitchToTranscript();
+
+    // Cached Spanish translation is loaded and visible in App
+    expect(JSON.stringify(reloadRenderer.toJSON())).toContain('Valid Spanish Translation');
   });
 
   it('preserves live storage changes when deferred initial GET_SETTINGS resolves later (race guard)', async () => {
