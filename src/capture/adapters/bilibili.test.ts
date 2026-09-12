@@ -1,0 +1,292 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  BilibiliApiError,
+  bilibiliVid,
+  fetchMeta,
+  fetchSubtitle,
+  isBilibili,
+  pickSubtitle,
+} from './bilibili';
+import { capture } from '../index';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('bilibili adapter helpers', () => {
+  it('identifies desktop and mobile Bilibili video URLs', () => {
+    expect(isBilibili('https://www.bilibili.com/video/BV1xx411c7mD')).toBe(true);
+    expect(isBilibili('https://m.bilibili.com/video/BV1xx411c7mD')).toBe(true);
+    expect(isBilibili('http://bilibili.com/video/BV1xx411c7mD')).toBe(true);
+    expect(isBilibili('https://www.youtube.com/watch?v=123')).toBe(false);
+    expect(isBilibili('https://www.bilibili.com/bangumi/play/ep123')).toBe(false);
+  });
+
+  it('formats video vid from aid and page', () => {
+    expect(bilibiliVid(12345, 1)).toBe('12345_1');
+    expect(bilibiliVid(12345, 2)).toBe('12345_2');
+  });
+
+  it('picks subtitle matching preferred language prefix or falls back to the first', () => {
+    const subs = [
+      { lan: 'zh-CN', lan_doc: '中文（中国）', subtitle_url: '//example.com/zh.json' },
+      { lan: 'en-US', lan_doc: 'English', subtitle_url: '//example.com/en.json' },
+    ];
+    expect(pickSubtitle(subs, 'en')?.lan).toBe('en-US');
+    expect(pickSubtitle(subs, 'zh')?.lan).toBe('zh-CN');
+    expect(pickSubtitle(subs, 'ja')?.lan).toBe('zh-CN');
+    expect(pickSubtitle([], 'zh')).toBeNull();
+  });
+
+  it('fetches subtitle JSON protocol-relative URL and parses cues', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          body: [{ from: 1.0, to: 2.5, content: '字幕测试' }],
+        }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const cues = await fetchSubtitle({
+      lan: 'zh-CN',
+      lan_doc: '中文',
+      subtitle_url: '//i0.hdslb.com/sub.json',
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith('https://i0.hdslb.com/sub.json', {
+      credentials: 'omit',
+    });
+    expect(cues).toEqual([{ idx: 0, fromMs: 1000, toMs: 2500, content: '字幕测试' }]);
+  });
+});
+
+describe('fetchMeta and capture error handling', () => {
+  const pageUrl = 'https://www.bilibili.com/video/BV1xx411c7mD';
+  const pageVideo = {
+    tid: 'bilibili' as const,
+    vid: '1001_1',
+    url: pageUrl,
+    title: '测试视频',
+    durationMs: 60000,
+    currentMs: 0,
+    paused: false,
+  };
+
+  const mockViewSuccess = {
+    code: 0,
+    data: {
+      aid: 1001,
+      title: '测试视频',
+      pages: [{ cid: 2001, part: 'P1' }],
+    },
+  };
+
+  it('returns subtitles and needLogin=false when player API succeeds with subtitles', async () => {
+    const requestedUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      requestedUrls.push(url);
+
+      if (url.includes('/x/web-interface/view')) {
+        return jsonResponse(mockViewSuccess);
+      }
+      if (url.includes('/x/player/wbi/v2')) {
+        return jsonResponse({
+          code: 0,
+          data: {
+            subtitle: {
+              subtitles: [
+                { lan: 'zh-CN', lan_doc: '中文', subtitle_url: '//i0.hdslb.com/sub.json' },
+              ],
+            },
+          },
+        });
+      }
+      if (url.includes('/sub.json')) {
+        return new Response(JSON.stringify({ body: [{ from: 0, to: 1, content: '你好' }] }));
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const meta = await fetchMeta(pageUrl);
+    expect(meta).not.toBeNull();
+    expect(meta?.subtitles).toHaveLength(1);
+    expect(meta?.needLogin).toBe(false);
+
+    // Nav must NOT be called when player API succeeded.
+    expect(requestedUrls.some((u) => u.includes('/x/web-interface/nav'))).toBe(false);
+
+    // Capture layer should succeed.
+    const result = await capture(1, pageVideo, 'zh-CN');
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.transcript.tid).toBe('bilibili');
+      expect(result.transcript.cues[0]?.content).toBe('你好');
+    }
+  });
+
+  it('swallows player business error as subtitles=[] and needLogin=true when confirmed not logged in', async () => {
+    const navCalls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+
+      if (url.includes('/x/web-interface/view')) {
+        return jsonResponse(mockViewSuccess);
+      }
+      if (url.includes('/x/player/wbi/v2')) {
+        // Player business refusal with arbitrary code (no code assumption).
+        return jsonResponse({ code: -404, message: '啥都木有' });
+      }
+      if (url.includes('/x/web-interface/nav')) {
+        navCalls.push(url);
+        return jsonResponse({ code: -101, message: '账号未登录' });
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const meta = await fetchMeta(pageUrl);
+    expect(meta).not.toBeNull();
+    expect(meta?.subtitles).toEqual([]);
+    expect(meta?.needLogin).toBe(true);
+
+    // Nav is queried exactly once, not duplicated.
+    expect(navCalls).toHaveLength(1);
+
+    // Capture layer surfaces login-required when needLogin=true and no subtitles.
+    const result = await capture(1, pageVideo, 'zh-CN');
+    expect(result).toEqual({ ok: false, reason: 'login-required' });
+  });
+
+  it('re-throws original BilibiliApiError when player business error occurs and confirmed logged in', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+
+      if (url.includes('/x/web-interface/view')) {
+        return jsonResponse(mockViewSuccess);
+      }
+      if (url.includes('/x/player/wbi/v2')) {
+        // Player business refusal (e.g. risk control or API refusal).
+        return jsonResponse({ code: -412, message: '请求被风控拦截' });
+      }
+      if (url.includes('/x/web-interface/nav')) {
+        // Confirmed logged in.
+        return jsonResponse({ code: 0, data: { isLogin: true } });
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // fetchMeta must re-throw the original BilibiliApiError without hiding it as "no subtitles".
+    let caught: unknown;
+    try {
+      await fetchMeta(pageUrl);
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(BilibiliApiError);
+    const apiError = caught as BilibiliApiError;
+    expect(apiError.code).toBe(-412);
+    expect(apiError.message).toContain('-412');
+    expect(apiError.message).toContain('请求被风控拦截');
+
+    // From capture layer, this error is visible failure ('network-error'), NEVER disguised as 'no-subtitles'.
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const result = await capture(1, pageVideo, 'zh-CN');
+    expect(result).toEqual({ ok: false, reason: 'network-error' });
+    consoleSpy.mockRestore();
+  });
+
+  it('directly throws HTTP errors without consulting login state', async () => {
+    const navCalls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+
+      if (url.includes('/x/web-interface/view')) {
+        return jsonResponse(mockViewSuccess);
+      }
+      if (url.includes('/x/player/wbi/v2')) {
+        // HTTP 500 server error (not an API business JSON body).
+        return new Response('Internal Server Error', { status: 500 });
+      }
+      if (url.includes('/x/web-interface/nav')) {
+        navCalls.push(url);
+        return jsonResponse({ code: 0, data: { isLogin: false } });
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(fetchMeta(pageUrl)).rejects.toThrow('bilibili 500');
+    // Nav must NOT be called for an HTTP transport error.
+    expect(navCalls).toHaveLength(0);
+
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const result = await capture(1, pageVideo, 'zh-CN');
+    expect(result).toEqual({ ok: false, reason: 'network-error' });
+    consoleSpy.mockRestore();
+  });
+
+  it('directly throws network fetch rejections without consulting login state', async () => {
+    const navCalls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+
+      if (url.includes('/x/web-interface/view')) {
+        return jsonResponse(mockViewSuccess);
+      }
+      if (url.includes('/x/player/wbi/v2')) {
+        // Network connection dropped.
+        throw new TypeError('Failed to fetch');
+      }
+      if (url.includes('/x/web-interface/nav')) {
+        navCalls.push(url);
+        return jsonResponse({ code: 0, data: { isLogin: false } });
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(fetchMeta(pageUrl)).rejects.toThrow('Failed to fetch');
+    expect(navCalls).toHaveLength(0);
+
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const result = await capture(1, pageVideo, 'zh-CN');
+    expect(result).toEqual({ ok: false, reason: 'network-error' });
+    consoleSpy.mockRestore();
+  });
+
+  it('does not treat a nav business error as proof that the user is signed out', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+
+      if (url.includes('/x/web-interface/view')) {
+        return jsonResponse(mockViewSuccess);
+      }
+      if (url.includes('/x/player/wbi/v2')) {
+        return jsonResponse({ code: -412, message: '请求被风控拦截' });
+      }
+      if (url.includes('/x/web-interface/nav')) {
+        return jsonResponse({ code: -503, message: '服务不可用' });
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(fetchMeta(pageUrl)).rejects.toMatchObject({
+      name: 'BilibiliApiError',
+      code: -503,
+    });
+  });
+});
