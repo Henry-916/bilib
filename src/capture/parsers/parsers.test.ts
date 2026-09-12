@@ -81,6 +81,23 @@ second`);
   });
 });
 
+describe('parseJson3 duration handling', () => {
+  it('falls back to the next event when the duration is zero', () => {
+    // Auto-generated tracks emit zero-duration segment boundaries. `0 != null`
+    // made the end equal the start, and normalizeCues then dropped the line.
+    const cues = parseJson3(
+      JSON.stringify({
+        events: [
+          { tStartMs: 0, dDurationMs: 0, segs: [{ utf8: 'first' }] },
+          { tStartMs: 2000, dDurationMs: 1000, segs: [{ utf8: 'second' }] },
+        ],
+      }),
+    );
+    expect(cues.map((cue) => cue.content)).toEqual(['first', 'second']);
+    expect(cues[0]).toMatchObject({ fromMs: 0, toMs: 2000 });
+  });
+});
+
 describe('parseJson3', () => {
   it('joins segs and honours dDurationMs', () => {
     const cues = parseJson3(
@@ -147,6 +164,41 @@ describe('parseTtml', () => {
     const cues = parseTtml('<tt><p begin="2s" dur="1.5s">offset</p></tt>');
     expect(cues[0]).toMatchObject({ fromMs: 2000, toMs: 3500 });
   });
+
+  it('parses namespace-prefixed paragraphs', () => {
+    // EBU-TT, SMPTE-TT and most CDN-served TTML use a `tt:` prefix, and the
+    // sniffer already routes that form here. Matching only bare <p> found
+    // nothing in them and the video was reported as having no subtitles.
+    const cues = parseTtml(
+      '<tt:tt><tt:body><tt:div>' +
+        '<tt:p begin="00:00:01.000" end="00:00:02.000">prefixed</tt:p>' +
+        '</tt:div></tt:body></tt:tt>',
+    );
+    expect(cues).toEqual([{ idx: 0, fromMs: 1000, toMs: 2000, content: 'prefixed' }]);
+  });
+
+  it('does not double-decode entities', () => {
+    // `&amp;lt;` is a literal "&lt;" in the caption text. Decoding &amp; first
+    // turns it into a real "<", which then reads as markup downstream.
+    const cues = parseTtml('<tt><p begin="0s" dur="1s">a &amp;lt;b&amp;gt; c</p></tt>');
+    expect(cues[0]?.content).toBe('a &lt;b&gt; c');
+  });
+
+  it('leaves out-of-range numeric references alone instead of throwing', () => {
+    // String.fromCodePoint throws a RangeError past U+10FFFF, and the throw
+    // escaped parseTtml and parseAny — one bad entity failed the whole capture.
+    const cues = parseTtml(
+      '<tt><p begin="0s" dur="1s">a &#x110000; b &#9999999; c &#xD800; d</p></tt>',
+    );
+    expect(cues[0]?.content).toBe('a &#x110000; b &#9999999; c &#xD800; d');
+  });
+
+  it('decodes quote and numeric entities', () => {
+    const cues = parseTtml(
+      '<tt><p begin="0s" dur="1s">&quot;hi&quot; &apos;there&apos; &#39;x&#39; &#x41;</p></tt>',
+    );
+    expect(cues[0]?.content).toBe(`"hi" 'there' 'x' A`);
+  });
 });
 
 describe('parseAny', () => {
@@ -163,5 +215,22 @@ describe('parseAny', () => {
     expect(parseAny('not subtitles at all')).toEqual([]);
     expect(parseAny('{ broken json')).toEqual([]);
     expect(parseAny(JSON.stringify({ somethingElse: true }))).toEqual([]);
+  });
+
+  it('tolerates a byte-order mark on JSON payloads', () => {
+    // `trim()` strips U+FEFF, so the dispatch used to succeed while the
+    // untrimmed string was handed to JSON.parse, which threw. Every cue was
+    // lost and the result was indistinguishable from "no subtitles".
+    const json3 = JSON.stringify({ events: [{ tStartMs: 0, dDurationMs: 1000, segs: [{ utf8: 'x' }] }] });
+    const bilibili = JSON.stringify({ body: [{ from: 0, to: 1, content: 'x' }] });
+    expect(parseAny('﻿' + json3)).toHaveLength(1);
+    expect(parseAny('﻿' + bilibili)).toHaveLength(1);
+  });
+
+  it('routes TTML that opens with a doctype or a comment', () => {
+    // Neither matches the TTML sniff, and an XML comment's `-->` terminator
+    // satisfies the VTT check, so these were handed to the wrong parser.
+    expect(parseAny('<!DOCTYPE tt><tt><p begin="0s" dur="1s">x</p></tt>')).toHaveLength(1);
+    expect(parseAny('<!-- generated --><tt><p begin="0s" dur="1s">x</p></tt>')).toHaveLength(1);
   });
 });

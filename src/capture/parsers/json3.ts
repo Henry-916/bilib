@@ -30,7 +30,11 @@ export function parseJson3(input: string): Cue[] {
     if (!content) continue;
 
     const fromMs = ev.tStartMs;
-    const explicitEnd = ev.dDurationMs != null ? fromMs + ev.dDurationMs : undefined;
+    // A zero duration is not an end time. Auto-generated tracks emit
+    // zero-length segment boundaries, and treating one as explicit made the
+    // cue end where it began, so `normalizeCues` discarded the line entirely.
+    const explicitEnd =
+      ev.dDurationMs != null && ev.dDurationMs > 0 ? fromMs + ev.dDurationMs : undefined;
     const nextStart = events[i + 1]?.tStartMs;
     const toMs = explicitEnd ?? nextStart ?? fromMs + 3000;
     raw.push({ fromMs, toMs, content });
