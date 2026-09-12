@@ -52,6 +52,21 @@ describe('storage settings migration and update', () => {
     expect(migrated.quickPrompts.length).toBeGreaterThan(0);
   });
 
+  it('defaults the ASR language to auto for settings saved before it existed', () => {
+    // The hint used to be derived from the subtitle-language preference, so an
+    // English video recorded under a Chinese preference told the endpoint the
+    // audio was Chinese. `auto` sends no hint at all.
+    const legacy: Partial<SettingsRecord> = {
+      asr: { enabled: true, baseURL: 'https://api.example/v1', apiKey: 'k', model: 'whisper-1' } as Settings['asr'],
+    };
+
+    const migrated = migrateSettings(legacy);
+    expect(migrated.asr.language).toBe('auto');
+    // The rest of the section survives the migration.
+    expect(migrated.asr.enabled).toBe(true);
+    expect(migrated.asr.model).toBe('whisper-1');
+  });
+
   it('getSettings auto-migrates and writes back if unversioned', async () => {
     mockStore['settings'] = {
       providers: [],

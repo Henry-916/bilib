@@ -589,6 +589,28 @@ export function Options() {
                       placeholder="whisper-large-v3 / whisper-1"
                     />
                   </Field>
+
+                  <Field
+                    label="识别语言"
+                    hint="「自动」不向接口发送语言参数，由它自己判断语种。看英文视频时不要锁定成中文，否则识别质量会明显下降。"
+                  >
+                    <select
+                      className={inputClass}
+                      value={settings.asr.language ?? 'auto'}
+                      onChange={(event) =>
+                        update({
+                          asr: {
+                            ...settings.asr,
+                            language: event.target.value as Settings['asr']['language'],
+                          },
+                        })
+                      }
+                    >
+                      <option value="auto">自动检测（推荐）</option>
+                      <option value="zh">中文</option>
+                      <option value="en">English</option>
+                    </select>
+                  </Field>
                 </div>
               </div>
             )}
@@ -870,10 +892,13 @@ export function Options() {
           >
             <PanelHeader
               title="通用设置"
-              description="配置扩展界面语言与明暗主题模式。"
+              description="配置首选字幕语言与明暗主题模式。"
             />
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field label="语言">
+              <Field
+                label="首选字幕语言"
+                hint="视频提供多条字幕轨时优先抓取哪一条；没有匹配的就用第一条。界面始终是中文。"
+              >
                 <select
                   className={inputClass}
                   value={settings.language}
@@ -1106,11 +1131,25 @@ function SiteList({ sites, onChange }: { sites: string[]; onChange: (next: strin
   );
 }
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
+function Field({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  /** One line under the control, for settings whose effect is not obvious. */
+  hint?: string;
+  children: ReactNode;
+}) {
   return (
     <label className="block">
       <span className="mb-1 block text-xs font-medium text-neutral-600 dark:text-neutral-400">{label}</span>
       {children}
+      {hint && (
+        <span className="mt-1 block text-[11px] leading-relaxed text-neutral-400 dark:text-neutral-500">
+          {hint}
+        </span>
+      )}
     </label>
   );
 }

@@ -59,7 +59,7 @@ function installChrome() {
   const settings: Settings = {
     providers: [],
     activeProviderId: null,
-    asr: { enabled: false, baseURL: '', apiKey: '', model: '' },
+    asr: { enabled: false, baseURL: '', apiKey: '', model: '', language: 'auto' as const },
     language: 'zh-CN',
     autoFetchOnLoad: false,
     theme: 'system',

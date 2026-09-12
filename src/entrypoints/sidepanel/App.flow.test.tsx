@@ -43,7 +43,7 @@ describe('App executable chat message flow', () => {
     currentVideo = video;
     settings = {
       providers: [], activeProviderId: null,
-      asr: { enabled: false, baseURL: '', apiKey: '', model: '' }, language: 'zh-CN',
+      asr: { enabled: false, baseURL: '', apiKey: '', model: '', language: 'auto' as const }, language: 'zh-CN',
       autoFetchOnLoad: false, theme: 'system', mcpServers: [], extraSites: [],
       chat: { saveHistory: true, autoTitle: true }, subtitle: { bilingual: false, targetLang: 'zh-CN', fontSize: 'sm' },
       export: { defaultFormat: 'markdown', includeTimestamps: true }, knowledgeBase: { autoIndex: false }, quickPrompts: [],
