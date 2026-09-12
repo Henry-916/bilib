@@ -41,16 +41,40 @@ export interface StreamHandlers {
   signal?: AbortSignal;
 }
 
+export type CompletionTerminationReason =
+  | 'stop'
+  | 'done'
+  | 'tool_calls'
+  | 'length'
+  | 'content_filter'
+  | 'incomplete'
+  | 'error'
+  | 'unknown';
+
+export interface CompletionTermination {
+  reason: CompletionTerminationReason;
+  ok: boolean;
+  message?: string;
+}
+
 export interface Completion {
   content: string;
   reasoning: string;
   toolCalls: ToolCall[];
   finishReason: string | null;
+  /** True if the SSE stream explicitly received [DONE]. */
+  sawDone?: boolean;
+  /** Structured termination classification. */
+  termination: CompletionTermination;
   /**
    * A bounded prefix of the raw body, kept only so a response that parsed to
    * nothing can say what it actually was. Not part of the model's output.
    */
   raw?: string;
+}
+
+export function isCompletionSuccessful(completion: Completion): boolean {
+  return completion.termination.ok;
 }
 
 /** Enough of a non-SSE body to identify it; never the whole stream. */
@@ -112,7 +136,7 @@ export async function streamChat(
       throw new LlmError(await describeError(response), response.status);
     }
 
-    const completion = await consumeStream(response.body, handlers, opening.signal);
+    const completion = await consumeStream(response.body, handlers, opening.signal, tools);
 
     // A 200 that is not an SSE stream yields no `data:` lines at all, so the
     // loop above collects nothing and the agent would read that as "the model
@@ -158,6 +182,7 @@ async function consumeStream(
   body: ReadableStream<Uint8Array>,
   handlers: StreamHandlers,
   signal?: AbortSignal,
+  tools?: ToolSchema[],
 ): Promise<Completion> {
   const streamId = streamCounter++;
   const reader = body.getReader();
@@ -168,6 +193,7 @@ async function consumeStream(
   let content = '';
   let reasoning = '';
   let finishReason: string | null = null;
+  let sawDone = false;
   // Keyed by the delta's `index`. Some gateways omit it entirely, so a
   // fallback is needed — but it cannot simply be "the next free slot": a
   // continuation fragment carries neither `id` nor `name`, and giving it a
@@ -177,25 +203,7 @@ async function consumeStream(
   const partial = new Map<number, ToolCall>();
   let lastToolIndex = -1;
 
-  const handleEvent = (event: string): void => {
-    // One SSE event may carry several `data:` lines, and the payload is their
-    // concatenation — a provider that pretty-prints its JSON chunks is legal
-    // and would otherwise fail to parse on every single line. (The MCP
-    // transport in this repo already reassembles them this way.)
-    const dataLines: string[] = [];
-    for (const line of event.split(/\r?\n/)) {
-      if (!line.startsWith('data:')) continue;
-      const value = line.slice(5).replace(/^ /, '');
-      if (value.trim() === '[DONE]') continue;
-      dataLines.push(value);
-    }
-    if (dataLines.length === 0) return;
-
-    // The spec says one event's `data:` lines concatenate into a single
-    // payload, and a provider that pretty-prints its JSON relies on that. But
-    // some gateways instead pack two whole chunks into one event without the
-    // blank line between them, where joining produces invalid JSON and would
-    // discard both. Try the spec-correct reading first, then per line.
+  const processDataLines = (dataLines: string[]): void => {
     let chunks: StreamChunk[];
     try {
       chunks = [JSON.parse(dataLines.join('\n')) as StreamChunk];
@@ -214,7 +222,40 @@ async function consumeStream(
     for (const parsed of chunks) applyChunk(parsed);
   };
 
+  const handleEvent = (event: string): void => {
+    // One SSE event may carry several `data:` lines, and the payload is their
+    // concatenation — a provider that pretty-prints its JSON chunks is legal
+    // and would otherwise fail to parse on every single line. (The MCP
+    // transport in this repo already reassembles them this way.)
+    const dataLines: string[] = [];
+    for (const line of event.split(/\r?\n/)) {
+      if (!line.startsWith('data:')) continue;
+      const value = line.slice(5).replace(/^ /, '');
+      if (value.trim() === '[DONE]') {
+        if (dataLines.length > 0) {
+          processDataLines(dataLines);
+          dataLines.length = 0;
+        }
+        sawDone = true;
+        continue;
+      }
+      dataLines.push(value);
+    }
+    if (dataLines.length > 0) {
+      processDataLines(dataLines);
+    }
+  };
+
   const applyChunk = (parsed: StreamChunk): void => {
+    if (parsed.error) {
+      const err = parsed.error;
+      const msg =
+        typeof err === 'string'
+          ? err
+          : (err as { message?: string }).message || '流式传输返回错误';
+      throw new LlmError(msg);
+    }
+
     const choice = parsed.choices?.[0];
     if (!choice) return;
     if (choice.finish_reason) finishReason = choice.finish_reason;
@@ -306,18 +347,27 @@ async function consumeStream(
       // SSE events are separated by a blank line; a network chunk may split one.
       const events = buffer.split(/\r?\n\r?\n/);
       buffer = events.pop() ?? '';
-      for (const event of events) handleEvent(event);
+      for (const event of events) {
+        handleEvent(event);
+        if (sawDone || finishReason === 'stop') break;
+      }
+      if (sawDone || finishReason === 'stop') break;
     }
 
-    const tail = decoder.decode();
-    if (rawHead.length < RAW_HEAD_CHARS) rawHead += tail.slice(0, RAW_HEAD_CHARS);
-    buffer += tail;
-    if (buffer.trim() !== '') handleEvent(buffer);
+    if (!sawDone && finishReason !== 'stop') {
+      const tail = decoder.decode();
+      if (rawHead.length < RAW_HEAD_CHARS) rawHead += tail.slice(0, RAW_HEAD_CHARS);
+      buffer += tail;
+      if (buffer.trim() !== '') handleEvent(buffer);
+    }
   } catch (error: unknown) {
     // Drop the connection rather than leaving it draining in the background.
     void reader.cancel().catch(() => {});
     throw error;
   } finally {
+    if (sawDone || finishReason === 'stop') {
+      void reader.cancel().catch(() => {});
+    }
     reader.releaseLock();
   }
 
@@ -325,14 +375,156 @@ async function consumeStream(
     .sort(([left], [right]) => left - right)
     .map(([index, call]) =>
       call.id === '' ? { ...call, id: `call_${streamId}_${index}` } : call,
-    )
-    .filter((call) => call.function.name !== '');
+    );
 
-  if (!finishReason && toolCalls.length > 0) finishReason = 'tool_calls';
-  return { content, reasoning, toolCalls, finishReason, raw: rawHead.slice(0, RAW_HEAD_CHARS) };
+  const allowedToolNames = new Set((tools ?? []).map((t) => t.function.name));
+
+  const termination = classifyTermination(finishReason, sawDone, toolCalls, allowedToolNames);
+  if (termination.reason === 'tool_calls') {
+    finishReason = 'tool_calls';
+  } else if (toolCalls.length > 0 && !termination.ok) {
+    if (finishReason === 'tool_calls') finishReason = null;
+  }
+
+  return {
+    content,
+    reasoning,
+    toolCalls,
+    finishReason,
+    sawDone,
+    termination,
+    raw: rawHead.slice(0, RAW_HEAD_CHARS),
+  };
+}
+
+function classifyTermination(
+  finishReason: string | null,
+  sawDone: boolean,
+  toolCalls: ToolCall[],
+  allowedToolNames: Set<string>,
+): CompletionTermination {
+  if (toolCalls.length > 0) {
+    if (finishReason === 'length') {
+      return {
+        reason: 'length',
+        ok: false,
+        message: '模型输出达到最大长度限制，工具调用未完成。',
+      };
+    }
+    if (finishReason === 'content_filter') {
+      return {
+        reason: 'content_filter',
+        ok: false,
+        message: '模型输出触发内容安全策略，未执行工具调用。',
+      };
+    }
+    if (finishReason !== null && finishReason !== 'tool_calls') {
+      return {
+        reason: 'unknown',
+        ok: false,
+        message: `模型以未预期的原因结束（${finishReason}），未执行工具调用。`,
+      };
+    }
+
+    const hasTerminationEvidence =
+      finishReason === 'tool_calls' || (finishReason === null && sawDone);
+    if (!hasTerminationEvidence) {
+      return {
+        reason: 'incomplete',
+        ok: false,
+        message: '模型输出异常中断（缺少终止标记），未执行工具调用。',
+      };
+    }
+
+    const hasBlankName = toolCalls.some(
+      (call) => !call.function.name || call.function.name.trim() === '',
+    );
+    if (hasBlankName) {
+      return {
+        reason: 'incomplete',
+        ok: false,
+        message: '存在未命名或声明不完整的工具调用，未执行工具调用。',
+      };
+    }
+
+    const hasInvalidArgs = toolCalls.some(
+      (call) => !isValidJson(call.function.arguments),
+    );
+    if (hasInvalidArgs) {
+      return {
+        reason: 'incomplete',
+        ok: false,
+        message: '工具调用参数不完整或格式错误，未执行工具调用。',
+      };
+    }
+
+    const hasUnknownTool = toolCalls.some((call) => !allowedToolNames.has(call.function.name));
+    if (hasUnknownTool) {
+      const unknownCall = toolCalls.find((call) => !allowedToolNames.has(call.function.name));
+      return {
+        reason: 'unknown',
+        ok: false,
+        message: `模型尝试调用未声明的工具「${unknownCall?.function.name || 'unknown'}」，未执行工具调用。`,
+      };
+    }
+
+    return {
+      reason: 'tool_calls',
+      ok: true,
+    };
+  }
+
+  if (finishReason === 'stop') {
+    return { reason: 'stop', ok: true };
+  }
+
+  if (sawDone && !finishReason) {
+    return { reason: 'done', ok: true };
+  }
+
+  if (finishReason === 'length') {
+    return {
+      reason: 'length',
+      ok: false,
+      message: '回答因达到最大长度限制而中断。',
+    };
+  }
+
+  if (finishReason === 'content_filter') {
+    return {
+      reason: 'content_filter',
+      ok: false,
+      message: '回答因触发内容安全策略而中断。',
+    };
+  }
+
+  if (finishReason !== null) {
+    return {
+      reason: 'unknown',
+      ok: false,
+      message: `模型以未预期的原因结束：${finishReason}`,
+    };
+  }
+
+  return {
+    reason: 'incomplete',
+    ok: false,
+    message: '响应流异常中断，未收到结束标记。',
+  };
+}
+
+export function isValidJson(value: string): boolean {
+  if (!value || value.trim() === '') return false;
+  try {
+    JSON.parse(value);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 interface StreamChunk {
+  error?: { message?: string; type?: string; code?: unknown } | string;
   choices?: Array<{
     finish_reason?: string | null;
     delta?: {

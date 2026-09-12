@@ -4,8 +4,11 @@ import {
   streamChat,
   type ChatMessage,
   type ChatMessageContentPart,
+  type Completion,
   type ToolCall,
   type ToolSchema,
+  LlmError,
+  isValidJson,
 } from './openai-compat';
 import {
   buildChapterMapPrompt,
@@ -33,6 +36,7 @@ export interface AgentDeps {
   emit: (event: ChatPortEvent) => void;
   signal: AbortSignal;
   mcp?: McpBridge;
+  schemas?: ToolSchema[];
   /** Asks the user about one call. Resolving false means they said no. */
   confirm?: (call: {
     id: string;
@@ -57,7 +61,7 @@ export async function runTurn(
   attachments?: ChatAttachment[],
 ): Promise<RunTurnResult> {
   const { provider, prompt, tools, emit, signal, mcp } = deps;
-  const schemas = mcp ? [...TOOL_SCHEMAS, ...mcp.schemas] : TOOL_SCHEMAS;
+  const schemas = deps.schemas ?? (mcp ? [...TOOL_SCHEMAS, ...mcp.schemas] : TOOL_SCHEMAS);
 
   if (attachments && attachments.length > 0) {
     const parts: ChatMessageContentPart[] = [{ type: 'text', text: userText }];
@@ -80,59 +84,117 @@ export async function runTurn(
       ...history,
     ];
 
-    const completion = await streamChat(provider, messages, schemas, {
-      onDelta: (text) => emit({ type: 'delta', text }),
-      onReasoning: (text) => emit({ type: 'reasoning', text }),
-      signal,
-    });
+    let completion: Completion;
+    try {
+      completion = await streamChat(provider, messages, schemas, {
+        onDelta: (text) => emit({ type: 'delta', text }),
+        onReasoning: (text) => emit({ type: 'reasoning', text }),
+        signal,
+      });
+    } catch (error: unknown) {
+      if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        throw error;
+      }
+      emit({
+        type: 'error',
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return { status: 'failed' };
+    }
+
+    if (!completion.termination.ok) {
+      if (completion.content) {
+        history.push({
+          role: 'assistant',
+          content: completion.content,
+        });
+      }
+      emit({
+        type: 'error',
+        message: completion.termination.message || '模型响应未完整结束。',
+      });
+      return { status: 'failed' };
+    }
+
+    if (completion.termination.reason === 'tool_calls') {
+      const allowedNames = new Set(schemas.map((s) => s.function.name));
+      const hasNameless = completion.toolCalls.some(
+        (call) => !call.function.name || call.function.name.trim() === '',
+      );
+      const hasInvalidArgs = completion.toolCalls.some(
+        (call) => !isValidJson(call.function.arguments),
+      );
+      const hasUnknownName = completion.toolCalls.some(
+        (call) => !allowedNames.has(call.function.name),
+      );
+
+      if (hasNameless || hasInvalidArgs || hasUnknownName) {
+        let message = '工具调用验证失败，未执行工具调用。';
+        if (hasNameless) message = '存在未命名或声明不完整的工具调用，未执行工具调用。';
+        else if (hasInvalidArgs) message = '工具调用参数不完整或格式错误，未执行工具调用。';
+        else if (hasUnknownName) {
+          const unknownCall = completion.toolCalls.find((call) => !allowedNames.has(call.function.name));
+          message = `模型尝试调用未声明的工具「${unknownCall?.function.name}」，未执行工具调用。`;
+        }
+
+        emit({
+          type: 'error',
+          message,
+        });
+        return { status: 'failed' };
+      }
+
+      history.push({
+        role: 'assistant',
+        content: completion.content || null,
+        tool_calls: completion.toolCalls,
+      });
+
+      // Run calls in parallel, then append every result in provider order.
+      const results = await Promise.all(
+        completion.toolCalls.map(async (call) => {
+          emit({
+            type: 'tool-start',
+            id: call.id,
+            name: call.function.name,
+            args: call.function.arguments,
+          });
+
+          try {
+            const output = await execute(call, deps);
+            emit({
+              type: 'tool-end',
+              id: call.id,
+              ok: !output.startsWith('Error:'),
+              preview: preview(output),
+            });
+            return { call, output };
+          } catch (error: unknown) {
+            const message = error instanceof Error ? error.message : String(error);
+            const output = `Error: ${message}`;
+            emit({ type: 'tool-end', id: call.id, ok: false, preview: output });
+            return { call, output };
+          }
+        }),
+      );
+
+      for (const { call, output } of results) {
+        history.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          name: call.function.name,
+          content: output,
+        });
+      }
+      continue;
+    }
 
     history.push({
       role: 'assistant',
       content: completion.content || null,
-      ...(completion.toolCalls.length > 0 ? { tool_calls: completion.toolCalls } : {}),
     });
-
-    if (completion.toolCalls.length === 0) {
-      emit({ type: 'done' });
-      return { status: 'complete' };
-    }
-
-    // Run calls in parallel, then append every result in provider order.
-    const results = await Promise.all(
-      completion.toolCalls.map(async (call) => {
-        emit({
-          type: 'tool-start',
-          id: call.id,
-          name: call.function.name,
-          args: call.function.arguments,
-        });
-
-        try {
-          const output = await execute(call, deps);
-          emit({
-            type: 'tool-end',
-            id: call.id,
-            ok: !output.startsWith('Error:'),
-            preview: preview(output),
-          });
-          return { call, output };
-        } catch (error: unknown) {
-          const message = error instanceof Error ? error.message : String(error);
-          const output = `Error: ${message}`;
-          emit({ type: 'tool-end', id: call.id, ok: false, preview: output });
-          return { call, output };
-        }
-      }),
-    );
-
-    for (const { call, output } of results) {
-      history.push({
-        role: 'tool',
-        tool_call_id: call.id,
-        name: call.function.name,
-        content: output,
-      });
-    }
+    emit({ type: 'done' });
+    return { status: 'complete' };
   }
 
   emit({
@@ -175,6 +237,11 @@ export async function summarize(
         [],
         { signal },
       );
+      if (!completion.termination.ok) {
+        throw new LlmError(
+          `章节分段分析未完整完成（${completion.termination.message || completion.termination.reason}），已终止摘要生成。`,
+        );
+      }
       mapped[index] = completion.content;
       emit({ type: 'progress', done: ++finished, total: windows.length });
     }
@@ -190,6 +257,12 @@ export async function summarize(
     [],
     { onDelta: (text) => emit({ type: 'delta', text }), signal },
   );
+
+  if (!completion.termination.ok) {
+    throw new LlmError(
+      `章节汇总未完整完成（${completion.termination.message || completion.termination.reason}），未生成最终摘要。`,
+    );
+  }
 
   emit({ type: 'done' });
   return { raw: completion.content };

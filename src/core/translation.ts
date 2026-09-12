@@ -1,6 +1,6 @@
 import type { Cue, Transcript, VideoRef } from './transcript';
 import type { Provider } from './messaging';
-import { streamChat, type ChatMessage } from '@/llm/openai-compat';
+import { streamChat, type ChatMessage, LlmError } from '@/llm/openai-compat';
 
 export interface BatchTranslateOptions {
   batchSize?: number;
@@ -74,6 +74,12 @@ export async function batchTranslate(
     const completion = await streamChat(provider, messages, [], {
       signal: options.signal,
     });
+
+    if (!completion.termination.ok) {
+      throw new LlmError(
+        `字幕翻译未完整完成（${completion.termination.message || completion.termination.reason}），已终止翻译。`,
+      );
+    }
 
     const parsedMap = parseTranslationResponse(completion.content);
 

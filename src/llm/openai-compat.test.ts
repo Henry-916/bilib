@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LlmError, streamChat, type ChatMessage } from './openai-compat';
+import { LlmError, streamChat, type ChatMessage, type ToolSchema } from './openai-compat';
 import type { Provider } from '@/core/messaging';
+
+const tool = (name: string): ToolSchema => ({
+  type: 'function',
+  function: { name, description: '', parameters: {} },
+});
 
 const provider: Provider = {
   id: 'p',
@@ -54,7 +59,7 @@ describe('streamChat', () => {
         ]),
       );
 
-      const result = await streamChat(provider, messages, []);
+      const result = await streamChat(provider, messages, [tool('only')]);
       expect(result.toolCalls).toHaveLength(1);
       expect(result.toolCalls[0]?.function.arguments).toBe('{"x":1}');
     })();
@@ -87,7 +92,7 @@ describe('streamChat', () => {
         ]),
       );
 
-      const result = await streamChat(provider, messages, []);
+      const result = await streamChat(provider, messages, [tool('only')]);
       expect(result.toolCalls).toHaveLength(1);
       expect(result.toolCalls[0]?.function.arguments).toBe('{"x":1}');
     })();
@@ -184,7 +189,7 @@ describe('streamChat', () => {
       ]),
     );
 
-    const result = await streamChat(provider, messages, []);
+    const result = await streamChat(provider, messages, [tool('first'), tool('second')]);
     expect(result.toolCalls.map((call) => call.function.name)).toEqual(['first', 'second']);
     expect(result.toolCalls.map((call) => call.function.arguments)).toEqual([
       '{"x":1}',
@@ -224,7 +229,7 @@ describe('streamChat', () => {
       ]),
     );
 
-    const result = await streamChat(provider, messages, []);
+    const result = await streamChat(provider, messages, [tool('seek_video')]);
 
     expect(result.toolCalls).toHaveLength(1);
     expect(result.toolCalls[0]!.id).toBe('call_1');
@@ -251,7 +256,7 @@ describe('streamChat', () => {
       ]),
     );
 
-    const result = await streamChat(provider, messages, []);
+    const result = await streamChat(provider, messages, [tool('first'), tool('second')]);
     expect(result.toolCalls.map((c) => c.function.name)).toEqual(['first', 'second']);
   });
 
@@ -282,7 +287,7 @@ describe('streamChat', () => {
       ]),
     );
 
-    const result = await streamChat(provider, messages, []);
+    const result = await streamChat(provider, messages, [tool('f')]);
     expect(result.finishReason).toBe('tool_calls');
     expect(JSON.parse(result.toolCalls[0]!.function.arguments)).toEqual({ a: 1 });
   });
@@ -306,15 +311,31 @@ describe('streamChat', () => {
     expect(result.content).toBe('ok');
   });
 
-  it('infers tool_calls when the gateway omits finish_reason', async () => {
+  it('infers tool_calls when the gateway omits finish_reason but provides [DONE] and valid args', async () => {
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'x', function: { name: 'f', arguments: '{}' } }] } }] }),
+        'data: [DONE]\n\n',
+      ]),
+    );
+
+    const result = await streamChat(provider, messages, [tool('f')]);
+    expect(result.finishReason).toBe('tool_calls');
+    expect(result.termination.ok).toBe(true);
+    expect(result.termination.reason).toBe('tool_calls');
+  });
+
+  it('does not infer tool_calls on bare EOF without finish_reason or [DONE]', async () => {
     stubFetch(
       sseResponse([
         data({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'x', function: { name: 'f', arguments: '{}' } }] } }] }),
       ]),
     );
 
-    const result = await streamChat(provider, messages, []);
-    expect(result.finishReason).toBe('tool_calls');
+    const result = await streamChat(provider, messages, [tool('f')]);
+    expect(result.finishReason).toBeNull();
+    expect(result.termination.ok).toBe(false);
+    expect(result.termination.reason).toBe('incomplete');
   });
 
   it('sends tools and auth headers, and omits the tools field when there are none', async () => {
@@ -357,7 +378,7 @@ describe('streamChat', () => {
       ]),
     );
 
-    const result = await streamChat(provider, messages, []);
+    const result = await streamChat(provider, messages, [tool('first'), tool('second')]);
     const ids = result.toolCalls.map((c) => c.id);
     expect(new Set(ids).size).toBe(2);
     expect(ids.every((id) => id !== '')).toBe(true);
@@ -376,9 +397,9 @@ describe('streamChat', () => {
     });
 
     stubFetch(sseResponse([event]));
-    const first = await streamChat(provider, messages, []);
+    const first = await streamChat(provider, messages, [tool('f')]);
     stubFetch(sseResponse([event]));
-    const second = await streamChat(provider, messages, []);
+    const second = await streamChat(provider, messages, [tool('f')]);
 
     expect(first.toolCalls[0]!.id).not.toBe(second.toolCalls[0]!.id);
   });
@@ -395,7 +416,7 @@ describe('streamChat', () => {
         }),
       ]),
     );
-    const result = await streamChat(provider, messages, []);
+    const result = await streamChat(provider, messages, [tool('f')]);
     expect(result.toolCalls[0]!.id).toBe('call_abc');
   });
 
@@ -466,5 +487,338 @@ describe('streamChat', () => {
   it('falls back to the raw body when the error is not JSON', async () => {
     stubFetch(new Response('upstream unavailable', { status: 502 }));
     await expect(streamChat(provider, messages, [])).rejects.toBeInstanceOf(LlmError);
+  });
+
+  it('succeeds on legal finish_reason=stop followed by EOF without [DONE]', async () => {
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { content: 'hello' } }] }),
+        data({ choices: [{ delta: {}, finish_reason: 'stop' }] }),
+      ]),
+    );
+
+    const result = await streamChat(provider, messages, []);
+    expect(result.content).toBe('hello');
+    expect(result.finishReason).toBe('stop');
+    expect(result.sawDone).toBe(false);
+    expect(result.termination.ok).toBe(true);
+    expect(result.termination.reason).toBe('stop');
+  });
+
+  it('succeeds as compatible completion when ended in [DONE] without finish_reason', async () => {
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { content: 'hello from done' } }] }),
+        'data: [DONE]\n\n',
+      ]),
+    );
+
+    const result = await streamChat(provider, messages, []);
+    expect(result.content).toBe('hello from done');
+    expect(result.finishReason).toBeNull();
+    expect(result.sawDone).toBe(true);
+    expect(result.termination.ok).toBe(true);
+    expect(result.termination.reason).toBe('done');
+  });
+
+  it('classifies bare text EOF without stop or DONE as incomplete non-success', async () => {
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { content: 'partial text' } }] }),
+      ]),
+    );
+
+    const result = await streamChat(provider, messages, []);
+    expect(result.content).toBe('partial text');
+    expect(result.finishReason).toBeNull();
+    expect(result.sawDone).toBe(false);
+    expect(result.termination.ok).toBe(false);
+    expect(result.termination.reason).toBe('incomplete');
+  });
+
+  it('classifies finish_reason=length as non-success with explicit reason', async () => {
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { content: 'too long' }, finish_reason: 'length' }] }),
+      ]),
+    );
+
+    const result = await streamChat(provider, messages, []);
+    expect(result.content).toBe('too long');
+    expect(result.finishReason).toBe('length');
+    expect(result.termination.ok).toBe(false);
+    expect(result.termination.reason).toBe('length');
+  });
+
+  it('classifies finish_reason=content_filter as non-success with explicit reason', async () => {
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { content: 'blocked' }, finish_reason: 'content_filter' }] }),
+      ]),
+    );
+
+    const result = await streamChat(provider, messages, []);
+    expect(result.content).toBe('blocked');
+    expect(result.finishReason).toBe('content_filter');
+    expect(result.termination.ok).toBe(false);
+    expect(result.termination.reason).toBe('content_filter');
+  });
+
+  it('fails clearly on streamed error object even with prior text', async () => {
+    const seenDeltas: string[] = [];
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { content: 'started ok, then ' } }] }),
+        'data: {"error":{"message":"Rate limit exceeded in stream","type":"requests","code":429}}\n\n',
+      ]),
+    );
+
+    await expect(
+      streamChat(provider, messages, [], {
+        onDelta: (text) => seenDeltas.push(text),
+      }),
+    ).rejects.toThrow(/Rate limit exceeded in stream/);
+
+    expect(seenDeltas).toEqual(['started ok, then ']);
+  });
+
+  it('rejects partial/invalid tool args as incomplete non-success', async () => {
+    stubFetch(
+      sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'call_x', function: { name: 'seek_video', arguments: '{"ms":' } },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+        'data: [DONE]\n\n',
+      ]),
+    );
+
+    const result = await streamChat(provider, messages, []);
+    expect(result.toolCalls).toHaveLength(1);
+    expect(result.termination.ok).toBe(false);
+    expect(result.termination.reason).toBe('incomplete');
+    expect(result.termination.message).toContain('参数不完整或格式错误');
+  });
+
+  it('promptly stops reading and releases connection on [DONE] even if stream stays open', async () => {
+    const encoder = new TextEncoder();
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(data({ choices: [{ delta: { content: 'early complete' } }] })),
+        );
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        // Intentionally never controller.close(): stream remains open!
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+
+    stubFetch(new Response(stream, { status: 200 }));
+
+    const result = await streamChat(provider, messages, []);
+    expect(result.content).toBe('early complete');
+    expect(result.sawDone).toBe(true);
+    expect(result.termination.ok).toBe(true);
+    expect(cancelled).toBe(true);
+  });
+
+  it('promptly stops reading and releases connection on finish_reason=stop even if stream stays open', async () => {
+    const encoder = new TextEncoder();
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(data({ choices: [{ delta: { content: 'hello stop' }, finish_reason: 'stop' }] })),
+        );
+        // Deliberately never controller.close(): body remains open!
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+
+    stubFetch(new Response(stream, { status: 200 }));
+
+    const result = await streamChat(provider, messages, []);
+    expect(result.content).toBe('hello stop');
+    expect(result.finishReason).toBe('stop');
+    expect(result.termination.ok).toBe(true);
+    expect(result.termination.reason).toBe('stop');
+    expect(cancelled).toBe(true);
+  });
+
+  it('preserves earlier events and same-event text before stop when body never closes', async () => {
+    const encoder = new TextEncoder();
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            data({ choices: [{ delta: { content: 'chunk 1 ' } }] }) +
+              data({ choices: [{ delta: { content: 'chunk 2' }, finish_reason: 'stop' }] }),
+          ),
+        );
+        // Body never closes
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+
+    stubFetch(new Response(stream, { status: 200 }));
+
+    const seen: string[] = [];
+    const result = await streamChat(provider, messages, [], { onDelta: (t) => seen.push(t) });
+    expect(result.content).toBe('chunk 1 chunk 2');
+    expect(seen).toEqual(['chunk 1 ', 'chunk 2']);
+    expect(result.finishReason).toBe('stop');
+    expect(result.termination.ok).toBe(true);
+    expect(cancelled).toBe(true);
+  });
+
+  it('retains nameless tool bucket alongside valid call and marks round as incomplete', async () => {
+    stubFetch(
+      sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'call_1', function: { name: 'seek_video', arguments: '{"ms":1}' } },
+                  { index: 1, id: 'call_2', function: { name: '', arguments: '{"x":2}' } },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+      ]),
+    );
+
+    const result = await streamChat(provider, messages, [tool('seek_video')]);
+    expect(result.toolCalls).toHaveLength(2);
+    expect(result.termination.ok).toBe(false);
+    expect(result.termination.reason).toBe('incomplete');
+    expect(result.termination.message).toContain('未命名或声明不完整');
+  });
+
+  it('fails as unknown non-success when nonblank valid-JSON tool call arrives with tools=[]', async () => {
+    stubFetch(
+      sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'call_1', function: { name: 'seek_video', arguments: '{"ms":100}' } },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+      ]),
+    );
+
+    const result = await streamChat(provider, messages, []);
+    expect(result.toolCalls).toHaveLength(1);
+    expect(result.termination.ok).toBe(false);
+    expect(result.termination.reason).toBe('unknown');
+    expect(result.finishReason).not.toBe('tool_calls');
+  });
+
+  it('marks tool round as non-success when explicit finish_reason is stop even with [DONE]', async () => {
+    const schemas = [tool('seek_video')];
+    stubFetch(
+      sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'call_1', function: { name: 'seek_video', arguments: '{"ms":100}' } },
+                ],
+              },
+              finish_reason: 'stop',
+            },
+          ],
+        }),
+        'data: [DONE]\n\n',
+      ]),
+    );
+
+    const result = await streamChat(provider, messages, schemas);
+    expect(result.termination.ok).toBe(false);
+    expect(result.termination.reason).toBe('unknown');
+    expect(result.finishReason).not.toBe('tool_calls');
+  });
+
+  it('marks tool round as non-success when explicit finish_reason is unknown even with [DONE]', async () => {
+    const schemas = [tool('seek_video')];
+    stubFetch(
+      sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'call_1', function: { name: 'seek_video', arguments: '{"ms":100}' } },
+                ],
+              },
+              finish_reason: 'custom_vendor_reason',
+            },
+          ],
+        }),
+        'data: [DONE]\n\n',
+      ]),
+    );
+
+    const result = await streamChat(provider, messages, schemas);
+    expect(result.termination.ok).toBe(false);
+    expect(result.termination.reason).toBe('unknown');
+    expect(result.finishReason).not.toBe('tool_calls');
+  });
+
+  it('marks round as unknown non-success when tool name is not in advertised schemas', async () => {
+    const schemas = [
+      {
+        type: 'function' as const,
+        function: { name: 'allowed_tool', description: 'desc', parameters: {} },
+      },
+    ];
+
+    stubFetch(
+      sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'call_1', function: { name: 'disallowed_tool', arguments: '{}' } },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+      ]),
+    );
+
+    const result = await streamChat(provider, messages, schemas);
+    expect(result.toolCalls).toHaveLength(1);
+    expect(result.termination.ok).toBe(false);
+    expect(result.termination.reason).toBe('unknown');
+    expect(result.termination.message).toContain('disallowed_tool');
   });
 });

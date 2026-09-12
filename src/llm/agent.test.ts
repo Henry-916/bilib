@@ -1,0 +1,555 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runTurn, summarize, type AgentDeps } from './agent';
+import type { ChatMessage } from './openai-compat';
+import type { ChatPortEvent, Provider } from '@/core/messaging';
+import type { Transcript } from '@/core/transcript';
+
+const provider: Provider = {
+  id: 'test-p',
+  name: 'Test Provider',
+  baseURL: 'https://example.test/v1',
+  apiKey: 'sk-test',
+  model: 'gpt-4o',
+};
+
+function sseResponse(chunks: string[], init: ResponseInit = {}): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  });
+  return new Response(stream, { status: 200, ...init });
+}
+
+const data = (payload: unknown) => `data: ${JSON.stringify(payload)}\n\n`;
+
+function stubFetch(response: Response | (() => Promise<Response>)) {
+  const fetchMock = vi.fn().mockImplementation(typeof response === 'function' ? response : () => Promise.resolve(response));
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+function makeDeps(emit: (event: ChatPortEvent) => void, signal = new AbortController().signal): AgentDeps {
+  return {
+    provider,
+    prompt: {
+      title: 'Video Title',
+      url: 'https://youtube.com/watch?v=123',
+      durationMs: 60000,
+      transcript: null,
+    },
+    tools: {
+      tabId: 1,
+      transcript: null,
+      title: 'Video Title',
+      durationMs: 60000,
+      url: 'https://youtube.com/watch?v=123',
+      currentMs: 0,
+    },
+    emit,
+    signal,
+  };
+}
+
+describe('Agent runTurn with real ReadableStreams', () => {
+  it('completes normally when stream terminates with finish_reason=stop', async () => {
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { content: 'Paris is ' } }] }),
+        data({ choices: [{ delta: { content: 'the capital.' }, finish_reason: 'stop' }] }),
+      ]),
+    );
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const result = await runTurn(history, 'What is the capital?', makeDeps((e) => events.push(e)));
+
+    expect(result.status).toBe('complete');
+    expect(events.filter((e) => e.type === 'delta').map((e) => (e as { text: string }).text).join('')).toBe(
+      'Paris is the capital.',
+    );
+    expect(events.some((e) => e.type === 'done')).toBe(true);
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(history).toEqual([
+      { role: 'user', content: 'What is the capital?' },
+      { role: 'assistant', content: 'Paris is the capital.' },
+    ]);
+  });
+
+  it('completes compatibly when stream terminates with DONE-only', async () => {
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { content: 'Berlin.' } }] }),
+        'data: [DONE]\n\n',
+      ]),
+    );
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const result = await runTurn(history, 'What is the capital?', makeDeps((e) => events.push(e)));
+
+    expect(result.status).toBe('complete');
+    expect(events.some((e) => e.type === 'done')).toBe(true);
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(history[1]).toEqual({ role: 'assistant', content: 'Berlin.' });
+  });
+
+  it('fails and preserves partial text on bare EOF truncation (no stop/DONE)', async () => {
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { content: 'Half an answer...' } }] }),
+      ]),
+    );
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const result = await runTurn(history, 'Tell me more', makeDeps((e) => events.push(e)));
+
+    expect(result.status).toBe('failed');
+    expect(events.filter((e) => e.type === 'delta').map((e) => (e as { text: string }).text).join('')).toBe(
+      'Half an answer...',
+    );
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    const errorEvent = events.find((e) => e.type === 'error') as { type: 'error'; message: string };
+    expect(errorEvent).toBeDefined();
+    expect(errorEvent.message).toContain('异常中断');
+    expect(history[1]).toEqual({ role: 'assistant', content: 'Half an answer...' });
+  });
+
+  it('fails and does not emit done when finish_reason is length', async () => {
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { content: 'Truncated due to max' }, finish_reason: 'length' }] }),
+      ]),
+    );
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const result = await runTurn(history, 'Generate essay', makeDeps((e) => events.push(e)));
+
+    expect(result.status).toBe('failed');
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    const errorEvent = events.find((e) => e.type === 'error') as { type: 'error'; message: string };
+    expect(errorEvent).toBeDefined();
+    expect(errorEvent.message).toContain('最大长度限制');
+  });
+
+  it('fails and does not emit done when finish_reason is content_filter', async () => {
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { content: 'Filtered' }, finish_reason: 'content_filter' }] }),
+      ]),
+    );
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const result = await runTurn(history, 'Unsafe prompt', makeDeps((e) => events.push(e)));
+
+    expect(result.status).toBe('failed');
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    const errorEvent = events.find((e) => e.type === 'error') as { type: 'error'; message: string };
+    expect(errorEvent).toBeDefined();
+    expect(errorEvent.message).toContain('内容安全策略');
+  });
+
+  it('fails clearly on streamed error object and preserves prior deltas', async () => {
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { content: 'Partial output before crash. ' } }] }),
+        'data: {"error":{"message":"Mid-stream model failure"}}\n\n',
+      ]),
+    );
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const result = await runTurn(history, 'Hello', makeDeps((e) => events.push(e)));
+
+    expect(result.status).toBe('failed');
+    expect(events.filter((e) => e.type === 'delta').map((e) => (e as { text: string }).text).join('')).toBe(
+      'Partial output before crash. ',
+    );
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    const errorEvent = events.find((e) => e.type === 'error') as { type: 'error'; message: string };
+    expect(errorEvent).toBeDefined();
+    expect(errorEvent.message).toContain('Mid-stream model failure');
+  });
+
+  it('does not execute tools and fails on truncated tool arguments', async () => {
+    stubFetch(
+      sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'call_1', function: { name: 'search_transcript', arguments: '{"query":' } },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+        'data: [DONE]\n\n',
+      ]),
+    );
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const result = await runTurn(history, 'Search something', makeDeps((e) => events.push(e)));
+
+    expect(result.status).toBe('failed');
+    expect(events.some((e) => e.type === 'tool-start')).toBe(false);
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    const errorEvent = events.find((e) => e.type === 'error') as { type: 'error'; message: string };
+    expect(errorEvent).toBeDefined();
+    expect(errorEvent.message).toContain('未执行工具调用');
+  });
+
+  it('does not execute tools and fails on bare EOF without termination evidence', async () => {
+    stubFetch(
+      sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'call_1', function: { name: 'search_transcript', arguments: '{"query":"test"}' } },
+                ],
+              },
+            },
+          ],
+        }),
+      ]),
+    );
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const result = await runTurn(history, 'Search something', makeDeps((e) => events.push(e)));
+
+    expect(result.status).toBe('failed');
+    expect(events.some((e) => e.type === 'tool-start')).toBe(false);
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+  });
+
+  it('executes tools when termination evidence and valid arguments exist', async () => {
+    let callCount = 0;
+    stubFetch(async () => {
+      callCount++;
+      if (callCount === 1) {
+        return sseResponse([
+          data({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 0, id: 'call_1', function: { name: 'get_video_info', arguments: '{}' } },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          }),
+          'data: [DONE]\n\n',
+        ]);
+      }
+      return sseResponse([
+        data({ choices: [{ delta: { content: 'The video is Video Title.' }, finish_reason: 'stop' }] }),
+      ]);
+    });
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const result = await runTurn(history, 'What is the video title?', makeDeps((e) => events.push(e)));
+
+    expect(result.status).toBe('complete');
+    expect(events.some((e) => e.type === 'tool-start')).toBe(true);
+    expect(events.some((e) => e.type === 'tool-end')).toBe(true);
+    expect(events.some((e) => e.type === 'done')).toBe(true);
+  });
+
+  it('fails with no tool-start and no execute when valid call is alongside nameless call', async () => {
+    stubFetch(
+      sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'call_1', function: { name: 'get_video_info', arguments: '{}' } },
+                  { index: 1, id: 'call_2', function: { name: '', arguments: '{"x":1}' } },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+      ]),
+    );
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const result = await runTurn(history, 'Action', makeDeps((e) => events.push(e)));
+
+    expect(result.status).toBe('failed');
+    expect(events.some((e) => e.type === 'tool-start')).toBe(false);
+    expect(events.some((e) => e.type === 'tool-end')).toBe(false);
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    const err = events.find((e) => e.type === 'error');
+    expect(err).toBeDefined();
+  });
+
+  it('fails with no tool-start and no execute when valid call is alongside truncated call', async () => {
+    stubFetch(
+      sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'call_1', function: { name: 'get_video_info', arguments: '{}' } },
+                  { index: 1, id: 'call_2', function: { name: 'search_transcript', arguments: '{"bad":' } },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+      ]),
+    );
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const result = await runTurn(history, 'Action', makeDeps((e) => events.push(e)));
+
+    expect(result.status).toBe('failed');
+    expect(events.some((e) => e.type === 'tool-start')).toBe(false);
+    expect(events.some((e) => e.type === 'tool-end')).toBe(false);
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+  });
+
+  it('fails with no tool-start and no execute on valid JSON unknown tool name', async () => {
+    stubFetch(
+      sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'call_1', function: { name: 'non_existent_tool', arguments: '{"param": 123}' } },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+      ]),
+    );
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const result = await runTurn(history, 'Action', makeDeps((e) => events.push(e)));
+
+    expect(result.status).toBe('failed');
+    expect(events.some((e) => e.type === 'tool-start')).toBe(false);
+    expect(events.some((e) => e.type === 'tool-end')).toBe(false);
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    const err = events.find((e) => e.type === 'error') as { type: 'error'; message: string };
+    expect(err).toBeDefined();
+    expect(err.message).toContain('non_existent_tool');
+  });
+
+  it('executes valid no-index tools successfully', async () => {
+    let callCount = 0;
+    stubFetch(async () => {
+      callCount++;
+      if (callCount === 1) {
+        return sseResponse([
+          data({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { id: 'call_no_idx', function: { name: 'get_video_info', arguments: '{}' } },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          }),
+        ]);
+      }
+      return sseResponse([
+        data({ choices: [{ delta: { content: 'Info retrieved.' }, finish_reason: 'stop' }] }),
+      ]);
+    });
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const result = await runTurn(history, 'Get info', makeDeps((e) => events.push(e)));
+
+    expect(result.status).toBe('complete');
+    expect(events.some((e) => e.type === 'tool-start')).toBe(true);
+    expect(events.some((e) => e.type === 'done')).toBe(true);
+  });
+
+  it('does not execute tools and fails when nonblank valid-JSON tool call arrives with tools=[]', async () => {
+    stubFetch(
+      sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'call_1', function: { name: 'get_video_info', arguments: '{}' } },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+      ]),
+    );
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const deps = makeDeps((e) => events.push(e));
+    deps.schemas = [];
+
+    const result = await runTurn(history, 'Info', deps);
+
+    expect(result.status).toBe('failed');
+    expect(events.some((e) => e.type === 'tool-start')).toBe(false);
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    const err = events.find((e) => e.type === 'error') as { type: 'error'; message: string };
+    expect(err).toBeDefined();
+    expect(err.message).toContain('未声明的工具');
+  });
+
+  it('does not execute tools and fails for unknown finish_reason + DONE in tool round', async () => {
+    stubFetch(
+      sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'call_1', function: { name: 'get_video_info', arguments: '{}' } },
+                ],
+              },
+              finish_reason: 'custom_unknown_vendor',
+            },
+          ],
+        }),
+        'data: [DONE]\n\n',
+      ]),
+    );
+
+    const events: ChatPortEvent[] = [];
+    const history: ChatMessage[] = [];
+    const result = await runTurn(history, 'Info', makeDeps((e) => events.push(e)));
+
+    expect(result.status).toBe('failed');
+    expect(events.some((e) => e.type === 'tool-start')).toBe(false);
+    expect(events.some((e) => e.type === 'tool-end')).toBe(false);
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    const err = events.find((e) => e.type === 'error') as { type: 'error'; message: string };
+    expect(err).toBeDefined();
+    expect(err.message).toContain('custom_unknown_vendor');
+  });
+});
+
+describe('Agent summarize with real ReadableStreams', () => {
+  const dummyTranscript: Transcript = {
+    tid: 'youtube',
+    vid: '123',
+    source: 'native',
+    lang: 'en',
+    cues: [
+      { idx: 0, fromMs: 0, toMs: 1000, content: 'First segment' },
+      { idx: 1, fromMs: 1000, toMs: 2000, content: 'Second segment' },
+    ],
+    fetchedAt: Date.now(),
+  };
+
+  it('throws error and does not emit done when map step receives truncated bare EOF', async () => {
+    stubFetch(
+      sseResponse([
+        data({ choices: [{ delta: { content: 'Truncated map analysis...' } }] }),
+      ]),
+    );
+
+    const events: ChatPortEvent[] = [];
+    await expect(
+      summarize(dummyTranscript, {
+        provider,
+        emit: (e) => events.push(e),
+        signal: new AbortController().signal,
+        language: 'Chinese',
+      }),
+    ).rejects.toThrow(/未完整完成/);
+
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+  });
+
+  it('throws error and does not emit done when reduce step receives truncated bare EOF', async () => {
+    let callCount = 0;
+    stubFetch(async () => {
+      callCount++;
+      if (callCount === 1) {
+        // Map step succeeds with stop
+        return sseResponse([
+          data({ choices: [{ delta: { content: 'Map chunk summary' }, finish_reason: 'stop' }] }),
+        ]);
+      }
+      // Reduce step truncates with bare EOF
+      return sseResponse([
+        data({ choices: [{ delta: { content: 'Reduce truncated...' } }] }),
+      ]);
+    });
+
+    const events: ChatPortEvent[] = [];
+    await expect(
+      summarize(dummyTranscript, {
+        provider,
+        emit: (e) => events.push(e),
+        signal: new AbortController().signal,
+        language: 'Chinese',
+      }),
+    ).rejects.toThrow(/未完整完成/);
+
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+  });
+
+  it('succeeds and emits done when map and reduce both terminate cleanly', async () => {
+    let callCount = 0;
+    stubFetch(async () => {
+      callCount++;
+      if (callCount === 1) {
+        return sseResponse([
+          data({ choices: [{ delta: { content: 'Map summary' }, finish_reason: 'stop' }] }),
+        ]);
+      }
+      return sseResponse([
+        data({ choices: [{ delta: { content: 'Final summary chapters' }, finish_reason: 'stop' }] }),
+      ]);
+    });
+
+    const events: ChatPortEvent[] = [];
+    const result = await summarize(dummyTranscript, {
+      provider,
+      emit: (e) => events.push(e),
+      signal: new AbortController().signal,
+      language: 'Chinese',
+    });
+
+    expect(result.raw).toBe('Final summary chapters');
+    expect(events.some((e) => e.type === 'done')).toBe(true);
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+  });
+});

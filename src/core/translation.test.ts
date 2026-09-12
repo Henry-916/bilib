@@ -56,6 +56,7 @@ describe('translation engine', () => {
           reasoning: '',
           toolCalls: [],
           finishReason: 'stop',
+          termination: { reason: 'stop', ok: true },
         };
       } else {
         return {
@@ -63,6 +64,7 @@ describe('translation engine', () => {
           reasoning: '',
           toolCalls: [],
           finishReason: 'stop',
+          termination: { reason: 'stop', ok: true },
         };
       }
     });
@@ -85,5 +87,50 @@ describe('translation engine', () => {
       { done: 2, total: 3 },
       { done: 3, total: 3 },
     ]);
+  });
+
+  it('rejects translation when a chunk has incomplete termination (bare EOF)', async () => {
+    vi.spyOn(openaiCompat, 'streamChat').mockResolvedValueOnce({
+      content: '[0] 你好',
+      reasoning: '',
+      toolCalls: [],
+      finishReason: null,
+      termination: { reason: 'incomplete', ok: false, message: '响应流异常中断' },
+    });
+
+    await expect(
+      batchTranslate(mockProvider, mockVideo, mockCues, 'zh-CN', { batchSize: 2 }),
+    ).rejects.toThrow(/未完整完成/);
+  });
+
+  it('rejects translation when finish_reason is length', async () => {
+    vi.spyOn(openaiCompat, 'streamChat').mockResolvedValueOnce({
+      content: '[0] 你好',
+      reasoning: '',
+      toolCalls: [],
+      finishReason: 'length',
+      termination: { reason: 'length', ok: false, message: '达到最大长度' },
+    });
+
+    await expect(
+      batchTranslate(mockProvider, mockVideo, mockCues, 'zh-CN', { batchSize: 2 }),
+    ).rejects.toThrow(/未完整完成/);
+  });
+
+  it('accepts translation when ending in DONE-only', async () => {
+    vi.spyOn(openaiCompat, 'streamChat').mockResolvedValue({
+      content: '[0] 你好\n[1] 世界\n[2] 类型系统',
+      reasoning: '',
+      toolCalls: [],
+      finishReason: null,
+      sawDone: true,
+      termination: { reason: 'done', ok: true },
+    });
+
+    const result = await batchTranslate(mockProvider, mockVideo, mockCues, 'zh-CN', {
+      batchSize: 5,
+    });
+    expect(result.cues).toHaveLength(3);
+    expect(result.cues[0]!.content).toBe('你好');
   });
 });
