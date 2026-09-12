@@ -289,4 +289,120 @@ describe('fetchMeta and capture error handling', () => {
       code: -503,
     });
   });
+
+  describe('fetchMeta and fetchSubtitle cancellation', () => {
+    it('aborts at view query when signal is aborted, without calling player or nav', async () => {
+      const controller = new AbortController();
+      const requestedUrls: string[] = [];
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.includes('/x/web-interface/view')) {
+          return new Promise<Response>((_, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('View query aborted', 'AbortError'));
+            });
+          });
+        }
+        return jsonResponse(mockViewSuccess);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const metaPromise = fetchMeta(pageUrl, { signal: controller.signal });
+      await new Promise((r) => setTimeout(r, 5));
+
+      controller.abort();
+
+      await expect(metaPromise).rejects.toThrow('View query aborted');
+      expect(requestedUrls).toHaveLength(1);
+      expect(requestedUrls[0]).toContain('/x/web-interface/view');
+    });
+
+    it('aborts at player query when signal is aborted, without calling nav', async () => {
+      const controller = new AbortController();
+      const requestedUrls: string[] = [];
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.includes('/x/web-interface/view')) {
+          return jsonResponse(mockViewSuccess);
+        }
+        if (url.includes('/x/player/wbi/v2')) {
+          return new Promise<Response>((_, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('Player query aborted', 'AbortError'));
+            });
+          });
+        }
+        return jsonResponse({ code: 0, data: {} });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const metaPromise = fetchMeta(pageUrl, controller.signal);
+      await new Promise((r) => setTimeout(r, 5));
+
+      controller.abort();
+
+      await expect(metaPromise).rejects.toThrow('Player query aborted');
+      expect(requestedUrls.some((u) => u.includes('/x/player/wbi/v2'))).toBe(true);
+      expect(requestedUrls.some((u) => u.includes('/x/web-interface/nav'))).toBe(false);
+    });
+
+    it('aborts at nav query when signal is aborted', async () => {
+      const controller = new AbortController();
+      const requestedUrls: string[] = [];
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.includes('/x/web-interface/view')) {
+          return jsonResponse(mockViewSuccess);
+        }
+        if (url.includes('/x/player/wbi/v2')) {
+          return jsonResponse({ code: -404, message: '啥都木有' });
+        }
+        if (url.includes('/x/web-interface/nav')) {
+          return new Promise<Response>((_, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('Nav query aborted', 'AbortError'));
+            });
+          });
+        }
+        throw new Error(`unexpected url: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const metaPromise = fetchMeta(pageUrl, { signal: controller.signal });
+      await new Promise((r) => setTimeout(r, 5));
+
+      controller.abort();
+
+      await expect(metaPromise).rejects.toThrow('Nav query aborted');
+      expect(requestedUrls.some((u) => u.includes('/x/web-interface/nav'))).toBe(true);
+    });
+
+    it('aborts fetchSubtitle when signal is aborted', async () => {
+      const controller = new AbortController();
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Subtitle fetch aborted', 'AbortError'));
+          });
+        });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const subPromise = fetchSubtitle(
+        { lan: 'zh-CN', lan_doc: '中文', subtitle_url: '//i0.hdslb.com/sub.json' },
+        controller.signal,
+      );
+      await new Promise((r) => setTimeout(r, 5));
+
+      controller.abort();
+
+      await expect(subPromise).rejects.toThrow('Subtitle fetch aborted');
+    });
+  });
 });

@@ -11,6 +11,8 @@ import {
   handleMediaEvent,
 } from './session';
 import type { AsrMediaEventMessage, AsrMediaSnapshot, MediaSegmentMeta } from './protocol';
+import { fetchMeta } from '@/capture/adapters/bilibili';
+import { fetchBilibiliAudio, SizeError } from './audio-source';
 
 const transcribeMock = vi.fn();
 vi.mock('./transcribe', () => ({
@@ -26,7 +28,12 @@ vi.mock('@/capture/adapters/bilibili', () => ({
 
 vi.mock('./audio-source', () => ({
   fetchBilibiliAudio: vi.fn(),
-  SizeError: class SizeError extends Error {},
+  SizeError: class SizeError extends Error {
+    constructor(readonly bytes: number) {
+      super(`音频有 ${(bytes / 1024 / 1024).toFixed(1)} MB，超过了识别接口 24 MB 的上限。`);
+      this.name = 'SizeError';
+    }
+  },
 }));
 
 const defaultSettings = {
@@ -2162,6 +2169,335 @@ describe('ASR Session Lifecycle', () => {
         type: 'CS_ASR_MEDIA_STOP',
         observerId: obsId,
       });
+    });
+  });
+
+  describe('Stage F: Audio Download Cancellation & Fallback Lifecycle', () => {
+    const biliPage: PageVideo = {
+      tid: 'bilibili',
+      vid: '1001_1',
+      url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+      title: 'Bilibili Test Video',
+      durationMs: 60_000,
+      currentMs: 0,
+      paused: false,
+    };
+
+    it('cancellation during fetchMeta stops immediately, does not download audio, does not fall back to recording, does not transcribe', async () => {
+      let resolveMeta!: (val: unknown) => void;
+      const metaPromise = new Promise((resolve) => {
+        resolveMeta = resolve;
+      });
+
+      let passedSignal: AbortSignal | undefined;
+      vi.mocked(fetchMeta).mockImplementation(async (_url, opts) => {
+        passedSignal = (opts as { signal?: AbortSignal })?.signal;
+        return metaPromise as any;
+      });
+
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([{ id: 'offscreen' }]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: { closeDocument: vi.fn().mockResolvedValue(undefined) },
+        tabCapture: { getMediaStreamId: vi.fn((_opts, cb) => cb('stream-id')) },
+      });
+
+      const events: AsrPortEvent[] = [];
+      const startPromise = start(1, biliPage, defaultSettings, (e) => events.push(e), 'run-meta-cancel');
+
+      await new Promise((r) => setTimeout(r, 10));
+      expect(passedSignal).toBeDefined();
+      expect(passedSignal?.aborted).toBe(false);
+
+      // User cancels while fetchMeta is in flight
+      await stop({ mode: 'cancel', targetRunId: 'run-meta-cancel' });
+
+      // Signal passed to fetchMeta was aborted
+      expect(passedSignal?.aborted).toBe(true);
+
+      // Late fetchMeta resolves
+      resolveMeta({ aid: 1001, cid: 2001 });
+      await startPromise;
+
+      // Audio download was NEVER called
+      expect(vi.mocked(fetchBilibiliAudio)).not.toHaveBeenCalled();
+
+      // Fallback recording was NEVER started
+      const offStartCalls = sendMessageMock.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { type?: string })?.type === 'OFF_START',
+      );
+      expect(offStartCalls).toHaveLength(0);
+
+      // Transcribe was NEVER called
+      expect(transcribeMock).not.toHaveBeenCalled();
+
+      // Terminal event is error '已取消。'
+      expect(events.filter((e) => e.type === 'done')).toHaveLength(0);
+      expect(events).toContainEqual({ type: 'error', message: '已取消。' });
+      expect(getActiveSessionForTest()).toBeNull();
+    });
+
+    it('cancellation during audio download header wait / streaming stops immediately, does not fall back to recording, does not transcribe', async () => {
+      vi.mocked(fetchMeta).mockResolvedValue({ aid: 1001, cid: 2001 } as any);
+
+      let resolveAudio!: (val: unknown) => void;
+      let rejectAudio!: (err: unknown) => void;
+      const audioPromise = new Promise((resolve, reject) => {
+        resolveAudio = resolve;
+        rejectAudio = reject;
+      });
+
+      let passedSignal: AbortSignal | undefined;
+      vi.mocked(fetchBilibiliAudio).mockImplementation(async (_page, _meta, onProgress, opts) => {
+        passedSignal = (opts as { signal?: AbortSignal })?.signal;
+        onProgress?.(1024, 10 * 1024 * 1024);
+        return audioPromise as any;
+      });
+
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([{ id: 'offscreen' }]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: { closeDocument: vi.fn().mockResolvedValue(undefined) },
+        tabCapture: { getMediaStreamId: vi.fn((_opts, cb) => cb('stream-id')) },
+      });
+
+      const events: AsrPortEvent[] = [];
+      const startPromise = start(1, biliPage, defaultSettings, (e) => events.push(e), 'run-audio-cancel');
+
+      await new Promise((r) => setTimeout(r, 10));
+      expect(passedSignal).toBeDefined();
+      expect(passedSignal?.aborted).toBe(false);
+
+      // Progress stage was emitted
+      expect(events.some((e) => e.type === 'stage' && (e as any).text.includes('0.0/10.0 MB'))).toBe(true);
+
+      // User cancels while fetchBilibiliAudio is in flight
+      await stop({ mode: 'cancel', targetRunId: 'run-audio-cancel' });
+      expect(passedSignal?.aborted).toBe(true);
+
+      // Audio fetch rejects due to abort
+      rejectAudio(new DOMException('The operation was aborted.', 'AbortError'));
+      await startPromise;
+
+      // Fallback recording was NEVER started
+      const offStartCalls = sendMessageMock.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { type?: string })?.type === 'OFF_START',
+      );
+      expect(offStartCalls).toHaveLength(0);
+
+      // No stage message saying "改成边播边录。"
+      expect(events.some((e) => e.type === 'stage' && (e as any).text.includes('改成边播边录'))).toBe(false);
+
+      // Transcribe was NEVER called
+      expect(transcribeMock).not.toHaveBeenCalled();
+
+      // Terminal event is error '已取消。'
+      expect(events.filter((e) => e.type === 'done')).toHaveLength(0);
+      expect(events).toContainEqual({ type: 'error', message: '已取消。' });
+      expect(getActiveSessionForTest()).toBeNull();
+    });
+
+    it('ordinary download failure emits stage message and falls back to recording', async () => {
+      vi.mocked(fetchMeta).mockResolvedValue({ aid: 1001, cid: 2001 } as any);
+      vi.mocked(fetchBilibiliAudio).mockRejectedValue(new Error('audio 500: cdn down'));
+
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([{ id: 'offscreen' }]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: { closeDocument: vi.fn().mockResolvedValue(undefined) },
+        tabCapture: { getMediaStreamId: vi.fn((_opts, cb) => cb('stream-id')) },
+      });
+
+      const events: AsrPortEvent[] = [];
+      await start(1, biliPage, defaultSettings, (e) => events.push(e), 'run-audio-fail-fallback');
+
+      // Emitted stage message announcing the failure and switch to recording
+      expect(
+        events.some(
+          (e) => e.type === 'stage' && (e as any).text.includes('audio 500: cdn down 改成边播边录。'),
+        ),
+      ).toBe(true);
+
+      // Offscreen recording was initiated
+      const offStartCalls = sendMessageMock.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { type?: string })?.type === 'OFF_START',
+      );
+      expect(offStartCalls).toHaveLength(1);
+
+      const session = getActiveSessionForTest();
+      expect(session?.state).toBe('recording');
+
+      await stop({ mode: 'cancel', targetRunId: 'run-audio-fail-fallback' });
+    });
+
+    it('24 MB SizeError does not retry mirrors and falls back to recording', async () => {
+      vi.mocked(fetchMeta).mockResolvedValue({ aid: 1001, cid: 2001 } as any);
+      vi.mocked(fetchBilibiliAudio).mockRejectedValue(new SizeError(25 * 1024 * 1024));
+
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([{ id: 'offscreen' }]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: { closeDocument: vi.fn().mockResolvedValue(undefined) },
+        tabCapture: { getMediaStreamId: vi.fn((_opts, cb) => cb('stream-id')) },
+      });
+
+      const events: AsrPortEvent[] = [];
+      await start(1, biliPage, defaultSettings, (e) => events.push(e), 'run-size-error');
+
+      // Emitted stage message announcing 24MB exceeded and switch to recording
+      expect(
+        events.some(
+          (e) =>
+            e.type === 'stage' &&
+            (e as any).text.includes('24 MB 的上限') &&
+            (e as any).text.includes('改成边播边录。'),
+        ),
+      ).toBe(true);
+
+      // Offscreen recording was started
+      const offStartCalls = sendMessageMock.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { type?: string })?.type === 'OFF_START',
+      );
+      expect(offStartCalls).toHaveLength(1);
+      expect(getActiveSessionForTest()?.state).toBe('recording');
+
+      await stop({ mode: 'cancel', targetRunId: 'run-size-error' });
+    });
+
+    it('successful audio download transcribes and finishes without fallback to recording', async () => {
+      vi.mocked(fetchMeta).mockResolvedValue({ aid: 1001, cid: 2001 } as any);
+      vi.mocked(fetchBilibiliAudio).mockResolvedValue({
+        blob: new Blob([new Uint8Array([1, 2, 3])]),
+        filename: 'audio.m4a',
+      });
+      transcribeMock.mockResolvedValue([
+        { idx: 0, fromMs: 0, toMs: 1500, content: 'B站音频整轨转写成功' },
+      ]);
+
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([{ id: 'offscreen' }]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: { closeDocument: vi.fn().mockResolvedValue(undefined) },
+      });
+
+      const events: AsrPortEvent[] = [];
+      await start(1, biliPage, defaultSettings, (e) => events.push(e), 'run-download-success');
+
+      // Verified stages
+      expect(events.some((e) => e.type === 'stage' && (e as any).text.includes('正在下载音频…'))).toBe(true);
+      expect(events.some((e) => e.type === 'stage' && (e as any).text.includes('音频下好了，正在识别…'))).toBe(true);
+
+      // Transcribe was called with the downloaded audio file and session abort signal
+      expect(transcribeMock).toHaveBeenCalledWith(
+        defaultSettings.asr,
+        expect.objectContaining({ filename: 'audio.m4a' }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+
+      // Emitted done terminal
+      const doneEvent = events.find((e) => e.type === 'done');
+      expect(doneEvent).toBeDefined();
+      if (doneEvent && doneEvent.type === 'done') {
+        expect(doneEvent.transcript.tid).toBe('bilibili');
+        expect(doneEvent.transcript.cues[0]?.content).toBe('B站音频整轨转写成功');
+      }
+
+      // Offscreen recording was NEVER called
+      expect(sendMessageMock).not.toHaveBeenCalled();
+      expect(getActiveSessionForTest()).toBeNull();
+    });
+
+    it('delayed audio download result from cancelled run A cannot mutate new run B', async () => {
+      vi.mocked(fetchMeta).mockResolvedValue({ aid: 1001, cid: 2001 } as any);
+
+      let resolveDownloadA!: (val: unknown) => void;
+      const downloadPromiseA = new Promise((resolve) => {
+        resolveDownloadA = resolve;
+      });
+
+      vi.mocked(fetchBilibiliAudio).mockImplementation(async (_page, _meta, _prog, opts) => {
+        const signal = (opts as { signal?: AbortSignal })?.signal;
+        // When signal aborts, do not immediately reject to simulate delayed network continuation
+        return downloadPromiseA as any;
+      });
+
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([{ id: 'offscreen' }]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: { closeDocument: vi.fn().mockResolvedValue(undefined) },
+        tabCapture: { getMediaStreamId: vi.fn((_opts, cb) => cb('stream-id')) },
+      });
+
+      // Start Run A
+      const eventsA: AsrPortEvent[] = [];
+      const startPromiseA = start(1, biliPage, defaultSettings, (e) => eventsA.push(e), 'run-A');
+
+      await new Promise((r) => setTimeout(r, 10));
+      expect(getActiveSessionForTest()?.runId).toBe('run-A');
+
+      // Cancel Run A
+      await stop({ mode: 'cancel', targetRunId: 'run-A' });
+      expect(getActiveSessionForTest()).toBeNull();
+
+      // Start Run B
+      const eventsB: AsrPortEvent[] = [];
+      // Use YouTube page so it goes to recording
+      const startPromiseB = start(1, defaultPage, defaultSettings, (e) => eventsB.push(e), 'run-B');
+      await new Promise((r) => setTimeout(r, 10));
+      expect(getActiveSessionForTest()?.runId).toBe('run-B');
+
+      transcribeMock.mockClear();
+
+      // Now Run A's delayed audio download resolves late
+      resolveDownloadA({
+        blob: new Blob([new Uint8Array([99])]),
+        filename: 'audio-late.m4a',
+      });
+      await startPromiseA;
+
+      // Transcribe was NOT called for Run A!
+      expect(transcribeMock).not.toHaveBeenCalled();
+
+      // Run B's session remains active and cues are NOT mutated
+      const sessionB = getActiveSessionForTest();
+      expect(sessionB?.runId).toBe('run-B');
+      expect(sessionB?.cues).toEqual([]);
+
+      // Run A events did not get done event
+      expect(eventsA.filter((e) => e.type === 'done')).toHaveLength(0);
+      expect(eventsB.filter((e) => e.type === 'done')).toHaveLength(0);
+
+      await stop({ mode: 'cancel', targetRunId: 'run-B' });
     });
   });
 });

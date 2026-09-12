@@ -277,6 +277,7 @@ function isSessionTerminated(session: Session): boolean {
   return (
     active !== session ||
     session.cancelled ||
+    session.abort.signal.aborted ||
     (session.state as SessionState) === 'stopped' ||
     (session.state as SessionState) === 'stopping'
   );
@@ -350,17 +351,22 @@ async function tryDownload(session: Session): Promise<boolean> {
 
   session.emit({ type: 'stage', text: '正在下载音频…' });
   try {
-    const meta = await fetchMeta(session.page.url);
+    const meta = await fetchMeta(session.page.url, { signal: session.abort.signal });
     if (isSessionTerminated(session)) return false;
     if (!meta) return false;
 
-    const audio = await fetchBilibiliAudio(session.page, meta, (received, total) => {
-      if (isSessionTerminated(session)) return;
-      const size = total
-        ? `${(received / 1048576).toFixed(1)}/${(total / 1048576).toFixed(1)} MB`
-        : `${(received / 1048576).toFixed(1)} MB`;
-      session.emit({ type: 'stage', text: `正在下载音频… ${size}` });
-    });
+    const audio = await fetchBilibiliAudio(
+      session.page,
+      meta,
+      (received, total) => {
+        if (isSessionTerminated(session)) return;
+        const size = total
+          ? `${(received / 1048576).toFixed(1)}/${(total / 1048576).toFixed(1)} MB`
+          : `${(received / 1048576).toFixed(1)} MB`;
+        session.emit({ type: 'stage', text: `正在下载音频… ${size}` });
+      },
+      { signal: session.abort.signal },
+    );
     if (isSessionTerminated(session)) return false;
     if (!audio) return false;
 
@@ -378,7 +384,13 @@ async function tryDownload(session: Session): Promise<boolean> {
     await finish(session);
     return true;
   } catch (error) {
-    if (isSessionTerminated(session)) return false;
+    if (
+      isSessionTerminated(session) ||
+      session.abort.signal.aborted ||
+      (error instanceof Error && error.name === 'AbortError')
+    ) {
+      return false;
+    }
     // A rejection from the recognition endpoint itself — bad key, wrong model
     // name — is not something recording differently can fix.
     // Falling through would retry the identical failure once per 25-second

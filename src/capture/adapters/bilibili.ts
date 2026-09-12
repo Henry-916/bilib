@@ -47,8 +47,8 @@ export class BilibiliApiError extends Error {
   }
 }
 
-async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url, { credentials: 'include' });
+async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(url, { credentials: 'include', signal });
   if (!res.ok) throw new Error(`bilibili ${res.status}`);
   const body = (await res.json()) as { code: number; message?: string; data: T };
   if (body.code !== 0) {
@@ -57,13 +57,18 @@ async function getJson<T>(url: string): Promise<T> {
   return body.data;
 }
 
-export async function fetchMeta(pageUrl: string): Promise<BilibiliMeta | null> {
+export async function fetchMeta(
+  pageUrl: string,
+  options?: { signal?: AbortSignal } | AbortSignal,
+): Promise<BilibiliMeta | null> {
+  const signal = options instanceof AbortSignal ? options : options?.signal;
   const bvid = /\/video\/(BV[\w]+)/.exec(pageUrl)?.[1];
   if (!bvid) return null;
   const page = Number(new URL(pageUrl).searchParams.get('p') ?? '1');
 
   const view = await getJson<{ aid: number; title: string; pages: Array<{ cid: number; part: string }> }>(
     `${API}/x/web-interface/view?bvid=${bvid}`,
+    signal,
   );
   const part = view.pages[page - 1] ?? view.pages[0];
   if (!part) return null;
@@ -82,12 +87,13 @@ export async function fetchMeta(pageUrl: string): Promise<BilibiliMeta | null> {
   try {
     const player = await getJson<{ subtitle?: { subtitles?: BiliSubtitle[] } }>(
       `${API}/x/player/wbi/v2?aid=${view.aid}&cid=${part.cid}`,
+      signal,
     );
     subtitles = player.subtitle?.subtitles ?? [];
   } catch (error) {
     if (!(error instanceof BilibiliApiError)) throw error;
 
-    const loggedIn = await isLoggedIn();
+    const loggedIn = await isLoggedIn(signal);
     if (loggedIn) throw error;
 
     playerDeniedWhileSignedOut = true;
@@ -102,17 +108,21 @@ export async function fetchMeta(pageUrl: string): Promise<BilibiliMeta | null> {
   };
 }
 
-export async function fetchSubtitle(sub: BiliSubtitle): Promise<Cue[]> {
+export async function fetchSubtitle(
+  sub: BiliSubtitle,
+  options?: { signal?: AbortSignal } | AbortSignal,
+): Promise<Cue[]> {
+  const signal = options instanceof AbortSignal ? options : options?.signal;
   // subtitle_url comes back protocol-relative (`//i0.hdslb.com/...`).
   const url = sub.subtitle_url.startsWith('//') ? `https:${sub.subtitle_url}` : sub.subtitle_url;
-  const res = await fetch(url, { credentials: 'omit' });
+  const res = await fetch(url, { credentials: 'omit', signal });
   if (!res.ok) throw new Error(`bilibili subtitle ${res.status}`);
   return parseBilibiliJson(await res.text());
 }
 
-async function isLoggedIn(): Promise<boolean> {
+async function isLoggedIn(signal?: AbortSignal): Promise<boolean> {
   try {
-    const data = await getJson<{ isLogin: boolean }>(`${API}/x/web-interface/nav`);
+    const data = await getJson<{ isLogin: boolean }>(`${API}/x/web-interface/nav`, signal);
     return Boolean(data?.isLogin);
   } catch (error) {
     // This is Bilibili's documented signed-out response from nav. Any other

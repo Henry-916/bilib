@@ -126,6 +126,21 @@ export const OAUTH_REQUEST_TIMEOUT_MS = 30_000;
 export const TRANSCRIBE_SLICE_TIMEOUT_MS = 180_000;
 
 /**
+ * Deadline for Bilibili audio download HTTP response headers (initial connection and TTFB).
+ * 30 seconds allows CDN edge nodes to connect and send headers; failing faster than generic
+ * LLM timeouts allows switching to backup CDN mirrors or falling back to tab recording before
+ * the user gives up on the task.
+ */
+export const AUDIO_DOWNLOAD_HEADER_TIMEOUT_MS = 30_000;
+
+/**
+ * Idle timeout while streaming the audio response body.
+ * If no chunk arrives within 15 seconds, the CDN connection has stalled and the download
+ * fails fast to try backup mirrors or fall back to playback recording.
+ */
+export const AUDIO_DOWNLOAD_BODY_IDLE_TIMEOUT_MS = 15_000;
+
+/**
  * A whole downloaded audio track, which is the *point* of that path: a
  * forty-minute upload plus recognition routinely runs past the slice budget,
  * and timing it out silently demoted the fast path to recording the tab in
