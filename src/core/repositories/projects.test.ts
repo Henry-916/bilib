@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { dbClear, dbGet, dbPut, STORES } from '../db';
+import { dbClear, dbDelete, dbGet, dbPut, STORES } from '../db';
 import type { VideoInfo } from '../transcript';
 import { createProject, deleteProject, getProject, listProjects, renameProject } from './projects';
 import {
@@ -10,6 +10,7 @@ import {
   getSource,
   listProjectSources,
   listSourceProjects,
+  listSourceProjectsByVideo,
   removeSourceFromProject,
   upsertVideoSource,
 } from './sources';
@@ -138,7 +139,7 @@ describe('Project and Source repositories', () => {
     await expect(upsertVideoSource({ video: { tid: 'youtube', vid: ' ' }, title: '', url: '' })).rejects.toThrow('empty');
     const first = await createProject('First');
     const second = await createProject('Second');
-    const source = await upsertVideoSource({ video: { tid: 'bilibili', vid: 'v1' }, title: 'V1', url: 'url' });
+    const source = await upsertVideoSource({ video: { tid: 'bilibili', vid: 'v1' }, title: 'V1', url: 'https://example.test/v1' });
     await addSourceToProject(first.id, source.id);
     await addSourceToProject(second.id, source.id);
     await dbPut(STORES.transcripts, { id: 'transcript', videoKey: 'bilibili:v1', intact: true });
@@ -179,6 +180,46 @@ describe('Project and Source repositories', () => {
     expect(empty.title).toBe('Original title');
     expect(empty.url).toBe('https://example.test/original');
     expect(await dbGetAllMemberships()).toHaveLength(1);
+  });
+
+  it('requires complete metadata for a new bare VideoRef but reuses an existing Source', async () => {
+    const project = await createProject('Bare VideoRef');
+    await expect(addVideoToProject(project.id, { tid: 'youtube', vid: 'new-bare' })).rejects.toThrow(
+      'Source title and URL are required',
+    );
+    expect(await dbGetAllRecords(STORES.projects)).toHaveLength(1);
+    expect(await dbGetAllRecords(STORES.sources)).toEqual([]);
+    expect(await dbGetAllRecords(STORES.projectSources)).toEqual([]);
+
+    const source = await upsertVideoSource({
+      video: { tid: 'youtube', vid: 'existing-bare' },
+      title: 'Existing',
+      url: 'https://example.test/existing-bare',
+    });
+    const reused = await addVideoToProject(project.id, source.video!);
+    expect(reused).toEqual(source);
+    expect(await dbGetAllRecords(STORES.sources)).toHaveLength(1);
+    expect(await dbGetAllRecords(STORES.projectSources)).toHaveLength(1);
+  });
+
+  it('resolves source projects by canonical video lookup rather than derived source id', async () => {
+    const first = await createProject('Video lookup one');
+    const second = await createProject('Video lookup two');
+    const source = await upsertVideoSource({
+      video: { tid: 'youtube', vid: 'lookup-video' },
+      title: 'Lookup',
+      url: 'https://example.test/lookup-video',
+    });
+    await dbDelete(STORES.sources, source.id);
+    const persistedSource = { ...source, id: 'persisted-source-id' };
+    await dbPut(STORES.sources, persistedSource);
+    await addSourceToProject(first.id, persistedSource.id);
+    await addSourceToProject(second.id, persistedSource.id);
+
+    expect((await listSourceProjectsByVideo(source.video!)).map((project) => project.id)).toEqual(
+      expect.arrayContaining([first.id, second.id]),
+    );
+    expect(await listSourceProjectsByVideo({ tid: 'youtube', vid: 'not-present' })).toEqual([]);
   });
 
   it('reads Project, Source, and membership after a fresh repository/database module load', async () => {

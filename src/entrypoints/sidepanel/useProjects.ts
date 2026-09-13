@@ -10,6 +10,11 @@ export interface UseProjectsOptions {
    * Default: true.
    */
   enabled?: boolean;
+  /**
+   * Drawer open state to scope active operation generations and loading/error states.
+   * Default: value of enabled or true.
+   */
+  isOpen?: boolean;
 }
 
 export interface UseProjectsResult {
@@ -43,13 +48,15 @@ export function useProjects(
   video: VideoInfo | VideoRef | null,
   options: UseProjectsOptions = {},
 ): UseProjectsResult {
-  const { enabled = true } = options;
+  const isOpen = options.isOpen ?? options.enabled ?? true;
+  const enabled = options.enabled ?? true;
 
   const stableVideo = useMemo<VideoRef | null>(
     () => (video ? { tid: video.tid, vid: video.vid } : null),
     [video?.tid, video?.vid],
   );
   const currentVideoKey = stableVideo ? makeVideoKey(stableVideo) : null;
+  const sessionKey = `${isOpen ? 'open' : 'closed'}:${currentVideoKey ?? ''}`;
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [memberProjectIds, setMemberProjectIds] = useState<Set<string>>(() => new Set());
@@ -59,34 +66,55 @@ export function useProjects(
   const [isCreating, setIsCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Synchronous session invalidation during render:
+  // When video identity or isOpen changes, immediately clear membership IDs and transient loading/error states
+  // so the consumer sees a clean slate before any new fetch settles or rejects.
+  const [prevSessionKey, setPrevSessionKey] = useState(sessionKey);
+  if (prevSessionKey !== sessionKey) {
+    setPrevSessionKey(sessionKey);
+    setMemberProjectIds(new Set());
+    setLoadingProjects(false);
+    setLoadingMemberships(false);
+    setActionLoadingProjectId(null);
+    setIsCreating(false);
+    setError(null);
+  }
+
   // Stale guards
   const videoKeyRef = useRef<string | null>(currentVideoKey);
   const videoRef = useRef<VideoInfo | VideoRef | null>(video);
+  const isOpenRef = useRef(isOpen);
+  const sessionKeyRef = useRef(sessionKey);
+  const operationGenRef = useRef(0);
   const projectsGenRef = useRef(0);
   const membershipsGenRef = useRef(0);
 
+  // Invalidate in-flight generations during render when video identity or isOpen changes
+  if (sessionKeyRef.current !== sessionKey) {
+    sessionKeyRef.current = sessionKey;
+    operationGenRef.current += 1;
+    projectsGenRef.current += 1;
+    membershipsGenRef.current += 1;
+  }
+
   videoKeyRef.current = currentVideoKey;
   videoRef.current = video;
-
-  // Clear memberships immediately if current video changes to avoid showing stale membership
-  useEffect(() => {
-    setMemberProjectIds(new Set());
-    setError(null);
-  }, [currentVideoKey]);
+  isOpenRef.current = isOpen;
 
   const fetchProjects = useCallback(async () => {
     const gen = ++projectsGenRef.current;
+    const opSessionKey = sessionKeyRef.current;
     setLoadingProjects(true);
     try {
       const list = await send({ type: 'GET_PROJECTS' });
-      if (gen !== projectsGenRef.current) return;
+      if (gen !== projectsGenRef.current || opSessionKey !== sessionKeyRef.current) return;
       const sorted = [...list].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
       setProjects(sorted);
     } catch (err) {
-      if (gen !== projectsGenRef.current) return;
+      if (gen !== projectsGenRef.current || opSessionKey !== sessionKeyRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (gen === projectsGenRef.current) {
+      if (gen === projectsGenRef.current && opSessionKey === sessionKeyRef.current) {
         setLoadingProjects(false);
       }
     }
@@ -100,22 +128,23 @@ export function useProjects(
         return;
       }
       const gen = ++membershipsGenRef.current;
+      const opSessionKey = sessionKeyRef.current;
       setLoadingMemberships(true);
       try {
         const sourceProjects = await send({
           type: 'GET_SOURCE_PROJECTS',
           video: { tid: targetVideo.tid, vid: targetVideo.vid },
         });
-        if (gen !== membershipsGenRef.current) return;
+        if (gen !== membershipsGenRef.current || opSessionKey !== sessionKeyRef.current) return;
         if (videoKeyRef.current !== vKey) return;
         const ids = sourceProjects.map((p) => p.id);
         setMemberProjectIds(new Set(ids));
       } catch (err) {
-        if (gen !== membershipsGenRef.current) return;
+        if (gen !== membershipsGenRef.current || opSessionKey !== sessionKeyRef.current) return;
         if (videoKeyRef.current !== vKey) return;
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        if (gen === membershipsGenRef.current) {
+        if (gen === membershipsGenRef.current && opSessionKey === sessionKeyRef.current) {
           setLoadingMemberships(false);
         }
       }
@@ -124,20 +153,21 @@ export function useProjects(
   );
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !isOpen) return;
     void fetchProjects();
-  }, [enabled, fetchProjects]);
+  }, [enabled, isOpen, fetchProjects]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !isOpen) return;
     if (!currentVideoKey || !stableVideo) {
       setMemberProjectIds(new Set());
       return;
     }
     void fetchMemberships(currentVideoKey, video);
-  }, [enabled, currentVideoKey, stableVideo, video, fetchMemberships]);
+  }, [enabled, isOpen, currentVideoKey, stableVideo, video, fetchMemberships]);
 
   const refresh = useCallback(async () => {
+    if (!isOpenRef.current) return;
     setError(null);
     await Promise.all([
       fetchProjects(),
@@ -146,13 +176,20 @@ export function useProjects(
   }, [fetchProjects, fetchMemberships]);
 
   const addCurrentVideoToProject = useCallback(async (projectId: string): Promise<boolean> => {
+    if (!isOpenRef.current) return false;
     const targetVideo = videoRef.current;
     const targetKey = videoKeyRef.current;
     if (!targetVideo || !targetKey) {
       setError('当前没有检测到视频，无法加入项目');
       return false;
     }
+    if (!isVideoInfo(targetVideo)) {
+      setError('视频信息不完整（缺少标题或链接），无法加入项目');
+      return false;
+    }
 
+    const opGen = ++operationGenRef.current;
+    const opSessionKey = sessionKeyRef.current;
     setActionLoadingProjectId(projectId);
     setError(null);
 
@@ -163,22 +200,36 @@ export function useProjects(
         video: targetVideo,
       });
 
-      // Does not claim membership succeeds until durable response succeeds
-      if (videoKeyRef.current === targetKey) {
+      // Does not claim membership succeeds unless this operation generation is still the active session
+      if (
+        opGen === operationGenRef.current &&
+        opSessionKey === sessionKeyRef.current &&
+        videoKeyRef.current === targetKey &&
+        isOpenRef.current
+      ) {
         setMemberProjectIds((prev) => new Set([...prev, projectId]));
+        setActionLoadingProjectId(null);
+        return true;
       }
 
-      return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
       return false;
-    } finally {
-      setActionLoadingProjectId(null);
+    } catch (err) {
+      if (
+        opGen === operationGenRef.current &&
+        opSessionKey === sessionKeyRef.current &&
+        videoKeyRef.current === targetKey &&
+        isOpenRef.current
+      ) {
+        setError(err instanceof Error ? err.message : String(err));
+        setActionLoadingProjectId(null);
+      }
+      return false;
     }
   }, []);
 
   const createProjectAndAddCurrentVideo = useCallback(
     async (name: string, description?: string): Promise<Project | null> => {
+      if (!isOpenRef.current) return null;
       const targetVideo = videoRef.current;
       const targetKey = videoKeyRef.current;
       const trimmedName = name.trim();
@@ -196,6 +247,8 @@ export function useProjects(
         return null;
       }
 
+      const opGen = ++operationGenRef.current;
+      const opSessionKey = sessionKeyRef.current;
       setIsCreating(true);
       setError(null);
 
@@ -207,24 +260,37 @@ export function useProjects(
           video: targetVideo,
         });
 
-        // Update local state only after durable response succeeds
-        setProjects((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
-
-        // Mark as member only after durable atomic operation succeeded and video hasn't switched
-        if (videoKeyRef.current === targetKey) {
+        // Only update local state if this operation is still valid for active session
+        if (
+          opGen === operationGenRef.current &&
+          opSessionKey === sessionKeyRef.current &&
+          videoKeyRef.current === targetKey &&
+          isOpenRef.current
+        ) {
+          setProjects((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
           setMemberProjectIds((prev) => new Set([...prev, created.id]));
+          setIsCreating(false);
+          return created;
         }
 
-        return created;
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
         return null;
-      } finally {
-        setIsCreating(false);
+      } catch (err) {
+        if (
+          opGen === operationGenRef.current &&
+          opSessionKey === sessionKeyRef.current &&
+          videoKeyRef.current === targetKey &&
+          isOpenRef.current
+        ) {
+          setError(err instanceof Error ? err.message : String(err));
+          setIsCreating(false);
+        }
+        return null;
       }
     },
     [],
   );
+
+  const clearError = useCallback(() => setError(null), []);
 
   return {
     projects,
@@ -235,7 +301,7 @@ export function useProjects(
     actionLoadingProjectId,
     isCreating,
     error,
-    clearError: () => setError(null),
+    clearError,
     refresh,
     addCurrentVideoToProject,
     createProjectAndAddCurrentVideo,

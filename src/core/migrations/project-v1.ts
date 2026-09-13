@@ -28,8 +28,8 @@ const REQUIRED_INDEXES: Readonly<Record<StoreName, readonly string[]>> = {
 };
 
 function verifyV3Schema(db: IDBDatabase, transaction: IDBTransaction): void {
-  if (db.version !== 3) {
-    throw new Error(`Expected IndexedDB version 3, got ${db.version}`);
+  if (db.version < 3) {
+    throw new Error(`Expected IndexedDB version at least 3, got ${db.version}`);
   }
   for (const [storeName, indexNames] of Object.entries(REQUIRED_INDEXES) as [StoreName, readonly string[]][]) {
     if (!db.objectStoreNames.contains(storeName)) {

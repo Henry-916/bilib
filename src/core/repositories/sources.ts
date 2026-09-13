@@ -4,6 +4,7 @@ import type { VideoInfo, VideoRef } from '../transcript';
 
 export type VideoSourceInput = { video: VideoRef; title?: string; url?: string };
 type VideoSourceVideoInfo = Pick<VideoInfo, 'tid' | 'vid' | 'title' | 'url'>;
+export type AddVideoToProjectInput = VideoSourceInput | VideoSourceVideoInfo | VideoRef;
 
 export type CreateProjectWithVideoInput = {
   name: string;
@@ -29,7 +30,7 @@ export async function upsertVideoSource(input: VideoSourceInput | VideoRef, titl
 }
 
 function normalizeVideoSourceInput(
-  input: VideoSourceInput | VideoSourceVideoInfo | VideoRef,
+  input: AddVideoToProjectInput,
   title?: string,
   url?: string,
 ): VideoSourceInput {
@@ -50,6 +51,22 @@ function meaningfulText(value: string | undefined): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+function isAbsoluteHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function validateNewSourceMetadata(data: VideoSourceInput): void {
+  if (!meaningfulText(data.title)) throw new Error('Source title must not be empty');
+  const url = meaningfulText(data.url);
+  if (!url) throw new Error('Source URL must not be empty');
+  if (!isAbsoluteHttpUrl(url)) throw new Error('Source URL must be an absolute http(s) URL');
+}
+
 function sourceForInput(
   existing: Source | undefined,
   data: VideoSourceInput,
@@ -58,6 +75,7 @@ function sourceForInput(
 ): Source {
   const incomingTitle = meaningfulText(data.title);
   const incomingUrl = meaningfulText(data.url);
+  if (!existing) validateNewSourceMetadata(data);
   return {
     id: existing?.id ?? `source:${canonicalKey}`,
     type: 'video',
@@ -123,6 +141,10 @@ export function addVideoToProject(
         const sourceRequest = sources.index('by_canonicalKey').get(canonicalKey);
         sourceRequest.onsuccess = () => {
           const existing = sourceRequest.result as Source | undefined;
+          if (!existing && (!meaningfulText(data.title) || !meaningfulText(data.url))) {
+            fail(new Error('Source title and URL are required when creating a Source'));
+            return;
+          }
           const source = sourceForInput(existing, data, canonicalKey, now);
           const membershipId = `${projectId}:${source.id}`;
           const membershipRequest = memberships.get(membershipId);
@@ -261,4 +283,12 @@ export async function listSourceProjects(sourceId: string): Promise<Project[]> {
   const memberships = await dbGetByIndex<ProjectSource>(STORES.projectSources, 'by_sourceId', sourceId);
   const projects = await Promise.all(memberships.map((membership) => dbGet<Project>(STORES.projects, membership.projectId)));
   return projects.filter((project): project is Project => project !== null);
+}
+
+/** Resolves a video to its persisted Source before reading memberships. */
+export async function listSourceProjectsByVideo(video: VideoRef): Promise<Project[]> {
+  const canonicalKey = videoSourceCanonicalKey(video);
+  const sources = await dbGetByIndex<Source>(STORES.sources, 'by_canonicalKey', canonicalKey);
+  const source = sources[0];
+  return source ? listSourceProjects(source.id) : [];
 }

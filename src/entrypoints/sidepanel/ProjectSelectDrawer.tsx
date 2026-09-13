@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import type { VideoInfo, VideoRef } from '@/core/transcript';
+import { useEffect, useMemo, useState } from 'react';
+import { videoKey as makeVideoKey, type VideoInfo, type VideoRef } from '@/core/transcript';
 import { useProjects, type UseProjectsResult } from './useProjects';
 import {
   AlertCircleIcon,
@@ -24,7 +24,7 @@ export function ProjectSelectDrawer({
   video,
   projectState,
 }: ProjectSelectDrawerProps) {
-  const internalProjects = useProjects(video, { enabled: isOpen && !projectState });
+  const internalProjects = useProjects(video, { enabled: isOpen && !projectState, isOpen });
   const hook = projectState ?? internalProjects;
 
   const {
@@ -44,6 +44,23 @@ export function ProjectSelectDrawer({
   const [newProjectDesc, setNewProjectDesc] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  const stableVideo = useMemo<VideoRef | null>(
+    () => (video ? { tid: video.tid, vid: video.vid } : null),
+    [video?.tid, video?.vid],
+  );
+  const currentVideoKey = stableVideo ? makeVideoKey(stableVideo) : null;
+
+  // Clear drawer transient states (create form, search, success banner, error)
+  // whenever video identity or isOpen changes
+  useEffect(() => {
+    setIsCreateOpen(false);
+    setNewProjectName('');
+    setNewProjectDesc('');
+    setSearchQuery('');
+    setSuccessMessage(null);
+    clearError();
+  }, [isOpen, currentVideoKey, clearError]);
 
   const filteredProjects = useMemo(() => {
     if (!searchQuery.trim()) return projects;

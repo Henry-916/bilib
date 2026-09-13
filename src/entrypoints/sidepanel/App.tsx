@@ -99,7 +99,7 @@ export function App() {
   const [exportSettings, setExportSettings] = useState<ExportSettings>(DEFAULT_SETTINGS.export);
   const [showHistory, setShowHistory] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
-  const projects = useProjects(state.video, { enabled: showProjects });
+  const projects = useProjects(state.video, { enabled: showProjects, isOpen: showProjects });
   const attempted = useRef<string | null>(null);
   const saveHistoryRef = useRef<boolean | null>(saveHistory);
   const storageSaveHistoryRef = useRef<boolean | undefined>(undefined);

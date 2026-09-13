@@ -63,6 +63,7 @@ import type { AsrMediaEventMessage, AsrSliceMessage } from '@/asr/protocol';
 import * as mcp from '@/mcp/client';
 import { CALLBACK_PATH, completeAuthorize } from '@/mcp/oauth';
 import type { ChatMessage, ToolSchema } from '@/llm/openai-compat';
+import type { VideoInfo } from '@/core/transcript';
 
 /**
  * Service worker: message router, capture orchestrator, and agent host.
@@ -180,6 +181,30 @@ export type RouterMessage =
   | { type: 'PAGE_EVENT'; payload: PageMessage }
   | AsrSliceMessage
   | AsrMediaEventMessage;
+
+function isVideoInfo(value: unknown): value is VideoInfo {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const video = value as Record<string, unknown>;
+  return (
+    (video.tid === 'youtube' || video.tid === 'bilibili' || video.tid === 'generic') &&
+    typeof video.vid === 'string' &&
+    video.vid.trim().length > 0 &&
+    typeof video.title === 'string' &&
+    video.title.trim().length > 0 &&
+    typeof video.url === 'string' &&
+    video.url.trim().length > 0 &&
+    typeof video.durationMs === 'number' &&
+    Number.isFinite(video.durationMs) &&
+    video.durationMs >= 0
+  );
+}
+
+function requireVideoInfo(value: unknown): VideoInfo {
+  if (!isVideoInfo(value)) {
+    throw new Error('Invalid or incomplete VideoInfo');
+  }
+  return value;
+}
 
 export async function handleMessage(
   message: RouterMessage,
@@ -429,12 +454,13 @@ export async function handleMessage(
       });
 
     case 'CREATE_PROJECT_WITH_VIDEO': {
+      const video = requireVideoInfo(message.video);
       const result = await sourceRepository.createProjectWithVideo({
         name: message.name,
         description: message.description,
-        video: { tid: message.video.tid, vid: message.video.vid },
-        title: message.video.title,
-        url: message.video.url,
+        video: { tid: video.tid, vid: video.vid },
+        title: video.title,
+        url: video.url,
       });
       return result.project;
     }
@@ -451,7 +477,8 @@ export async function handleMessage(
       return sourceRepository.listProjectSources(message.projectId);
 
     case 'ADD_VIDEO_TO_PROJECT': {
-      return sourceRepository.addVideoToProject(message.projectId, message.video);
+      const video = requireVideoInfo(message.video);
+      return sourceRepository.addVideoToProject(message.projectId, video);
     }
 
     case 'REMOVE_SOURCE_FROM_PROJECT':
@@ -461,10 +488,7 @@ export async function handleMessage(
     case 'GET_SOURCE_PROJECTS': {
       if ('sourceId' in message) return sourceRepository.listSourceProjects(message.sourceId);
       if ('video' in message) {
-        // Video source ids are deterministic in the repository, so looking up
-        // memberships by video identity remains read-only and restart-safe.
-        const canonicalKey = sourceRepository.videoSourceCanonicalKey(message.video);
-        return sourceRepository.listSourceProjects(`source:${canonicalKey}`);
+        return sourceRepository.listSourceProjectsByVideo(message.video);
       }
       return [];
     }

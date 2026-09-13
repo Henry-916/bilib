@@ -262,4 +262,118 @@ describe('ProjectSelectDrawer component', () => {
       renderer.root.findAllByProps({ children: '当前标签页未检测到视频，无法将视频加入项目' }).length,
     ).toBeGreaterThan(0);
   });
+
+  it('resets drawer transient states when isOpen closes and reopens', async () => {
+    const clearError = vi.fn();
+    const projectState = createMockProjectState({ clearError });
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(
+        <ProjectSelectDrawer
+          isOpen={true}
+          onClose={vi.fn()}
+          video={mockVideo}
+          projectState={projectState}
+        />,
+      );
+    });
+
+    // 1. Open create form and enter text
+    const newProjectBtn = renderer.root.findAllByProps({ children: '新建项目' })[0];
+    act(() => {
+      newProjectBtn?.parent?.props.onClick();
+    });
+    const nameInput = renderer.root.findByProps({ placeholder: '项目名称（例如：机器学习核心实战）' });
+    act(() => {
+      nameInput.props.onChange({ target: { value: '草稿项目' } });
+    });
+    const searchInput = renderer.root.findByProps({ placeholder: '搜索项目…' });
+    act(() => {
+      searchInput.props.onChange({ target: { value: '前端' } });
+    });
+
+    expect(renderer.root.findAllByProps({ value: '草稿项目' }).length).toBe(1);
+    expect(renderer.root.findAllByProps({ value: '前端' }).length).toBe(1);
+
+    // 2. Close the drawer
+    act(() => {
+      renderer.update(
+        <ProjectSelectDrawer
+          isOpen={false}
+          onClose={vi.fn()}
+          video={mockVideo}
+          projectState={projectState}
+        />,
+      );
+    });
+
+    // 3. Reopen the drawer
+    act(() => {
+      renderer.update(
+        <ProjectSelectDrawer
+          isOpen={true}
+          onClose={vi.fn()}
+          video={mockVideo}
+          projectState={projectState}
+        />,
+      );
+    });
+
+    // Create form should be closed (no name input)
+    expect(renderer.root.findAllByProps({ placeholder: '项目名称（例如：机器学习核心实战）' }).length).toBe(0);
+    // Search input should be reset to empty
+    const reopenedSearch = renderer.root.findByProps({ placeholder: '搜索项目…' });
+    expect(reopenedSearch.props.value).toBe('');
+    expect(clearError).toHaveBeenCalled();
+  });
+
+  it('resets drawer transient states when video identity changes while drawer is open', async () => {
+    const clearError = vi.fn();
+    const projectState = createMockProjectState({ clearError });
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(
+        <ProjectSelectDrawer
+          isOpen={true}
+          onClose={vi.fn()}
+          video={mockVideo}
+          projectState={projectState}
+        />,
+      );
+    });
+
+    // Open create form and enter text
+    const newProjectBtn = renderer.root.findAllByProps({ children: '新建项目' })[0];
+    act(() => {
+      newProjectBtn?.parent?.props.onClick();
+    });
+    const nameInput = renderer.root.findByProps({ placeholder: '项目名称（例如：机器学习核心实战）' });
+    act(() => {
+      nameInput.props.onChange({ target: { value: '准备切视频的草稿' } });
+    });
+
+    // Switch video to mockVideoB while drawer remains open
+    const mockVideoB: VideoInfo = {
+      tid: 'bilibili',
+      vid: 'video-b',
+      title: 'B站新视频',
+      url: 'https://bilibili.com/video/BV123',
+      durationMs: 180_000,
+    };
+
+    act(() => {
+      renderer.update(
+        <ProjectSelectDrawer
+          isOpen={true}
+          onClose={vi.fn()}
+          video={mockVideoB}
+          projectState={projectState}
+        />,
+      );
+    });
+
+    // Create form should be reset and closed
+    expect(renderer.root.findAllByProps({ placeholder: '项目名称（例如：机器学习核心实战）' }).length).toBe(0);
+    expect(clearError).toHaveBeenCalled();
+  });
 });

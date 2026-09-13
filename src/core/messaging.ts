@@ -58,7 +58,7 @@ export type Request =
   | { type: 'UPDATE_PROJECT'; projectId: string; name: string }
   | { type: 'DELETE_PROJECT'; projectId: string }
   | { type: 'GET_PROJECT_SOURCES'; projectId: string }
-  | { type: 'ADD_VIDEO_TO_PROJECT'; projectId: string; video: VideoInfo | VideoRef }
+  | { type: 'ADD_VIDEO_TO_PROJECT'; projectId: string; video: VideoInfo }
   | { type: 'REMOVE_SOURCE_FROM_PROJECT'; projectId: string; sourceId: string }
   | { type: 'GET_SOURCE_PROJECTS'; sourceId: string }
   | { type: 'GET_SOURCE_PROJECTS'; video: VideoRef }
