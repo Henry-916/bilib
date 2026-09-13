@@ -8,6 +8,7 @@ const createProjectWithVideoMock = vi.fn();
 const listSourceProjectsByVideoMock = vi.fn();
 const listSourceProjectsMock = vi.fn();
 const removeSourceFromProjectMock = vi.fn();
+const setConversationProjectsMock = vi.fn();
 
 vi.mock('@/core/storage', () => ({
   clearTranscriptCache: vi.fn(),
@@ -55,6 +56,7 @@ vi.mock('@/core/repositories/conversations', () => ({
   listConversations: vi.fn(),
   listMessages: vi.fn(),
   saveMessage: vi.fn(),
+  setConversationProjects: (...args: unknown[]) => setConversationProjectsMock(...args),
   updateConversation: vi.fn(),
 }));
 
@@ -172,6 +174,55 @@ describe('background Project/Source message routing', () => {
     expect(addVideoToProjectMock).toHaveBeenCalledOnce();
     expect(addVideoToProjectMock).toHaveBeenCalledWith(project.id, video);
     expect(addVideoToProjectMock.mock.calls[0]?.[1]).toBe(video);
+  });
+
+  it('routes conversation project scope through the validated atomic mutation', async () => {
+    const result = { id: 'conversation-1', projectIds: ['project-1'], title: 'Renamed' };
+    setConversationProjectsMock.mockResolvedValueOnce(result);
+
+    await expect(
+      handleMessage(
+        {
+          type: 'UPDATE_CONVERSATION',
+          conversationId: 'conversation-1',
+          patch: { title: 'Renamed', projectIds: ['project-1'] },
+        },
+        sender,
+      ),
+    ).resolves.toBe(result);
+
+    expect(setConversationProjectsMock).toHaveBeenCalledWith('conversation-1', ['project-1'], { title: 'Renamed' });
+  });
+
+  it('keeps ordinary conversation metadata updates on the generic update path', async () => {
+    const updateConversationMock = vi.mocked(
+      (await import('@/core/repositories/conversations')).updateConversation,
+    );
+    updateConversationMock.mockResolvedValueOnce({ id: 'conversation-1', title: 'Renamed' } as never);
+
+    await handleMessage(
+      { type: 'UPDATE_CONVERSATION', conversationId: 'conversation-1', patch: { title: 'Renamed' } },
+      sender,
+    );
+
+    expect(updateConversationMock).toHaveBeenCalledWith('conversation-1', { title: 'Renamed' });
+    expect(setConversationProjectsMock).not.toHaveBeenCalled();
+  });
+
+  it('propagates nonexistent project rejection from the atomic conversation route', async () => {
+    const error = new Error('Project not found: missing-project');
+    setConversationProjectsMock.mockRejectedValueOnce(error);
+
+    await expect(
+      handleMessage(
+        {
+          type: 'UPDATE_CONVERSATION',
+          conversationId: 'conversation-1',
+          patch: { projectIds: ['missing-project'] },
+        },
+        sender,
+      ),
+    ).rejects.toBe(error);
   });
 
   it('normalizes full VideoInfo for atomic project creation and returns its Project', async () => {

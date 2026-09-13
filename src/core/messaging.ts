@@ -39,8 +39,8 @@ export type Request =
   | { type: 'TEST_PROVIDER'; provider: Provider }
   | { type: 'GET_CONVERSATIONS'; videoKey?: string }
   | { type: 'GET_CONVERSATION_MESSAGES'; conversationId: string }
-  | { type: 'CREATE_CONVERSATION'; video?: VideoRef; title?: string }
-  | { type: 'UPDATE_CONVERSATION'; conversationId: string; patch: Partial<Conversation> }
+  | { type: 'CREATE_CONVERSATION'; video?: VideoRef; title?: string; projectIds?: string[] }
+  | { type: 'UPDATE_CONVERSATION'; conversationId: string; patch: ConversationUpdatePatch }
   | { type: 'DELETE_CONVERSATION'; conversationId: string }
   | { type: 'GET_TRANSLATION'; videoRef: VideoRef; targetLang?: string; originalFingerprint?: string }
   | { type: 'INDEX_TRANSCRIPT'; video: VideoRef; title: string; transcript: Transcript; url?: string }
@@ -462,7 +462,16 @@ export interface Conversation {
   createdAt: number;
   updatedAt: number;
   status: 'active' | 'archived' | 'deleted';
+  projectIds: string[];
 }
+
+export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'scope' | 'video' | 'videoKey'>>;
+
+/**
+ * Project membership is handled by the repository's validated project-scope
+ * mutation, rather than by the generic metadata update allowlist.
+ */
+export type ConversationUpdatePatch = ConversationPatch & { projectIds?: string[] };
 
 export interface ConversationMessage {
   id: string;

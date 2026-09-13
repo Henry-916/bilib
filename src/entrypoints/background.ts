@@ -432,10 +432,29 @@ export async function handleMessage(
       return conversationRepository.listMessages(message.conversationId);
 
     case 'CREATE_CONVERSATION':
-      return conversationRepository.createConversation({ video: message.video, title: message.title });
+      return conversationRepository.createConversation({
+        video: message.video,
+        title: message.title,
+        ...(message.projectIds === undefined ? {} : { projectIds: message.projectIds }),
+      });
 
-    case 'UPDATE_CONVERSATION':
-      return conversationRepository.updateConversation(message.conversationId, message.patch);
+    case 'UPDATE_CONVERSATION': {
+      const patch = message.patch;
+      if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
+        const projectIds = Object.prototype.hasOwnProperty.call(patch, 'projectIds')
+          ? patch.projectIds
+          : undefined;
+        if (projectIds !== undefined) {
+          const { projectIds: _projectIds, ...metadataPatch } = patch;
+          return conversationRepository.setConversationProjects(
+            message.conversationId,
+            projectIds,
+            metadataPatch,
+          );
+        }
+      }
+      return conversationRepository.updateConversation(message.conversationId, patch);
+    }
 
     case 'DELETE_CONVERSATION':
       await conversationRepository.deleteConversation(message.conversationId);

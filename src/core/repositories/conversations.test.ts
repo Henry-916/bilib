@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   createConversation,
   getConversation,
@@ -12,7 +12,12 @@ import {
   listMessages,
   updateMessage,
   getConversationStats,
+  normalizeConversationProjectIds,
+  setConversationProjects,
+  addConversationProject,
+  removeConversationProject,
 } from './conversations';
+import { createProject } from './projects';
 import {
   saveTranscriptToDB,
   loadTranscriptFromDB,
@@ -47,6 +52,177 @@ describe('IndexedDB repositories', () => {
 
       const allList = await listConversations();
       expect(allList.length).toBeGreaterThan(0);
+      expect(conv.projectIds).toEqual([]);
+    });
+
+    it('normalizes project IDs and manages validated conversation project scope atomically', async () => {
+      const projectA = await createProject('Conversation A');
+      const projectB = await createProject('Conversation B');
+      const projectC = await createProject('Conversation C');
+      expect(normalizeConversationProjectIds([projectA.id, projectA.id, '  ', null, projectB.id, 4])).toEqual([projectA.id, projectB.id]);
+
+      const conversation = await createConversation({ projectIds: [projectA.id, projectA.id, projectB.id] });
+      expect(conversation.projectIds).toEqual([projectA.id, projectB.id]);
+      expect((await setConversationProjects(conversation.id, [projectB.id, projectA.id]))?.projectIds).toEqual([projectB.id, projectA.id]);
+      expect((await addConversationProject(conversation.id, projectC.id))?.projectIds).toEqual([projectB.id, projectA.id, projectC.id]);
+      expect((await removeConversationProject(conversation.id, projectB.id))?.projectIds).toEqual([projectA.id, projectC.id]);
+      await expect(createConversation({ projectIds: ['missing-project'] })).rejects.toThrow('Project not found');
+      expect((await listConversations()).some((item) => item.projectIds?.includes('missing-project'))).toBe(false);
+      await expect(setConversationProjects(conversation.id, ['missing-project'])).rejects.toThrow('Project not found');
+      await expect(addConversationProject(conversation.id, 'missing-project')).rejects.toThrow('Project not found');
+      expect((await getConversation(conversation.id))?.projectIds).toEqual([projectA.id, projectC.id]);
+      expect(await setConversationProjects('missing-conversation', [projectA.id])).toBeNull();
+      expect(await addConversationProject('missing-conversation', projectA.id)).toBeNull();
+      expect(await removeConversationProject('missing-conversation', projectA.id)).toBeNull();
+    });
+
+    it('rejects malformed project IDs before creating a conversation', async () => {
+      const countBefore = (await listConversations()).length;
+      await expect(createConversation({ projectIds: null as unknown as string[] })).rejects.toThrow(
+        'Project IDs must be an array of non-empty strings',
+      );
+      const sparseProjectIds = new Array<string>(1);
+      await expect(createConversation({ projectIds: sparseProjectIds })).rejects.toThrow(
+        'Project IDs must be an array of non-empty strings',
+      );
+      expect((await listConversations()).length).toBe(countBefore);
+    });
+
+    it('ignores runtime patch properties outside the conversation update allowlist', async () => {
+      const project = await createProject('Patch project');
+      const conversation = await createConversation({ title: 'Original title' });
+      const unsafePatch = {
+        title: 'Updated title',
+        projectIds: [project.id],
+        unexpected: 'must not persist',
+      } as unknown as Parameters<typeof updateConversation>[1];
+
+      const updated = await updateConversation(conversation.id, unsafePatch);
+
+      expect(updated?.title).toBe('Updated title');
+      expect(updated?.projectIds).toEqual([]);
+      expect(await dbGet<{ projectIds?: unknown; unexpected?: unknown }>(STORES.conversations, conversation.id)).toEqual(
+        expect.objectContaining({ projectIds: [], title: 'Updated title' }),
+      );
+      expect((await dbGet<{ unexpected?: unknown }>(STORES.conversations, conversation.id))?.unexpected).toBeUndefined();
+    });
+
+    it('atomically applies metadata and validated project scope updates', async () => {
+      const project = await createProject('Atomic patch project');
+      const conversation = await createConversation({ title: 'Original title' });
+
+      const updated = await setConversationProjects(conversation.id, [project.id], { title: 'Updated title' });
+
+      expect(updated).toMatchObject({ title: 'Updated title', projectIds: [project.id] });
+      expect(await getConversation(conversation.id)).toMatchObject({ title: 'Updated title', projectIds: [project.id] });
+
+      await expect(
+        setConversationProjects(conversation.id, ['missing-project'], { title: 'Must not persist' }),
+      ).rejects.toThrow('Project not found');
+      expect(await getConversation(conversation.id)).toMatchObject({ title: 'Updated title', projectIds: [project.id] });
+
+      await expect(
+        setConversationProjects(
+          conversation.id,
+          [project.id, '  '] as string[],
+          { title: 'Malformed project IDs' },
+        ),
+      ).rejects.toThrow('Project IDs must be an array of non-empty strings');
+      expect(await getConversation(conversation.id)).toMatchObject({ title: 'Updated title', projectIds: [project.id] });
+
+      const sparseProjectIds = new Array<string>(1);
+      await expect(
+        setConversationProjects(conversation.id, sparseProjectIds, { title: 'Sparse IDs must not persist' }),
+      ).rejects.toThrow('Project IDs must be an array of non-empty strings');
+      expect(await getConversation(conversation.id)).toMatchObject({ title: 'Updated title', projectIds: [project.id] });
+    });
+
+    it('ignores malformed patch values and preserves coherent video identity', async () => {
+      const conversation = await createConversation({
+        title: 'Original title',
+        video: { tid: 'youtube', vid: 'original-video' },
+      });
+      const unsafePatch = {
+        title: 123,
+        scope: 'unsupported',
+        video: { tid: 'unsupported', vid: '' },
+        videoKey: 'youtube:another-video',
+      } as unknown as Parameters<typeof updateConversation>[1];
+
+      const updated = await updateConversation(conversation.id, unsafePatch);
+
+      expect(updated).toMatchObject({
+        title: 'Original title',
+        scope: 'video',
+        video: { tid: 'youtube', vid: 'original-video' },
+        videoKey: 'youtube:original-video',
+      });
+      expect(await dbGet(STORES.conversations, conversation.id)).toEqual(
+        expect.objectContaining({
+          title: 'Original title',
+          scope: 'video',
+          video: { tid: 'youtube', vid: 'original-video' },
+          videoKey: 'youtube:original-video',
+        }),
+      );
+    });
+
+    it('derives a matching video key for a valid video patch', async () => {
+      const conversation = await createConversation({ video: { tid: 'youtube', vid: 'before' } });
+
+      const updated = await updateConversation(conversation.id, {
+        video: { tid: 'bilibili', vid: 'after' },
+      });
+
+      expect(updated?.video).toEqual({ tid: 'bilibili', vid: 'after' });
+      expect(updated?.videoKey).toBe('bilibili:after');
+    });
+
+    it('does not update a soft-deleted conversation', async () => {
+      const conversation = await createConversation({ title: 'Deleted title' });
+      const deleted = { ...conversation, status: 'deleted' as const };
+      await dbPut(STORES.conversations, deleted);
+
+      expect(await updateConversation(conversation.id, { title: 'Should not persist' })).toBeNull();
+      expect(await dbGet(STORES.conversations, conversation.id)).toEqual(deleted);
+    });
+
+    it('repairs legacy project scope values on reads and message re-put', async () => {
+      const legacy = {
+        id: 'legacy-conversation', title: 'Legacy', scope: 'video' as const,
+        video: { tid: 'youtube' as const, vid: 'legacy-video' }, videoKey: 'youtube:legacy-video',
+        createdAt: 1, updatedAt: 1, status: 'active' as const,
+        projectIds: [ 'project-a', 'project-a', ' ', null, 3 ],
+      };
+      await dbPut(STORES.conversations, legacy);
+      expect((await getConversation(legacy.id))?.projectIds).toEqual(['project-a']);
+      const message: ConversationMessage = {
+        id: 'legacy-message', conversationId: legacy.id, turnId: 'legacy-turn', role: 'user',
+        content: 'repair', status: 'complete', createdAt: 2,
+      };
+      await expect(saveMessage(message)).resolves.toBe(true);
+      expect((await dbGet<{ projectIds?: unknown }>(STORES.conversations, legacy.id))?.projectIds).toEqual(['project-a']);
+      await dbPut(STORES.conversations, { ...legacy, id: 'legacy-null-projects', projectIds: null });
+      await dbPut(STORES.conversations, { ...legacy, id: 'legacy-string-projects', projectIds: 'project-a' });
+      await dbPut(STORES.conversations, { ...legacy, id: 'legacy-missing-projects', projectIds: undefined });
+      expect((await listConversations()).find((item) => item.id === 'legacy-null-projects')?.projectIds).toEqual([]);
+      expect((await listConversations()).find((item) => item.id === 'legacy-string-projects')?.projectIds).toEqual([]);
+      expect((await listConversations()).find((item) => item.id === 'legacy-missing-projects')?.projectIds).toEqual([]);
+    });
+
+    it('retains project scope across a fresh repository module load', async () => {
+      const projectA = await createProject('Restart A');
+      const projectB = await createProject('Restart B');
+      const conversation = await createConversation({ title: 'Restart scope' });
+      const updated = await setConversationProjects(conversation.id, [projectA.id, projectB.id]);
+      expect(updated).not.toBeNull();
+      expect(updated!.projectIds).toEqual([projectA.id, projectB.id]);
+
+      vi.resetModules();
+      const freshConversations = await import('./conversations');
+      const restored = await freshConversations.getConversation(conversation.id);
+      expect(restored).not.toBeNull();
+      expect(restored!.projectIds).toEqual([projectA.id, projectB.id]);
     });
 
     it('only auto-titles a conversation that still has the default title', async () => {

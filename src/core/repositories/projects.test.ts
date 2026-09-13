@@ -2,6 +2,13 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbClear, dbDelete, dbGet, dbPut, STORES } from '../db';
 import type { VideoInfo } from '../transcript';
+import type { ConversationMessage } from '../messaging';
+import {
+  createConversation,
+  getConversation,
+  listMessages,
+  saveMessage,
+} from './conversations';
 import { createProject, deleteProject, getProject, listProjects, renameProject } from './projects';
 import {
   addSourceToProject,
@@ -660,6 +667,65 @@ describe('Project and Source repositories', () => {
       videoKey: 'bilibili:delete-project-knowledge',
       intact: true,
     });
+  });
+
+  it('removes deleted project scope from conversations while retaining conversations and messages', async () => {
+    const projectA = await createProject('Conversation project A');
+    const projectB = await createProject('Conversation project B');
+    const conversationA = await createConversation({ title: 'Only A', projectIds: [projectA.id] });
+    const conversationAB = await createConversation({ title: 'A and B', projectIds: [projectA.id, projectB.id] });
+
+    const messages: ConversationMessage[] = [
+      {
+        id: 'conversation-project-a-message',
+        conversationId: conversationA.id,
+        turnId: 'conversation-project-a-turn',
+        role: 'user',
+        content: 'Keep this message',
+        status: 'complete',
+        createdAt: 1,
+      },
+      {
+        id: 'conversation-project-ab-message',
+        conversationId: conversationAB.id,
+        turnId: 'conversation-project-ab-turn',
+        role: 'assistant',
+        content: 'Keep this shared message',
+        status: 'complete',
+        createdAt: 2,
+      },
+    ];
+    for (const message of messages) await saveMessage(message);
+
+    await deleteProject(projectA.id);
+
+    expect((await getConversation(conversationA.id))?.projectIds).toEqual([]);
+    expect((await getConversation(conversationAB.id))?.projectIds).toEqual([projectB.id]);
+    expect(await listMessages(conversationA.id)).toEqual([messages[0]]);
+    expect(await listMessages(conversationAB.id)).toEqual([messages[1]]);
+
+    await deleteProject(projectB.id);
+    expect((await getConversation(conversationAB.id))?.projectIds).toEqual([]);
+
+    await expect(deleteProject(projectB.id)).resolves.toBeUndefined();
+    await expect(deleteProject('absent-conversation-project')).resolves.toBeUndefined();
+    expect((await getConversation(conversationA.id))?.projectIds).toEqual([]);
+    expect((await getConversation(conversationAB.id))?.projectIds).toEqual([]);
+    expect(await listMessages(conversationA.id)).toEqual([messages[0]]);
+    expect(await listMessages(conversationAB.id)).toEqual([messages[1]]);
+  });
+
+  it('repairs a scalar legacy project scope selected by the project index', async () => {
+    const project = await createProject('Legacy conversation project');
+    const conversation = await createConversation({ title: 'Legacy scalar scope' });
+    await dbPut(STORES.conversations, { ...conversation, projectIds: project.id });
+
+    await deleteProject(project.id);
+
+    expect(await dbGet(STORES.conversations, conversation.id)).toEqual(
+      expect.objectContaining({ projectIds: [] }),
+    );
+    expect((await getConversation(conversation.id))?.projectIds).toEqual([]);
   });
 
   it('removes cross-source chunks by owned document ID during final GC', async () => {

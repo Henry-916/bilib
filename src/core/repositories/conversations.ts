@@ -7,34 +7,166 @@ import {
   dbTransaction,
   STORES,
 } from '../db';
-import type { Conversation, ConversationMessage } from '../messaging';
+import type { Conversation, ConversationMessage, ConversationPatch } from '../messaging';
 import { videoKey as makeVideoKey, type VideoRef } from '../transcript';
 
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+type StoredConversation = Omit<Conversation, 'projectIds'> & { projectIds?: unknown };
+
+function validateProjectsInTransaction(
+  projects: IDBObjectStore,
+  projectIds: string[],
+  complete: () => void,
+  fail: (error: unknown) => void,
+): void {
+  let remaining = projectIds.length;
+  if (remaining === 0) {
+    complete();
+    return;
+  }
+  for (const projectId of projectIds) {
+    const request = projects.get(projectId);
+    request.onsuccess = () => {
+      if (!request.result) {
+        fail(new Error(`Project not found: ${projectId}`));
+        return;
+      }
+      remaining -= 1;
+      if (remaining === 0) complete();
+    };
+    request.onerror = () => fail(request.error ?? new Error('Unable to inspect project'));
+  }
+}
+
+export function normalizeConversationProjectIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const result: string[] = [];
+  for (const item of value) {
+    if (!isNonEmptyString(item) || result.includes(item)) continue;
+    result.push(item);
+  }
+  return result;
+}
+
+function validateConversationProjectIds(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    throw new Error('Project IDs must be an array of non-empty strings');
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    if (!isNonEmptyString(value[index])) {
+      throw new Error('Project IDs must be an array of non-empty strings');
+    }
+  }
+  return normalizeConversationProjectIds(value);
+}
+
+function normalizeConversation(conversation: StoredConversation): Conversation {
+  return { ...conversation, projectIds: normalizeConversationProjectIds(conversation.projectIds) };
+}
+
+function normalizeVideoRef(value: unknown): VideoRef | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const ref = value as Record<string, unknown>;
+  if (
+    (ref.tid === 'youtube' || ref.tid === 'bilibili' || ref.tid === 'generic') &&
+    typeof ref.vid === 'string' &&
+    ref.vid.trim().length > 0
+  ) return { tid: ref.tid, vid: ref.vid };
+  return undefined;
+}
+
+function sanitizeConversationPatch(patch: ConversationPatch): ConversationPatch {
+  const sanitized: ConversationPatch = {};
+  if (!patch || typeof patch !== 'object') return sanitized;
+
+  if (Object.prototype.hasOwnProperty.call(patch, 'title') && typeof patch.title === 'string') {
+    sanitized.title = patch.title.trim() || '新会话';
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'scope') && (patch.scope === 'video' || patch.scope === 'global')) {
+    sanitized.scope = patch.scope;
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'video')) {
+    if (patch.video === null) sanitized.video = null;
+    else {
+      const video = normalizeVideoRef(patch.video);
+      if (video) sanitized.video = video;
+    }
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(patch, 'videoKey') &&
+    (patch.videoKey === null || (typeof patch.videoKey === 'string' && patch.videoKey.length > 0))
+  ) {
+    sanitized.videoKey = patch.videoKey;
+  }
+  return sanitized;
+}
+
+function normalizeVideoPatch(
+  conversation: StoredConversation,
+  patch: ConversationPatch,
+): ConversationPatch {
+  const sanitized = sanitizeConversationPatch(patch);
+  const hasVideo = Object.prototype.hasOwnProperty.call(sanitized, 'video');
+  const hasVideoKey = Object.prototype.hasOwnProperty.call(sanitized, 'videoKey');
+
+  if (hasVideo && hasVideoKey) {
+    const video = sanitized.video;
+    const expectedKey = video === null ? null : makeVideoKey(video as VideoRef);
+    if (sanitized.videoKey !== expectedKey) {
+      delete sanitized.video;
+      delete sanitized.videoKey;
+    }
+    return sanitized;
+  }
+
+  if (hasVideo) {
+    const video = sanitized.video;
+    sanitized.videoKey = video === null ? null : makeVideoKey(video as VideoRef);
+    return sanitized;
+  }
+
+  if (hasVideoKey) {
+    const video = conversation.video;
+    const normalizedVideo = video === null || video === undefined ? undefined : normalizeVideoRef(video);
+    const expectedKey = video === null || video === undefined
+      ? null
+      : normalizedVideo ? makeVideoKey(normalizedVideo) : undefined;
+    if (sanitized.videoKey !== expectedKey) delete sanitized.videoKey;
+  }
+  return sanitized;
+}
+
 export async function listConversations(videoKeyFilter?: string): Promise<Conversation[]> {
-  let list: Conversation[];
+  let list: StoredConversation[];
   if (videoKeyFilter) {
-    list = await dbGetByIndex<Conversation>(STORES.conversations, 'by_videoKey', videoKeyFilter);
+    list = await dbGetByIndex<StoredConversation>(STORES.conversations, 'by_videoKey', videoKeyFilter);
   } else {
-    list = await dbGetAll<Conversation>(STORES.conversations);
+    list = await dbGetAll<StoredConversation>(STORES.conversations);
   }
   return list
     .filter((c) => c.status !== 'deleted')
+    .map(normalizeConversation)
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export async function getConversation(id: string): Promise<Conversation | null> {
-  const c = await dbGet<Conversation>(STORES.conversations, id);
+  const c = await dbGet<StoredConversation>(STORES.conversations, id);
   if (!c || c.status === 'deleted') return null;
-  return c;
+  return normalizeConversation(c);
 }
 
 export async function createConversation(data: {
   video?: VideoRef | null;
   title?: string;
   scope?: 'video' | 'global';
+  projectIds?: string[];
 }): Promise<Conversation> {
   const now = Date.now();
   const vKey = data.video ? makeVideoKey(data.video.tid, data.video.vid) : null;
+  const projectIds = data.projectIds === undefined ? [] : validateConversationProjectIds(data.projectIds);
   const conversation: Conversation = {
     id: crypto.randomUUID(),
     title: data.title?.trim() || '新会话',
@@ -44,14 +176,21 @@ export async function createConversation(data: {
     createdAt: now,
     updatedAt: now,
     status: 'active',
+    projectIds,
   };
-  await dbPut(STORES.conversations, conversation);
-  return conversation;
+  return dbTransaction<Conversation>([STORES.conversations, STORES.projects], 'readwrite', (transaction, complete, fail) => {
+    const projects = transaction.objectStore(STORES.projects);
+    const conversations = transaction.objectStore(STORES.conversations);
+    validateProjectsInTransaction(projects, projectIds, () => {
+      conversations.put(conversation);
+      complete(conversation);
+    }, fail);
+  });
 }
 
 export async function updateConversation(
   id: string,
-  patch: Partial<Conversation>,
+  patch: ConversationPatch,
 ): Promise<Conversation | null> {
   return dbTransaction<Conversation | null>(
     STORES.conversations,
@@ -60,22 +199,86 @@ export async function updateConversation(
       const store = transaction.objectStore(STORES.conversations);
       const request = store.get(id);
       request.onsuccess = () => {
-        const conversation = request.result as Conversation | undefined;
+        const conversation = request.result as StoredConversation | undefined;
         if (!conversation) {
           complete(null);
           return;
         }
+        if (conversation.status === 'deleted') {
+          complete(null);
+          return;
+        }
 
-        const updated: Conversation = {
+        const updated: Conversation = normalizeConversation({
           ...conversation,
-          ...patch,
+          ...normalizeVideoPatch(conversation, patch),
           updatedAt: Date.now(),
-        };
+        });
         store.put(updated);
         complete(updated);
       };
     },
   );
+}
+
+export async function setConversationProjects(
+  conversationId: string,
+  projectIds: string[],
+  patch: ConversationPatch = {},
+): Promise<Conversation | null> {
+  const normalized = validateConversationProjectIds(projectIds);
+  return dbTransaction<Conversation | null>([STORES.conversations, STORES.projects], 'readwrite', (transaction, complete, fail) => {
+    const conversations = transaction.objectStore(STORES.conversations);
+    const request = conversations.get(conversationId);
+    request.onsuccess = () => {
+      const conversation = request.result as StoredConversation | undefined;
+      if (!conversation || conversation.status === 'deleted') { complete(null); return; }
+      validateProjectsInTransaction(transaction.objectStore(STORES.projects), normalized, () => {
+        const updated = normalizeConversation({
+          ...conversation,
+          ...normalizeVideoPatch(conversation, patch),
+          projectIds: normalized,
+          updatedAt: Date.now(),
+        });
+        conversations.put(updated);
+        complete(updated);
+      }, fail);
+    };
+    request.onerror = () => fail(request.error ?? new Error('Unable to inspect conversation'));
+  });
+}
+
+export async function addConversationProject(conversationId: string, projectId: string): Promise<Conversation | null> {
+  return dbTransaction<Conversation | null>([STORES.conversations, STORES.projects], 'readwrite', (transaction, complete, fail) => {
+    const conversations = transaction.objectStore(STORES.conversations);
+    const request = conversations.get(conversationId);
+    request.onsuccess = () => {
+      const conversation = request.result as StoredConversation | undefined;
+      if (!conversation || conversation.status === 'deleted') { complete(null); return; }
+      validateProjectsInTransaction(transaction.objectStore(STORES.projects), [projectId], () => {
+        const projectIds = normalizeConversationProjectIds([...normalizeConversationProjectIds(conversation.projectIds), projectId]);
+        const updated = normalizeConversation({ ...conversation, projectIds, updatedAt: Date.now() });
+        conversations.put(updated);
+        complete(updated);
+      }, fail);
+    };
+    request.onerror = () => fail(request.error ?? new Error('Unable to inspect conversation'));
+  });
+}
+
+export async function removeConversationProject(conversationId: string, projectId: string): Promise<Conversation | null> {
+  return dbTransaction<Conversation | null>(STORES.conversations, 'readwrite', (transaction, complete) => {
+    const conversations = transaction.objectStore(STORES.conversations);
+    const request = conversations.get(conversationId);
+    request.onsuccess = () => {
+      const conversation = request.result as StoredConversation | undefined;
+      if (!conversation || conversation.status === 'deleted') { complete(null); return; }
+      const projectIds = normalizeConversationProjectIds(conversation.projectIds).filter((id) => id !== projectId);
+      const updated = normalizeConversation({ ...conversation, projectIds, updatedAt: Date.now() });
+      conversations.put(updated);
+      complete(updated);
+    };
+  });
 }
 
 export function updateConversationTitleIfDefault(
@@ -92,17 +295,17 @@ export function updateConversationTitleIfDefault(
       const store = transaction.objectStore(STORES.conversations);
       const request = store.get(id);
       request.onsuccess = () => {
-        const conversation = request.result as Conversation | undefined;
+        const conversation = request.result as StoredConversation | undefined;
         if (!conversation || conversation.status === 'deleted' || conversation.title !== '新会话') {
           complete(null);
           return;
         }
 
-        const updated: Conversation = {
+        const updated: Conversation = normalizeConversation({
           ...conversation,
           title: nextTitle,
           updatedAt: Date.now(),
-        };
+        });
         store.put(updated);
         complete(updated);
       };
@@ -142,7 +345,7 @@ export async function saveMessage(msg: ConversationMessage): Promise<boolean> {
 
       const request = conversations.get(msg.conversationId);
       request.onsuccess = () => {
-        const conversation = request.result as Conversation | undefined;
+        const conversation = request.result as StoredConversation | undefined;
         // Chat ports can legitimately use an in-memory temporary id when
         // history saving is disabled. Never turn such an id (or a stale id)
         // into an orphan message. The lookup and the message write share one
@@ -154,7 +357,7 @@ export async function saveMessage(msg: ConversationMessage): Promise<boolean> {
         }
 
         messages.put(msg);
-        conversations.put({ ...conversation, updatedAt: Date.now() });
+        conversations.put({ ...normalizeConversation(conversation), updatedAt: Date.now() });
         complete(true);
       };
     },
@@ -214,7 +417,7 @@ export async function saveSummaryTurn(
           return;
         }
 
-        const conversation = request.result as Conversation | undefined;
+        const conversation = request.result as StoredConversation | undefined;
         if (!conversation || conversation.status === 'deleted') {
           finish(false);
           return;
@@ -222,7 +425,7 @@ export async function saveSummaryTurn(
 
         messages.put(userMsg);
         messages.put(assistantMsg);
-        conversations.put({ ...conversation, updatedAt: Date.now() });
+        conversations.put({ ...normalizeConversation(conversation), updatedAt: Date.now() });
         finish(true);
       };
 

@@ -16,6 +16,7 @@ function conversation(id: string): Conversation {
     createdAt: 1,
     updatedAt: 1,
     status: 'active',
+    projectIds: [],
   };
 }
 

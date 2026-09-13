@@ -31,6 +31,7 @@ function makeTemporaryConversation(video: VideoRef | null, videoKey: string | un
     createdAt: now,
     updatedAt: now,
     status: 'active' as const,
+    projectIds: [],
   } satisfies Conversation;
 }
 

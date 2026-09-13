@@ -79,6 +79,7 @@ describe('export formatters', () => {
       createdAt: 1700000000000,
       updatedAt: 1700000000000,
       status: 'active',
+      projectIds: [],
     };
 
     const messages: ConversationMessage[] = [

@@ -22,6 +22,7 @@ function durable(id: string, sourceVideo: VideoInfo = video): Conversation {
     createdAt: 1,
     updatedAt: 1,
     status: 'active',
+    projectIds: [],
   };
 }
 

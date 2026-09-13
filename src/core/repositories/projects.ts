@@ -5,6 +5,7 @@ import {
   inspectEffectiveSourceMembershipsInTransaction,
   isUsableMembershipId,
 } from './memberships';
+import { normalizeConversationProjectIds } from './conversations';
 
 export type ProjectInput = { name: string; description?: string };
 
@@ -63,6 +64,7 @@ export function deleteProject(id: string): Promise<void> {
       STORES.sources,
       STORES.knowledgeDocuments,
       STORES.knowledgeChunks,
+      STORES.conversations,
     ],
     'readwrite',
     (transaction, complete, fail) => {
@@ -71,32 +73,75 @@ export function deleteProject(id: string): Promise<void> {
       const sources = transaction.objectStore(STORES.sources);
       const documents = transaction.objectStore(STORES.knowledgeDocuments);
       const chunks = transaction.objectStore(STORES.knowledgeChunks);
-      deleteProjectMembershipsInTransaction(memberships, id, (sourceIds) => {
-        projects.delete(id);
-        const sourceIdList = sourceIds;
-        let position = 0;
-        const removeOrphans = (): void => {
-          const sourceId = sourceIdList[position++];
-          if (sourceId === undefined) { complete(undefined); return; }
-          inspectEffectiveSourceMembershipsInTransaction(
-            { projects, sources, memberships },
-            sourceId,
-            { deleteInvalid: true },
-            (hasEffectiveMembership) => {
-              if (hasEffectiveMembership) {
-                removeOrphans();
-                return;
-              }
-              sources.delete(sourceId);
-              deleteKnowledgeForSourceInTransaction(documents, chunks, sourceId, removeOrphans, fail);
-            },
-            fail,
-          );
-        };
-        removeOrphans();
+      const conversations = transaction.objectStore(STORES.conversations);
+      removeProjectFromConversationsInTransaction(conversations, id, () => {
+        deleteProjectMembershipsInTransaction(memberships, id, (sourceIds) => {
+          projects.delete(id);
+          const sourceIdList = sourceIds;
+          let position = 0;
+          const removeOrphans = (): void => {
+            const sourceId = sourceIdList[position++];
+            if (sourceId === undefined) { complete(undefined); return; }
+            inspectEffectiveSourceMembershipsInTransaction(
+              { projects, sources, memberships },
+              sourceId,
+              { deleteInvalid: true },
+              (hasEffectiveMembership) => {
+                if (hasEffectiveMembership) {
+                  removeOrphans();
+                  return;
+                }
+                sources.delete(sourceId);
+                deleteKnowledgeForSourceInTransaction(documents, chunks, sourceId, removeOrphans, fail);
+              },
+              fail,
+            );
+          };
+          removeOrphans();
+        }, fail);
       }, fail);
     },
   );
+}
+
+function removeProjectFromConversationsInTransaction(
+  conversations: IDBObjectStore,
+  projectId: string,
+  complete: () => void,
+  fail: (error: unknown) => void,
+): void {
+  const request = conversations.index('by_projectId').openCursor(projectId);
+  request.onsuccess = () => {
+    try {
+      const cursor = request.result;
+      if (!cursor) {
+        complete();
+        return;
+      }
+
+      const conversation = cursor.value as Record<string, unknown>;
+      const projectIds = normalizeConversationProjectIds(conversation.projectIds);
+      const remainingProjectIds = projectIds.filter((value) => value !== projectId);
+      const storedProjectIds = conversation.projectIds;
+      const needsRepair = !Array.isArray(storedProjectIds) ||
+        storedProjectIds.length !== remainingProjectIds.length ||
+        storedProjectIds.some((value, index) => value !== remainingProjectIds[index]);
+      if (needsRepair) {
+        const updateRequest = cursor.update({
+          ...conversation,
+          projectIds: remainingProjectIds,
+          updatedAt: Date.now(),
+        });
+        updateRequest.onerror = () =>
+          fail(updateRequest.error ?? new Error('Unable to update conversation project scope'));
+      }
+      cursor.continue();
+    } catch (error) {
+      fail(error);
+    }
+  };
+  request.onerror = () =>
+    fail(request.error ?? new Error('Unable to inspect conversations for project deletion'));
 }
 
 function deleteKnowledgeForSourceInTransaction(
