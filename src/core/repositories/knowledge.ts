@@ -46,6 +46,17 @@ export interface KnowledgeChunk {
   cueIndices: number[];
 }
 
+export interface KnowledgeSearchScope {
+  projectIds: string[];
+}
+
+export interface KnowledgeHit {
+  chunk: KnowledgeChunk;
+  score: number;
+  source: Source;
+  projectIds: string[];
+}
+
 let knowledgeMutationTail: Promise<void> = Promise.resolve();
 
 function serializeKnowledgeMutation<T>(mutation: () => Promise<T>): Promise<T> {
@@ -551,6 +562,97 @@ export async function getKnowledgeChunk(chunkId: string): Promise<KnowledgeChunk
   return dbGet<KnowledgeChunk>(STORES.knowledgeChunks, chunkId);
 }
 
+export async function searchKnowledge(
+  query: string,
+  scope: KnowledgeSearchScope,
+  limit = 5,
+): Promise<KnowledgeHit[]> {
+  const q = query.trim();
+  if (!q) return [];
+  const tokens = tokenizeText(q);
+  if (tokens.length === 0) return [];
+  const projectIds = normalizeScopeProjectIds(scope);
+  if (projectIds.length === 0) return [];
+
+  const records = await readScopedKnowledgeRecords(projectIds);
+  const scored: KnowledgeHit[] = [];
+  for (const candidate of records.candidates) {
+    const chunk = candidate.chunk;
+    if (!isWellFormedKnowledgeChunk(chunk)) continue;
+    const sourceValue = records.sourcesById.get(chunk.sourceId);
+    if (!isScopedKnowledgeCandidate(chunk, candidate.document, sourceValue)) continue;
+    const source = sourceValue as Source;
+    const sourceProjectIds = records.sourceProjectIds.get(source.id);
+    if (!sourceProjectIds || sourceProjectIds.length === 0) continue;
+    const score = scoreChunk(chunk, tokens);
+    if (score > 0) {
+      scored.push({ chunk, score, source, projectIds: [...sourceProjectIds] });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, Math.max(1, limit));
+}
+
+export async function getKnowledgeChunkInScope(
+  chunkId: string,
+  scope: KnowledgeSearchScope,
+): Promise<KnowledgeChunk | null> {
+  if (!isNonEmptyString(chunkId)) return null;
+  const projectIds = normalizeScopeProjectIds(scope);
+  if (projectIds.length === 0) return null;
+  return dbTransaction<KnowledgeChunk | null>(
+    [STORES.knowledgeChunks, STORES.knowledgeDocuments, STORES.sources, STORES.projectSources, STORES.projects],
+    'readonly',
+    (transaction, complete) => {
+      const chunks = transaction.objectStore(STORES.knowledgeChunks);
+      const documents = transaction.objectStore(STORES.knowledgeDocuments);
+      const sources = transaction.objectStore(STORES.sources);
+      const memberships = transaction.objectStore(STORES.projectSources);
+      const projects = transaction.objectStore(STORES.projects);
+      const chunkRequest = chunks.get(chunkId);
+      chunkRequest.onsuccess = () => {
+        const chunk = chunkRequest.result as unknown;
+        if (!isWellFormedKnowledgeChunk(chunk)) {
+          complete(null);
+          return;
+        }
+        const documentRequest = documents.get(chunk.documentId);
+        documentRequest.onsuccess = () => {
+          const document = documentRequest.result as unknown;
+          if (!isWellFormedKnowledgeDocument(document) || document.id !== chunk.documentId || document.sourceId !== chunk.sourceId) {
+            complete(null);
+            return;
+          }
+          const sourceRequest = sources.get(chunk.sourceId);
+          sourceRequest.onsuccess = () => {
+            const source = sourceRequest.result as unknown;
+            if (!isScopedKnowledgeCandidate(chunk, document, source)) {
+              complete(null);
+              return;
+            }
+            if (!isUsableKnowledgeSource(source)) {
+              complete(null);
+              return;
+            }
+            readScopedSourceProjectIdsInTransaction(
+              memberships,
+              projects,
+              source,
+              projectIds,
+              source.id,
+              (sourceProjectIds: string[]) => complete(sourceProjectIds.length > 0 ? chunk : null),
+              () => complete(null),
+            );
+          };
+          sourceRequest.onerror = () => complete(null);
+        };
+        documentRequest.onerror = () => complete(null);
+      };
+      chunkRequest.onerror = () => complete(null);
+    },
+  );
+}
+
 export async function searchKnowledgeChunks(
   query: string,
   limit = 5,
@@ -616,6 +718,192 @@ type KnowledgeSearchRecords = {
   memberships: unknown[];
   projects: unknown[];
 };
+
+type ScopedKnowledgeCandidate = { chunk: unknown; document: unknown };
+type ScopedKnowledgeRecords = {
+  candidates: ScopedKnowledgeCandidate[];
+  sourcesById: Map<string, unknown>;
+  sourceProjectIds: Map<string, string[]>;
+};
+
+function isScopedKnowledgeCandidate(
+  chunkValue: unknown,
+  documentValue: unknown,
+  sourceValue: unknown,
+): chunkValue is KnowledgeChunk {
+  if (!isWellFormedKnowledgeChunk(chunkValue)) return false;
+  if (!isWellFormedKnowledgeDocument(documentValue) || documentValue.status !== 'indexed') return false;
+  if (!isUsableKnowledgeSource(sourceValue)) return false;
+  const sourceKey = getSafeSourceVideoKey(sourceValue);
+  if (!sourceKey || sourceValue.canonicalKey !== `video:${sourceKey}`) return false;
+  return (
+    documentValue.id === chunkValue.documentId &&
+    documentValue.sourceId === sourceValue.id &&
+    chunkValue.sourceId === sourceValue.id &&
+    documentValue.videoKey === sourceKey &&
+    chunkValue.videoKey === sourceKey
+  );
+}
+
+function getSafeSourceVideoKey(source: Source): string | null {
+  try {
+    if (!source.video) return null;
+    return normalizedVideoKey(source.video);
+  } catch {
+    return null;
+  }
+}
+
+function normalizeScopeProjectIds(scope: KnowledgeSearchScope): string[] {
+  if (!scope || !Array.isArray(scope.projectIds)) return [];
+  return [...new Set(scope.projectIds.filter(isNonEmptyString))];
+}
+
+function readScopedKnowledgeRecords(projectIds: string[]): Promise<ScopedKnowledgeRecords> {
+  return dbTransaction<ScopedKnowledgeRecords>(
+    [STORES.projects, STORES.sources, STORES.projectSources, STORES.knowledgeDocuments, STORES.knowledgeChunks],
+    'readonly',
+    (transaction, complete, fail) => {
+      const projectsStore = transaction.objectStore(STORES.projects);
+      const sourcesStore = transaction.objectStore(STORES.sources);
+      const membershipsStore = transaction.objectStore(STORES.projectSources);
+      const documentsStore = transaction.objectStore(STORES.knowledgeDocuments);
+      const chunksStore = transaction.objectStore(STORES.knowledgeChunks);
+      const projectsById = new Map<string, unknown>();
+      const sourcesById = new Map<string, unknown>();
+      const sourceProjectIds = new Map<string, string[]>();
+      const candidates: ScopedKnowledgeCandidate[] = [];
+      const membershipsByProject = new Map<string, unknown[]>();
+      const projectRequests = projectIds.map((projectId) => projectsStore.get(projectId));
+      let remainingProjects = projectRequests.length;
+      const afterProjects = (): void => {
+        const existingProjectIds = projectIds.filter((projectId) => projectsById.has(projectId));
+        if (existingProjectIds.length === 0) {
+          complete({ candidates, sourcesById, sourceProjectIds });
+          return;
+        }
+        let remainingMemberships = existingProjectIds.length;
+        const sourceIds = new Set<string>();
+        const afterMemberships = (): void => {
+          const sourceRequests = [...sourceIds].map((sourceId) => ({ sourceId, request: sourcesStore.get(sourceId) }));
+          let remainingSources = sourceRequests.length;
+          const afterSources = (): void => {
+            for (const projectId of existingProjectIds) {
+              for (const membership of membershipsByProject.get(projectId) ?? []) {
+                if (!isEffectiveMembership(membership, sourcesById, projectsById)) continue;
+                const sourceId = membership.sourceId;
+                const ids = sourceProjectIds.get(sourceId) ?? [];
+                if (!ids.includes(projectId)) ids.push(projectId);
+                sourceProjectIds.set(sourceId, ids);
+              }
+            }
+            const effectiveSourceIds = [...sourceProjectIds.keys()];
+            if (effectiveSourceIds.length === 0) {
+              complete({ candidates, sourcesById, sourceProjectIds });
+              return;
+            }
+            let remainingCandidateSources = effectiveSourceIds.length;
+            for (const sourceId of effectiveSourceIds) {
+              const documentsRequest = documentsStore.index('by_sourceId').getAll(sourceId);
+              const chunksRequest = chunksStore.index('by_sourceId').getAll(sourceId);
+              let documents: unknown[] | undefined;
+              let chunks: unknown[] | undefined;
+              const finishSource = (): void => {
+                if (!documents || !chunks) return;
+                for (const document of documents) {
+                  if (!isWellFormedKnowledgeDocument(document)) continue;
+                  for (const chunk of chunks) {
+                    if (isWellFormedKnowledgeChunk(chunk) && chunk.documentId === document.id) {
+                      candidates.push({ chunk, document });
+                    }
+                  }
+                }
+                remainingCandidateSources -= 1;
+                if (remainingCandidateSources === 0) complete({ candidates, sourcesById, sourceProjectIds });
+              };
+              documentsRequest.onsuccess = () => { documents = documentsRequest.result as unknown[]; finishSource(); };
+              chunksRequest.onsuccess = () => { chunks = chunksRequest.result as unknown[]; finishSource(); };
+              documentsRequest.onerror = () => fail(documentsRequest.error ?? new Error('Unable to inspect scoped documents'));
+              chunksRequest.onerror = () => fail(chunksRequest.error ?? new Error('Unable to inspect scoped chunks'));
+            }
+          };
+          if (remainingSources === 0) { afterSources(); return; }
+          for (const item of sourceRequests) {
+            item.request.onsuccess = () => {
+              const source = item.request.result as unknown;
+              if (source !== undefined) sourcesById.set(item.sourceId, source);
+              remainingSources -= 1;
+              if (remainingSources === 0) afterSources();
+            };
+            item.request.onerror = () => fail(item.request.error ?? new Error('Unable to inspect scoped source'));
+          }
+        };
+        for (const projectId of existingProjectIds) {
+          const request = membershipsStore.index('by_projectId').getAll(projectId);
+          request.onsuccess = () => {
+            const rows = request.result as unknown[];
+            membershipsByProject.set(projectId, rows);
+            for (const row of rows) {
+              const sourceId = isCanonicalMembershipSourceId(row);
+              if (sourceId) sourceIds.add(sourceId);
+            }
+            remainingMemberships -= 1;
+            if (remainingMemberships === 0) afterMemberships();
+          };
+          request.onerror = () => fail(request.error ?? new Error('Unable to inspect scoped memberships'));
+        }
+      };
+      if (remainingProjects === 0) { afterProjects(); return; }
+      projectRequests.forEach((request, index) => {
+        request.onsuccess = () => {
+          const project = request.result as unknown;
+          if (project) projectsById.set(projectIds[index]!, project);
+          remainingProjects -= 1;
+          if (remainingProjects === 0) afterProjects();
+        };
+        request.onerror = () => fail(request.error ?? new Error('Unable to inspect scoped project'));
+      });
+    },
+  );
+}
+
+function isCanonicalMembershipSourceId(value: unknown): string | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const sourceId = (value as { sourceId?: unknown }).sourceId;
+  return isNonEmptyString(sourceId) ? sourceId : null;
+}
+
+function readScopedSourceProjectIdsInTransaction(
+  memberships: IDBObjectStore,
+  projects: IDBObjectStore,
+  source: unknown,
+  projectIds: string[],
+  sourceId: string,
+  complete: (projectIds: string[]) => void,
+  fail: (error: unknown) => void,
+): void {
+  const effectiveProjectIds: string[] = [];
+  let remaining = projectIds.length;
+  if (remaining === 0) { complete([]); return; }
+  for (const projectId of projectIds) {
+    const projectRequest = projects.get(projectId);
+    projectRequest.onsuccess = () => {
+      if (!projectRequest.result) { if (--remaining === 0) complete(effectiveProjectIds); return; }
+      const request = memberships.index('by_projectId').getAll(projectId);
+      request.onsuccess = () => {
+        for (const membership of request.result as unknown[]) {
+          if (isEffectiveMembership(membership, new Map([[sourceId, source]]), new Map([[projectId, projectRequest.result]])) && (membership as { sourceId: string }).sourceId === sourceId) {
+            effectiveProjectIds.push(projectId);
+            break;
+          }
+        }
+        if (--remaining === 0) complete([...new Set(effectiveProjectIds)]);
+      };
+      request.onerror = () => fail(request.error ?? new Error('Unable to inspect scoped membership'));
+    };
+    projectRequest.onerror = () => fail(projectRequest.error ?? new Error('Unable to inspect scoped project'));
+  }
+}
 
 function readKnowledgeSearchRecords(): Promise<KnowledgeSearchRecords> {
   return dbTransaction<KnowledgeSearchRecords>(

@@ -13,6 +13,8 @@ import {
   getKnowledgeChunk,
   indexSourceTranscript,
   recordSourceKnowledgeFailure,
+  searchKnowledge,
+  getKnowledgeChunkInScope,
 } from './knowledge';
 import type { Cue, Transcript, VideoRef } from '../transcript';
 import type { Source } from '../domain';
@@ -324,6 +326,150 @@ describe('knowledge repository', () => {
     expect(await searchKnowledgeChunks('memory safety')).toHaveLength(1);
   });
 
+  it('searches and reads Knowledge only through an effective project scope', async () => {
+    await dbClear(STORES.projectSources);
+    await dbClear(STORES.projects);
+    await dbClear(STORES.sources);
+    await clearKnowledgeBase();
+
+    const projectA = { id: 'scope-project-a', name: 'Scope A', createdAt: 1, updatedAt: 1 };
+    const projectB = { id: 'scope-project-b', name: 'Scope B', createdAt: 1, updatedAt: 1 };
+    await dbPut(STORES.projects, projectA);
+    await dbPut(STORES.projects, projectB);
+    const makeSource = (id: string, vid: string): Source => ({
+      id,
+      type: 'video',
+      canonicalKey: `video:youtube:${vid}`,
+      title: id,
+      url: `https://example.test/${vid}`,
+      video: { tid: 'youtube', vid },
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const sourceA = makeSource('scope-source-a', 'scope-a');
+    const sourceB = makeSource('scope-source-b', 'scope-b');
+    const shared = makeSource('scope-source-shared', 'scope-shared');
+    for (const source of [sourceA, sourceB, shared]) await dbPut(STORES.sources, source);
+    for (const membership of [
+      { id: `${projectA.id}:${sourceA.id}`, projectId: projectA.id, sourceId: sourceA.id, addedAt: 1 },
+      { id: `${projectB.id}:${sourceB.id}`, projectId: projectB.id, sourceId: sourceB.id, addedAt: 1 },
+      { id: `${projectA.id}:${shared.id}`, projectId: projectA.id, sourceId: shared.id, addedAt: 1 },
+      { id: `${projectB.id}:${shared.id}`, projectId: projectB.id, sourceId: shared.id, addedAt: 1 },
+    ]) await dbPut(STORES.projectSources, membership);
+
+    const putKnowledge = async (source: Source, marker: string): Promise<string> => {
+      const documentId = `doc_${source.video!.vid}`;
+      await dbPut(STORES.knowledgeDocuments, {
+        id: documentId, sourceId: source.id, videoKey: `${source.video!.tid}:${source.video!.vid}`,
+        title: source.title, cuesCount: 1, chunksCount: 1, createdAt: 1, updatedAt: 1, status: 'indexed' as const,
+      });
+      const chunkId = `${documentId}_chunk_0`;
+      await dbPut(STORES.knowledgeChunks, {
+        id: chunkId, documentId, sourceId: source.id, videoKey: `${source.video!.tid}:${source.video!.vid}`,
+        videoTitle: source.title, chunkIndex: 0, content: marker, fromMs: 0, toMs: 1000, cueIndices: [0],
+      });
+      return chunkId;
+    };
+    const chunkA = await putKnowledge(sourceA, 'scoped alpha marker');
+    const chunkB = await putKnowledge(sourceB, 'scoped bravo marker');
+    const sharedChunk = await putKnowledge(shared, 'scoped shared marker');
+    await dbPut(STORES.knowledgeChunks, {
+      id: 'doc_scope-shared_chunk_1',
+      documentId: 'doc_scope-shared',
+      sourceId: shared.id,
+      videoKey: 'youtube:scope-shared',
+      videoTitle: shared.title,
+      chunkIndex: 1,
+      content: 'scoped shared second marker',
+      fromMs: 1000,
+      toMs: 2000,
+      cueIndices: [1],
+    });
+
+    const onlyA = await searchKnowledge('scoped', { projectIds: [projectA.id] }, 10);
+    expect(onlyA.map((hit) => hit.source.id)).toEqual(expect.arrayContaining([sourceA.id, shared.id]));
+    expect(onlyA.some((hit) => hit.source.id === sourceB.id)).toBe(false);
+    expect(onlyA.find((hit) => hit.source.id === shared.id)?.projectIds).toEqual([projectA.id]);
+    const both = await searchKnowledge('scoped', { projectIds: [projectA.id, projectB.id, projectA.id] }, 10);
+    expect(both).toHaveLength(4);
+    expect(both.find((hit) => hit.source.id === shared.id)?.projectIds).toEqual([projectA.id, projectB.id]);
+    expect(await searchKnowledge('scoped', { projectIds: [] })).toEqual([]);
+    expect(await searchKnowledge('scoped', { projectIds: ['missing-project'] })).toEqual([]);
+    expect(await getKnowledgeChunkInScope(chunkA, { projectIds: [projectA.id] })).not.toBeNull();
+    expect(await getKnowledgeChunkInScope(chunkA, { projectIds: [projectB.id] })).toBeNull();
+    expect(await getKnowledgeChunkInScope(chunkB, { projectIds: [projectA.id] })).toBeNull();
+    expect(await getKnowledgeChunkInScope(sharedChunk, { projectIds: [projectB.id] })).not.toBeNull();
+    expect(await getKnowledgeChunkInScope('doc_scope-b_chunk_0', { projectIds: [projectA.id] })).toBeNull();
+    const scopedHits = await searchKnowledge('scoped', { projectIds: [projectA.id, projectB.id] }, 10);
+    const sourceHits = scopedHits.filter((hit) => hit.source.id === shared.id);
+    expect(sourceHits.length).toBe(2);
+    expect(sourceHits[0]?.projectIds).toEqual([projectA.id, projectB.id]);
+    expect(sourceHits[1]?.projectIds).toEqual(sourceHits[0]?.projectIds);
+    expect(sourceHits[1]?.projectIds).not.toBe(sourceHits[0]?.projectIds);
+
+    const invalidSourceIds = [
+      ['scope-source-bad-tuple', 'scopebadtuple', 'bad-scope-membership', projectA.id, 1],
+      ['scope-source-nan', 'scopenan', `${projectA.id}:scope-source-nan`, projectA.id, Number.NaN],
+      ['scope-source-missing-source', 'scopemissingsource', `${projectA.id}:scope-source-missing-source`, projectA.id, 1],
+    ] as const;
+    for (const [sourceId, vid, membershipId, membershipProjectId, addedAt] of invalidSourceIds) {
+      if (sourceId !== 'scope-source-missing-source') {
+        await dbPut(STORES.sources, makeSource(sourceId, vid));
+      }
+      await dbPut(STORES.projectSources, {
+        id: membershipId,
+        projectId: membershipProjectId,
+        sourceId,
+        addedAt,
+      });
+      await putKnowledge(makeSource(sourceId, vid), `invalid ${vid} marker`);
+    }
+    await dbPut(STORES.sources, makeSource('scope-source-missing-added-at', 'scopemissingaddedat'));
+    await dbPut(STORES.projectSources, {
+      id: `${projectA.id}:scope-source-missing-added-at`,
+      projectId: projectA.id,
+      sourceId: 'scope-source-missing-added-at',
+    });
+    await putKnowledge(
+      makeSource('scope-source-missing-added-at', 'scopemissingaddedat'),
+      'invalid missing added at marker',
+    );
+    await dbPut(STORES.projectSources, {
+      id: 'missing-scope-project:scope-source-missing-project',
+      projectId: 'missing-scope-project',
+      sourceId: 'scope-source-missing-project',
+      addedAt: 1,
+    });
+    await dbPut(STORES.sources, makeSource('scope-source-missing-project', 'scopemissingproject'));
+    await putKnowledge(makeSource('scope-source-missing-project', 'scopemissingproject'), 'invalid missing project marker');
+    expect(await searchKnowledge('invalid', { projectIds: [projectA.id] }, 20)).toEqual([]);
+    expect(await searchKnowledge('invalid', { projectIds: ['missing-scope-project'] }, 20)).toEqual([]);
+
+    await dbPut(STORES.sources, {
+      ...makeSource('scope-source-malformed', 'scopemalformed'),
+      title: '',
+    });
+    await dbPut(STORES.projectSources, {
+      id: `${projectA.id}:scope-source-malformed`,
+      projectId: projectA.id,
+      sourceId: 'scope-source-malformed',
+      addedAt: 1,
+    });
+    await putKnowledge(makeSource('scope-source-malformed', 'scopemalformed'), 'malformedsourcetoken marker');
+    expect(await searchKnowledge('malformedsourcetoken', { projectIds: [projectA.id] })).toEqual([]);
+    expect(await getKnowledgeChunkInScope('doc_scopemalformed_chunk_0', { projectIds: [projectA.id] })).toBeNull();
+
+    await dbPut(STORES.knowledgeChunks, {
+      id: 'corrupt-scope-chunk', documentId: 'doc_scope-b', sourceId: sourceA.id, videoKey: 'youtube:scope-a',
+      videoTitle: sourceA.title, chunkIndex: 1, content: 'ownershipcorrupt', fromMs: 0, toMs: 1000, cueIndices: [0],
+    });
+    expect(await searchKnowledge('ownershipcorrupt', { projectIds: [projectA.id] })).toEqual([]);
+    expect(await getKnowledgeChunkInScope('corrupt-scope-chunk', { projectIds: [projectA.id] })).toBeNull();
+    await expect(getKnowledgeChunkInScope('', { projectIds: [projectA.id] })).resolves.toBeNull();
+    await expect(getKnowledgeChunkInScope('   ', { projectIds: [projectA.id] })).resolves.toBeNull();
+    await expect(getKnowledgeChunkInScope(42 as unknown as string, { projectIds: [projectA.id] })).resolves.toBeNull();
+  });
+
   it('keeps a valid chunk searchable through the global search', async () => {
     await indexVideoTranscript(video, 'Rust & WASM 指南', transcript);
 
@@ -331,6 +477,51 @@ describe('knowledge repository', () => {
 
     expect(hits).toHaveLength(1);
     expect(hits[0]?.documentId).toBe('doc_youtube:rust101');
+  });
+
+  it('rejects scoped retrieval when source and Knowledge video identities disagree', async () => {
+    await dbClear(STORES.projectSources);
+    await dbClear(STORES.projects);
+    await dbClear(STORES.sources);
+    await clearKnowledgeBase();
+    const project = { id: 'integrity-project', name: 'Integrity', createdAt: 1, updatedAt: 1 };
+    const source = {
+      id: 'integrity-source', type: 'video' as const, canonicalKey: 'video:youtube:video-a',
+      title: 'Integrity source', url: 'https://example.test/integrity', video: { tid: 'youtube' as const, vid: 'video-a' }, createdAt: 1, updatedAt: 1,
+    };
+    await dbPut(STORES.projects, project);
+    await dbPut(STORES.sources, source);
+    await dbPut(STORES.projectSources, { id: `${project.id}:${source.id}`, projectId: project.id, sourceId: source.id, addedAt: 1 });
+    await dbPut(STORES.knowledgeDocuments, { id: 'legacy-integrity-doc', sourceId: source.id, videoKey: 'youtube:video-b', title: source.title, cuesCount: 1, chunksCount: 1, createdAt: 1, updatedAt: 1, status: 'indexed' as const });
+    await dbPut(STORES.knowledgeChunks, { id: 'legacy-integrity-doc_chunk_0', documentId: 'legacy-integrity-doc', sourceId: source.id, videoKey: 'youtube:video-b', videoTitle: source.title, chunkIndex: 0, content: 'integrity mismatch', fromMs: 0, toMs: 1000, cueIndices: [0] });
+    expect(await searchKnowledge('integrity mismatch', { projectIds: [project.id] })).toEqual([]);
+    expect(await getKnowledgeChunkInScope('legacy-integrity-doc_chunk_0', { projectIds: [project.id] })).toBeNull();
+
+    await dbPut(STORES.sources, { ...source, canonicalKey: 'video:youtube:video-b' });
+    expect(await searchKnowledge('integrity mismatch', { projectIds: [project.id] })).toEqual([]);
+    expect(await getKnowledgeChunkInScope('legacy-integrity-doc_chunk_0', { projectIds: [project.id] })).toBeNull();
+  });
+
+  it('rejects failed scoped documents but preserves indexed attempted-failure Knowledge', async () => {
+    await dbClear(STORES.projectSources);
+    await dbClear(STORES.projects);
+    await dbClear(STORES.sources);
+    await clearKnowledgeBase();
+    const project = { id: 'failure-scope-project', name: 'Failure scope', createdAt: 1, updatedAt: 1 };
+    const source = { id: 'failure-scope-source', type: 'video' as const, canonicalKey: 'video:youtube:failure-scope', title: 'Failure source', url: 'https://example.test/failure-scope', video: { tid: 'youtube' as const, vid: 'failure-scope' }, createdAt: 1, updatedAt: 1 };
+    await dbPut(STORES.projects, project);
+    await dbPut(STORES.sources, source);
+    await dbPut(STORES.projectSources, { id: `${project.id}:${source.id}`, projectId: project.id, sourceId: source.id, addedAt: 1 });
+    const document = { id: 'failure-scope-doc', sourceId: source.id, videoKey: 'youtube:failure-scope', title: source.title, cuesCount: 1, chunksCount: 1, createdAt: 1, updatedAt: 1, status: 'failed' as const };
+    const chunk = { id: 'failure-scope-doc_chunk_0', documentId: document.id, sourceId: source.id, videoKey: document.videoKey, videoTitle: source.title, chunkIndex: 0, content: 'failed scoped content', fromMs: 0, toMs: 1000, cueIndices: [0] };
+    await dbPut(STORES.knowledgeDocuments, document);
+    await dbPut(STORES.knowledgeChunks, chunk);
+    expect(await searchKnowledge('failed scoped content', { projectIds: [project.id] })).toEqual([]);
+    expect(await getKnowledgeChunkInScope(chunk.id, { projectIds: [project.id] })).toBeNull();
+
+    await dbPut(STORES.knowledgeDocuments, { ...document, status: 'indexed' as const, lastAttemptedVersion: 'attempt', errorMessage: 'retry failed' });
+    expect(await searchKnowledge('failed scoped content', { projectIds: [project.id] })).toHaveLength(1);
+    expect(await getKnowledgeChunkInScope(chunk.id, { projectIds: [project.id] })).toEqual(chunk);
   });
 
   it('excludes a chunk whose document has a different Source owner', async () => {
