@@ -43,6 +43,65 @@ describe('Project and Source repositories', () => {
     expect((await dbGetAllMemberships()).length).toBe(2);
   });
 
+  it('repairs an invalid canonical membership when adding a video to a project', async () => {
+    const project = await createProject('Repair video membership');
+    const source = await upsertVideoSource({
+      video: { tid: 'youtube', vid: 'repair-video-membership' },
+      title: 'Repair video membership',
+      url: 'https://example.test/repair-video-membership',
+    });
+    const membershipId = `${project.id}:${source.id}`;
+    await dbPut(STORES.projectSources, {
+      id: membershipId,
+      projectId: project.id,
+      sourceId: source.id,
+      addedAt: Number.NaN,
+    });
+
+    const repairedSource = await addVideoToProject(project.id, source.video!);
+    const repairedMembership = await dbGet(STORES.projectSources, membershipId);
+
+    expect(repairedSource).toEqual(source);
+    expect(repairedMembership).toEqual({
+      id: membershipId,
+      projectId: project.id,
+      sourceId: source.id,
+      addedAt: expect.any(Number),
+    });
+    expect(Number.isFinite((repairedMembership as { addedAt: number }).addedAt)).toBe(true);
+    expect(await hasSourceMembership(source.id)).toBe(true);
+    expect(await addVideoToProject(project.id, source.video!)).toEqual(repairedSource);
+  });
+
+  it('repairs an invalid canonical membership when adding a source to a project', async () => {
+    const project = await createProject('Repair source membership');
+    const source = await upsertVideoSource({
+      video: { tid: 'youtube', vid: 'repair-source-membership' },
+      title: 'Repair source membership',
+      url: 'https://example.test/repair-source-membership',
+    });
+    const membershipId = `${project.id}:${source.id}`;
+    await dbPut(STORES.projectSources, {
+      id: membershipId,
+      projectId: project.id,
+      sourceId: source.id,
+      addedAt: Number.POSITIVE_INFINITY,
+    });
+
+    const repairedMembership = await addSourceToProject(project.id, source.id);
+
+    expect(repairedMembership).toEqual({
+      id: membershipId,
+      projectId: project.id,
+      sourceId: source.id,
+      addedAt: expect.any(Number),
+    });
+    expect(Number.isFinite(repairedMembership.addedAt)).toBe(true);
+    expect(await dbGet(STORES.projectSources, membershipId)).toEqual(repairedMembership);
+    expect(await hasSourceMembership(source.id)).toBe(true);
+    expect(await addSourceToProject(project.id, source.id)).toEqual(repairedMembership);
+  });
+
   it('atomically deduplicates one canonical source across two projects', async () => {
     const firstResult = await createProjectWithVideo({
       name: 'Atomic First',
@@ -515,6 +574,45 @@ describe('Project and Source repositories', () => {
     await expect(hasSourceMembership(source.id)).resolves.toBe(false);
     await expect(removeSourceFromProject('missing-project', source.id)).resolves.toBeUndefined();
     expect(await dbGet(STORES.sources, source.id)).toBeNull();
+  });
+
+  it('omits ineffective relationships from Source and Project listing APIs', async () => {
+    const project = await createProject('Listing effective project');
+    const source = await upsertVideoSource({
+      video: { tid: 'youtube', vid: 'listing-effective' },
+      title: 'Listing effective source',
+      url: 'https://example.test/listing-effective',
+    });
+    await dbPut(STORES.projectSources, {
+      id: `${project.id}:${source.id}`,
+      projectId: project.id,
+      sourceId: source.id,
+      addedAt: Number.NaN,
+    });
+    expect(await listProjectSources(project.id)).toEqual([]);
+    expect(await listSourceProjects(source.id)).toEqual([]);
+
+    const missingProjectSource = await upsertVideoSource({
+      video: { tid: 'youtube', vid: 'listing-missing-project' },
+      title: 'Listing missing project source',
+      url: 'https://example.test/listing-missing-project',
+    });
+    await dbPut(STORES.projectSources, {
+      id: `missing-project:${missingProjectSource.id}`,
+      projectId: 'missing-project',
+      sourceId: missingProjectSource.id,
+      addedAt: 1,
+    });
+    expect(await listSourceProjects(missingProjectSource.id)).toEqual([]);
+
+    const missingSourceId = 'source:listing-missing-source';
+    await dbPut(STORES.projectSources, {
+      id: `${project.id}:${missingSourceId}`,
+      projectId: project.id,
+      sourceId: missingSourceId,
+      addedAt: 1,
+    });
+    expect(await listProjectSources(project.id)).toEqual([]);
   });
 
   it('deleteProject performs final-membership Knowledge GC while preserving transcripts', async () => {

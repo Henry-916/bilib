@@ -1,6 +1,12 @@
 import { dbGet, dbGetByIndex, dbTransaction, STORES } from '../db';
 import type { Project, ProjectSource, Source } from '../domain';
 import type { VideoInfo, VideoRef } from '../transcript';
+import {
+  isUsableMembershipId,
+  isCanonicalMembership,
+  isEffectiveMembership,
+  inspectEffectiveSourceMembershipsInTransaction,
+} from './memberships';
 
 export type VideoSourceInput = { video: VideoRef; title?: string; url?: string };
 type VideoSourceVideoInfo = Pick<VideoInfo, 'tid' | 'vid' | 'title' | 'url'>;
@@ -15,20 +21,6 @@ export type CreateProjectWithVideoInput = {
 };
 
 export type CreatedProjectWithVideo = { project: Project; source: Source };
-
-function isUsableMembershipId(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0;
-}
-
-function isCanonicalMembership(membership: ProjectSource | undefined): boolean {
-  return Boolean(
-    membership &&
-      isUsableMembershipId(membership.id) &&
-      isUsableMembershipId(membership.projectId) &&
-      isUsableMembershipId(membership.sourceId) &&
-      membership.id === `${membership.projectId}:${membership.sourceId}`,
-  );
-}
 
 export function videoSourceCanonicalKey(video: VideoRef): string {
   const vid = video.vid.trim();
@@ -148,20 +140,23 @@ export async function getSourceByVideo(video: VideoRef): Promise<Source | null> 
 /** Whether a Source is currently attached to at least one Project. */
 export async function hasSourceMembership(sourceId: string): Promise<boolean> {
   if (!isUsableMembershipId(sourceId)) return false;
-  const memberships = await dbGetByIndex<ProjectSource>(
-    STORES.projectSources,
-    'by_sourceId',
-    sourceId,
+  return dbTransaction<boolean>(
+    [STORES.projects, STORES.sources, STORES.projectSources],
+    'readonly',
+    (transaction, complete, fail) => {
+      inspectEffectiveSourceMembershipsInTransaction(
+        {
+          projects: transaction.objectStore(STORES.projects),
+          sources: transaction.objectStore(STORES.sources),
+          memberships: transaction.objectStore(STORES.projectSources),
+        },
+        sourceId,
+        {},
+        complete,
+        fail,
+      );
+    },
   );
-  const projects = await Promise.all(
-    memberships
-      .filter(
-        (membership) =>
-          isCanonicalMembership(membership),
-      )
-      .map((membership) => dbGet<Project>(STORES.projects, membership.projectId)),
-  );
-  return projects.some((project) => project !== null);
 }
 
 /**
@@ -174,6 +169,7 @@ export function addVideoToProject(
   projectId: string,
   input: VideoSourceInput | VideoSourceVideoInfo | VideoRef,
 ): Promise<Source> {
+  if (!isUsableMembershipId(projectId)) return Promise.reject(new Error('Project id must not be empty'));
   const data = normalizeVideoSourceInput(input);
   const canonicalKey = videoSourceCanonicalKey(data.video);
   const now = Date.now();
@@ -205,7 +201,13 @@ export function addVideoToProject(
           membershipRequest.onsuccess = () => {
             try {
               if (source !== existing) sources.put(source);
-              if (!membershipRequest.result) {
+              const current = membershipRequest.result as ProjectSource | undefined;
+              const isRequestedMembership =
+                isCanonicalMembership(current) &&
+                current.id === membershipId &&
+                current.projectId === projectId &&
+                current.sourceId === source.id;
+              if (!isRequestedMembership) {
                 const membership: ProjectSource = {
                   id: membershipId,
                   projectId,
@@ -288,6 +290,8 @@ export function createProjectWithVideo(
 }
 
 export function addSourceToProject(projectId: string, sourceId: string): Promise<ProjectSource> {
+  if (!isUsableMembershipId(projectId)) return Promise.reject(new Error('Project id must not be empty'));
+  if (!isUsableMembershipId(sourceId)) return Promise.reject(new Error('Source id must not be empty'));
   const membership: ProjectSource = { id: `${projectId}:${sourceId}`, projectId, sourceId, addedAt: Date.now() };
   return dbTransaction<ProjectSource>([STORES.projects, STORES.sources, STORES.projectSources], 'readwrite', (transaction, complete, fail) => {
     const projects = transaction.objectStore(STORES.projects);
@@ -303,7 +307,13 @@ export function addSourceToProject(projectId: string, sourceId: string): Promise
       const existingRequest = memberships.get(membership.id);
       existingRequest.onsuccess = () => {
         const existing = existingRequest.result as ProjectSource | undefined;
-        if (existing) complete(existing); else { memberships.put(membership); complete(membership); }
+        const isRequestedMembership =
+          isCanonicalMembership(existing) &&
+          existing.id === membership.id &&
+          existing.projectId === projectId &&
+          existing.sourceId === sourceId;
+        if (isRequestedMembership) complete(existing);
+        else { memberships.put(membership); complete(membership); }
       };
       existingRequest.onerror = () => fail(existingRequest.error ?? new Error('Unable to inspect membership'));
     };
@@ -333,11 +343,13 @@ export function removeSourceFromProject(projectId: string, sourceId: string): Pr
       complete(undefined);
       return;
     }
-    deleteDanglingMembershipsAndCheckEffective(
-      projects,
-      memberships,
-      projectId,
+    // Remove the requested tuple even if a damaged row no longer carries a
+    // usable sourceId for the by_sourceId index.
+    memberships.delete(`${projectId}:${sourceId}`);
+    inspectEffectiveSourceMembershipsInTransaction(
+      { projects, sources, memberships },
       sourceId,
+      { deleteInvalid: true, removedProjectId: projectId },
       (hasEffectiveMembership) => {
         if (hasEffectiveMembership) {
           complete(undefined);
@@ -353,85 +365,77 @@ export function removeSourceFromProject(projectId: string, sourceId: string): Pr
 }
 
 export async function listProjectSources(projectId: string): Promise<Source[]> {
-  const memberships = await dbGetByIndex<ProjectSource>(STORES.projectSources, 'by_projectId', projectId);
-  const sources = await Promise.all(
-    memberships
-      .filter(
-        (membership) =>
-          isCanonicalMembership(membership),
-      )
-      .map((membership) => getSource(membership.sourceId)),
-  );
-  return sources.filter((source): source is Source => source !== null);
+  return listEffectiveProjectSources(projectId);
 }
 
 export async function listSourceProjects(sourceId: string): Promise<Project[]> {
   if (!isUsableMembershipId(sourceId)) return [];
-  const memberships = await dbGetByIndex<ProjectSource>(STORES.projectSources, 'by_sourceId', sourceId);
-  const projects = await Promise.all(
-    memberships
-      .filter(
-        (membership) =>
-          isCanonicalMembership(membership),
-      )
-      .map((membership) => dbGet<Project>(STORES.projects, membership.projectId)),
+  return listEffectiveSourceProjects(sourceId);
+}
+
+function listEffectiveProjectSources(projectId: string): Promise<Source[]> {
+  return listEffectiveRelationships(projectId, 'project') as Promise<Source[]>;
+}
+
+function listEffectiveSourceProjects(sourceId: string): Promise<Project[]> {
+  return listEffectiveRelationships(sourceId, 'source') as Promise<Project[]>;
+}
+
+function listEffectiveRelationships(
+  id: string,
+  direction: 'project' | 'source',
+): Promise<Source[] | Project[]> {
+  return dbTransaction<Source[] | Project[]>(
+    [STORES.projects, STORES.sources, STORES.projectSources],
+    'readonly',
+    (transaction, complete, fail) => {
+      const projectsRequest = transaction.objectStore(STORES.projects).getAll();
+      const sourcesRequest = transaction.objectStore(STORES.sources).getAll();
+      const membershipsRequest = transaction
+        .objectStore(STORES.projectSources)
+        .index(direction === 'project' ? 'by_projectId' : 'by_sourceId')
+        .getAll(id);
+      let remaining = 3;
+      let failed = false;
+      let projects: Project[] = [];
+      let sources: Source[] = [];
+      let memberships: ProjectSource[] = [];
+
+      const finish = (): void => {
+        remaining -= 1;
+        if (remaining !== 0 || failed) return;
+        const projectsById = new Map(projects.map((project) => [project.id, project]));
+        const sourcesById = new Map(sources.map((source) => [source.id, source]));
+        const effective = memberships.filter((membership) =>
+          isEffectiveMembership(membership, sourcesById, projectsById),
+        );
+        complete(
+          direction === 'project'
+            ? effective
+                .filter((membership) => membership.projectId === id)
+                .map((membership) => sourcesById.get(membership.sourceId))
+                .filter((source): source is Source => source !== undefined)
+            : effective
+                .filter((membership) => membership.sourceId === id)
+                .map((membership) => projectsById.get(membership.projectId))
+                .filter((project): project is Project => project !== undefined),
+        );
+      };
+
+      projectsRequest.onsuccess = () => { projects = projectsRequest.result as Project[]; finish(); };
+      sourcesRequest.onsuccess = () => { sources = sourcesRequest.result as Source[]; finish(); };
+      membershipsRequest.onsuccess = () => { memberships = membershipsRequest.result as ProjectSource[]; finish(); };
+      projectsRequest.onerror = () => { failed = true; fail(projectsRequest.error ?? new Error('Unable to inspect projects')); };
+      sourcesRequest.onerror = () => { failed = true; fail(sourcesRequest.error ?? new Error('Unable to inspect sources')); };
+      membershipsRequest.onerror = () => { failed = true; fail(membershipsRequest.error ?? new Error('Unable to inspect memberships')); };
+    },
   );
-  return projects.filter((project): project is Project => project !== null);
 }
 
 /** Resolves a video to its persisted Source before reading memberships. */
 export async function listSourceProjectsByVideo(video: VideoRef): Promise<Project[]> {
   const source = await getSourceByVideo(video);
   return source ? listSourceProjects(source.id) : [];
-}
-
-function deleteDanglingMembershipsAndCheckEffective(
-  projects: IDBObjectStore,
-  memberships: IDBObjectStore,
-  removedProjectId: string,
-  sourceId: string,
-  done: (hasEffectiveMembership: boolean) => void,
-  fail: (error: unknown) => void,
-): void {
-  if (!isUsableMembershipId(sourceId)) {
-    done(false);
-    return;
-  }
-  let hasEffectiveMembership = false;
-  const request = memberships.openCursor();
-  request.onsuccess = () => {
-    try {
-      const cursor = request.result;
-      if (!cursor) {
-        done(hasEffectiveMembership);
-        return;
-      }
-      const membership = cursor.value as ProjectSource;
-      if (membership?.sourceId !== sourceId) {
-        cursor.continue();
-        return;
-      }
-      if (!isCanonicalMembership(membership) || membership.projectId === removedProjectId) {
-        cursor.delete();
-        cursor.continue();
-        return;
-      }
-      const projectRequest = projects.get(membership.projectId);
-      projectRequest.onsuccess = () => {
-        try {
-          if (projectRequest.result) hasEffectiveMembership = true;
-          else cursor.delete();
-          cursor.continue();
-        } catch (error) {
-          fail(error);
-        }
-      };
-      projectRequest.onerror = () => fail(projectRequest.error ?? new Error('Unable to inspect project membership'));
-    } catch (error) {
-      fail(error);
-    }
-  };
-  request.onerror = () => fail(request.error ?? new Error('Unable to inspect source membership'));
 }
 
 function deleteKnowledgeForSourceInTransaction(

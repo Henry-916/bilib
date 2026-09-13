@@ -1,21 +1,12 @@
 import { dbGet, dbGetAll, dbTransaction, STORES } from '../db';
-import type { Project, ProjectSource } from '../domain';
+import type { Project } from '../domain';
+import {
+  deleteProjectMembershipsInTransaction,
+  inspectEffectiveSourceMembershipsInTransaction,
+  isUsableMembershipId,
+} from './memberships';
 
 export type ProjectInput = { name: string; description?: string };
-
-function isUsableMembershipId(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0;
-}
-
-function isCanonicalMembership(membership: ProjectSource | undefined): boolean {
-  return Boolean(
-    membership &&
-      isUsableMembershipId(membership.id) &&
-      isUsableMembershipId(membership.projectId) &&
-      isUsableMembershipId(membership.sourceId) &&
-      membership.id === `${membership.projectId}:${membership.sourceId}`,
-  );
-}
 
 function validName(name: string): string {
   const value = name.trim();
@@ -80,32 +71,17 @@ export function deleteProject(id: string): Promise<void> {
       const sources = transaction.objectStore(STORES.sources);
       const documents = transaction.objectStore(STORES.knowledgeDocuments);
       const chunks = transaction.objectStore(STORES.knowledgeChunks);
-      const sourceIds = new Set<string>();
-      const request = memberships.index('by_projectId').openCursor(id);
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (cursor) {
-          const membership = cursor.value as ProjectSource;
-          if (
-            isUsableMembershipId(membership?.projectId) &&
-            isUsableMembershipId(membership?.sourceId)
-          ) {
-            sourceIds.add(membership.sourceId);
-          }
-          cursor.delete();
-          cursor.continue();
-          return;
-        }
+      deleteProjectMembershipsInTransaction(memberships, id, (sourceIds) => {
         projects.delete(id);
-        const sourceIdList = [...sourceIds];
+        const sourceIdList = sourceIds;
         let position = 0;
         const removeOrphans = (): void => {
           const sourceId = sourceIdList[position++];
           if (sourceId === undefined) { complete(undefined); return; }
-          deleteDanglingMembershipsAndCheckEffective(
-            projects,
-            memberships,
+          inspectEffectiveSourceMembershipsInTransaction(
+            { projects, sources, memberships },
             sourceId,
+            { deleteInvalid: true },
             (hasEffectiveMembership) => {
               if (hasEffectiveMembership) {
                 removeOrphans();
@@ -118,58 +94,9 @@ export function deleteProject(id: string): Promise<void> {
           );
         };
         removeOrphans();
-      };
-      request.onerror = () => fail(request.error ?? new Error('Unable to delete memberships'));
+      }, fail);
     },
   );
-}
-
-function deleteDanglingMembershipsAndCheckEffective(
-  projects: IDBObjectStore,
-  memberships: IDBObjectStore,
-  sourceId: string,
-  done: (hasEffectiveMembership: boolean) => void,
-  fail: (error: unknown) => void,
-): void {
-  if (!isUsableMembershipId(sourceId)) {
-    done(false);
-    return;
-  }
-  let hasEffectiveMembership = false;
-  const request = memberships.openCursor();
-  request.onsuccess = () => {
-    try {
-      const cursor = request.result;
-      if (!cursor) {
-        done(hasEffectiveMembership);
-        return;
-      }
-      const membership = cursor.value as ProjectSource;
-      if (!isCanonicalMembership(membership)) {
-        cursor.delete();
-        cursor.continue();
-        return;
-      }
-      if (membership.sourceId !== sourceId) {
-        cursor.continue();
-        return;
-      }
-      const projectRequest = projects.get(membership.projectId);
-      projectRequest.onsuccess = () => {
-        try {
-          if (projectRequest.result) hasEffectiveMembership = true;
-          else cursor.delete();
-          cursor.continue();
-        } catch (error) {
-          fail(error);
-        }
-      };
-      projectRequest.onerror = () => fail(projectRequest.error ?? new Error('Unable to inspect project membership'));
-    } catch (error) {
-      fail(error);
-    }
-  };
-  request.onerror = () => fail(request.error ?? new Error('Unable to inspect source membership'));
 }
 
 function deleteKnowledgeForSourceInTransaction(

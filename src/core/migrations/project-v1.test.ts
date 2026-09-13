@@ -428,6 +428,53 @@ describe('v2 to v3 data migration retry behavior', () => {
     reopenedDb.close();
   });
 
+  it.each([
+    ['missing addedAt', undefined],
+    ['non-finite addedAt', Number.NaN],
+  ])('keeps a canonical pre-existing ProjectSource tuple with %s under legacy tuple-only migration behavior', async (_label, addedAt) => {
+    await createLegacyV2Database();
+    const db = await upgradeSchemaToV3();
+    db.close();
+    await clearLegacyKnowledge();
+    await seedKnowledge(
+      [{ id: 'pre-existing-membership-document', videoKey: 'youtube:pre-existing-membership', title: 'Pre-existing membership', sourceId: 'pre-existing-source' }],
+      [],
+      [{
+        id: 'pre-existing-source',
+        type: 'video',
+        canonicalKey: 'video:youtube:pre-existing-membership',
+        title: 'Pre-existing source',
+        url: '',
+        video: { tid: 'youtube', vid: 'pre-existing-membership' },
+        createdAt: 1,
+        updatedAt: 1,
+      }],
+      [{
+        id: 'pre-existing-project:pre-existing-source',
+        projectId: 'pre-existing-project',
+        sourceId: 'pre-existing-source',
+        ...(addedAt === undefined ? {} : { addedAt }),
+      }],
+      [{ id: 'pre-existing-project', name: 'Pre-existing project', createdAt: 1, updatedAt: 1 }],
+    );
+
+    const reopenedDb = await upgradeSchemaToV3();
+    await runDataMigrations(reopenedDb);
+    expect(await readAllFromStore(reopenedDb, STORES.projectSources)).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: 'pre-existing-project:pre-existing-source',
+        projectId: 'pre-existing-project',
+        sourceId: 'pre-existing-source',
+      }),
+      expect.objectContaining({
+        id: 'system:legacy-knowledge:pre-existing-source',
+        projectId: 'system:legacy-knowledge',
+        sourceId: 'pre-existing-source',
+      }),
+    ]));
+    reopenedDb.close();
+  });
+
   it('repairs an existing wrong/no-video source in place while preserving its identity and metadata', async () => {
     await createLegacyV2Database();
     const db = await upgradeSchemaToV3();

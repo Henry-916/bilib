@@ -14,6 +14,7 @@ import {
   type VideoRef,
 } from '../transcript';
 import type { Source } from '../domain';
+import { inspectEffectiveSourceMembershipsInTransaction, isEffectiveMembership } from './memberships';
 
 export interface KnowledgeDocument {
   id: string; // `doc_${videoKey}`
@@ -212,7 +213,11 @@ function indexSourceTranscriptMutation(
           const vKey = validateSourceForVideo(persistedSource, transcript);
           const docId = `doc_${vKey}`;
           const chunks = chunkTranscript(docId, vKey, persistedSource.title, transcript.cues, 600, persistedSource.id);
-          hasValidProjectMembershipInTransaction(memberships, projects, persistedSource.id, (hasMembership) => {
+          inspectEffectiveSourceMembershipsInTransaction(
+            { projects, sources, memberships },
+            persistedSource.id,
+            {},
+            (hasMembership) => {
             try {
               if (!hasMembership) {
                 fail(new Error(`Source is not attached to a Project: ${persistedSource.id}`));
@@ -294,7 +299,9 @@ function indexSourceTranscriptMutation(
             } catch (error) {
               fail(error);
             }
-          }, fail);
+            },
+            fail,
+          );
         } catch (error) {
           fail(error);
         }
@@ -371,7 +378,11 @@ export async function recordSourceKnowledgeFailure(
           if (!persistedSource) { fail(new Error(`Source not found: ${source.id}`)); return; }
           const vKey = validatePersistedSource(persistedSource);
           const docId = `doc_${vKey}`;
-          hasValidProjectMembershipInTransaction(memberships, projects, persistedSource.id, (hasMembership) => {
+          inspectEffectiveSourceMembershipsInTransaction(
+            { projects, sources, memberships },
+            persistedSource.id,
+            {},
+            (hasMembership) => {
             try {
               if (!hasMembership) {
                 fail(new Error(`Source is not attached to a Project: ${persistedSource.id}`));
@@ -455,7 +466,9 @@ export async function recordSourceKnowledgeFailure(
             } catch (error) {
               fail(error);
             }
-          }, fail);
+            },
+            fail,
+          );
         } catch (error) {
           fail(error);
         }
@@ -560,13 +573,23 @@ export async function searchKnowledgeChunks(
   for (const source of sources) {
     if (isUsableKnowledgeSource(source)) sourcesById.set(source.id, source);
   }
-  const projectsById = new Map<string, unknown>();
+  const sourceRowsById = new Map<string, unknown>();
+  for (const source of sources) {
+    const sourceId = typeof source === 'object' && source !== null
+      ? (source as { id?: unknown }).id
+      : undefined;
+    if (isNonEmptyString(sourceId)) sourceRowsById.set(sourceId, source);
+  }
+  const projectRowsById = new Map<string, unknown>();
   for (const project of projects) {
-    if (isUsableKnowledgeProject(project)) projectsById.set(project.id, project);
+    const projectId = typeof project === 'object' && project !== null
+      ? (project as { id?: unknown }).id
+      : undefined;
+    if (isNonEmptyString(projectId)) projectRowsById.set(projectId, project);
   }
   const effectiveSourceIds = new Set<string>();
   for (const membership of memberships) {
-    if (!isEffectiveKnowledgeMembership(membership, sourcesById, projectsById)) continue;
+    if (!isEffectiveMembership(membership, sourceRowsById, projectRowsById)) continue;
     effectiveSourceIds.add(membership.sourceId);
   }
 
@@ -686,53 +709,6 @@ function deleteChunksInTransaction(
       fail?.(error);
     }
   };
-}
-
-function hasValidProjectMembershipInTransaction(
-  memberships: IDBObjectStore,
-  projects: IDBObjectStore,
-  sourceId: string,
-  complete: (hasMembership: boolean) => void,
-  fail: (error: unknown) => void,
-): void {
-  const request = memberships.index('by_sourceId').openCursor(sourceId);
-  request.onsuccess = () => {
-    try {
-      const cursor = request.result;
-      if (!cursor) {
-        complete(false);
-        return;
-      }
-      const membership = cursor.value as {
-        id?: unknown;
-        projectId?: unknown;
-        sourceId?: unknown;
-      };
-      if (
-        !isNonEmptyString(membership.id) ||
-        !isNonEmptyString(membership.projectId) ||
-        !isNonEmptyString(membership.sourceId) ||
-        membership.sourceId !== sourceId ||
-        membership.id !== `${membership.projectId}:${sourceId}`
-      ) {
-        cursor.continue();
-        return;
-      }
-      const projectRequest = projects.get(membership.projectId);
-      projectRequest.onsuccess = () => {
-        try {
-          if (projectRequest.result !== undefined) complete(true);
-          else cursor.continue();
-        } catch (error) {
-          fail(error);
-        }
-      };
-      projectRequest.onerror = () => fail(projectRequest.error ?? new Error('Unable to inspect Project membership'));
-    } catch (error) {
-      fail(error);
-    }
-  };
-  request.onerror = () => fail(request.error ?? new Error('Unable to inspect source membership'));
 }
 
 function readChunksByDocumentIdInTransaction(
@@ -903,40 +879,4 @@ function isUsableKnowledgeSource(value: unknown): value is Source {
     typeof source.createdAt === 'number' && Number.isFinite(source.createdAt) &&
     typeof source.updatedAt === 'number' && Number.isFinite(source.updatedAt)
   );
-}
-
-function isUsableKnowledgeProject(value: unknown): value is { id: string; name: string } {
-  if (typeof value !== 'object' || value === null) return false;
-  const project = value as { id?: unknown; name?: unknown; createdAt?: unknown; updatedAt?: unknown };
-  return (
-    isNonEmptyString(project.id) &&
-    isNonEmptyString(project.name) &&
-    typeof project.createdAt === 'number' && Number.isFinite(project.createdAt) &&
-    typeof project.updatedAt === 'number' && Number.isFinite(project.updatedAt)
-  );
-}
-
-function isEffectiveKnowledgeMembership(
-  value: unknown,
-  sources: Map<string, Source>,
-  projects: Map<string, unknown>,
-): value is { id: string; projectId: string; sourceId: string } {
-  if (typeof value !== 'object' || value === null) return false;
-  const membership = value as {
-    id?: unknown;
-    projectId?: unknown;
-    sourceId?: unknown;
-    addedAt?: unknown;
-  };
-  if (
-    !isNonEmptyString(membership.id) ||
-    !isNonEmptyString(membership.projectId) ||
-    !isNonEmptyString(membership.sourceId) ||
-    typeof membership.addedAt !== 'number' ||
-    !Number.isFinite(membership.addedAt) ||
-    membership.id !== `${membership.projectId}:${membership.sourceId}`
-  ) {
-    return false;
-  }
-  return sources.has(membership.sourceId) && projects.has(membership.projectId);
 }

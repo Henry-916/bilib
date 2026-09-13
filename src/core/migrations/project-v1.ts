@@ -1,5 +1,6 @@
 export const DATA_MIGRATION_META_KEY = 'dataMigrationVersion';
 export const PROJECT_DATA_MIGRATION_VERSION = 2;
+import { isCanonicalMembershipTuple } from '../repositories/memberships';
 
 const P1_DATA_MIGRATION_VERSION = 1;
 const LEGACY_PROJECT_ID = 'system:legacy-knowledge';
@@ -500,11 +501,7 @@ function inspectSourceMemberships(
     }
     const membership = cursor.value;
     if (
-      isRecord(membership) &&
-      hasUsableString(membership.id) &&
-      hasUsableString(membership.projectId) &&
-      hasUsableString(membership.sourceId) &&
-      membership.id === `${membership.projectId}:${membership.sourceId}` &&
+      isCanonicalMembershipTuple(membership) &&
       membership.sourceId === sourceId &&
       projectIds.has(membership.projectId)
     ) {

@@ -16,7 +16,7 @@ import {
 } from './knowledge';
 import type { Cue, Transcript, VideoRef } from '../transcript';
 import type { Source } from '../domain';
-import { dbClear, dbGetAll, dbPut, STORES } from '../db';
+import { dbClear, dbDelete, dbGetAll, dbPut, STORES } from '../db';
 
 describe('knowledge repository', () => {
   const sampleCues: Cue[] = [
@@ -691,6 +691,130 @@ describe('knowledge repository', () => {
       .rejects.toThrow('not attached to a Project');
     expect(await dbGetAll(STORES.knowledgeDocuments)).toEqual([]);
     expect(await dbGetAll(STORES.knowledgeChunks)).toEqual([]);
+  });
+
+  it.each([
+    ['B bad tuple', async () => {
+      await dbDelete(STORES.projectSources, 'knowledge-test-project:source:video:youtube:rust101');
+      await dbPut(STORES.projectSources, {
+        id: 'bad-membership-id',
+        projectId: 'knowledge-test-project',
+        sourceId: 'source:video:youtube:rust101',
+        addedAt: 1,
+      });
+    }, 'not attached to a Project'],
+    ['C non-finite addedAt', async () => {
+      await dbPut(STORES.projectSources, {
+        id: 'knowledge-test-project:source:video:youtube:rust101',
+        projectId: 'knowledge-test-project',
+        sourceId: 'source:video:youtube:rust101',
+        addedAt: Number.NaN,
+      });
+    }, 'not attached to a Project'],
+    ['D missing Project', async () => {
+      await dbPut(STORES.projectSources, {
+        id: 'missing-project:source:video:youtube:rust101',
+        projectId: 'missing-project',
+        sourceId: 'source:video:youtube:rust101',
+        addedAt: 1,
+      });
+      await dbDelete(STORES.projectSources, 'knowledge-test-project:source:video:youtube:rust101');
+    }, 'not attached to a Project'],
+    ['E missing Source', async () => {
+      await dbDelete(STORES.sources, 'source:video:youtube:rust101');
+    }, 'Source not found'],
+  ])('rejects both Knowledge writes for ineffective membership: %s', async (_label, arrange, expectedError) => {
+    await arrange();
+    const source: Source = {
+      id: 'source:video:youtube:rust101',
+      type: 'video',
+      canonicalKey: 'video:youtube:rust101',
+      title: 'Rust source',
+      url: 'https://youtube.com/watch?v=rust101',
+      video,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    await expect(indexSourceTranscript(source, transcript)).rejects.toThrow(expectedError);
+    await expect(recordSourceKnowledgeFailure(source, new Error('failure'))).rejects.toThrow(expectedError);
+    expect(await dbGetAll(STORES.knowledgeDocuments)).toEqual([]);
+    expect(await dbGetAll(STORES.knowledgeChunks)).toEqual([]);
+  });
+
+  it('global search uses durable membership existence while preserving B-E and source-output exclusions', async () => {
+    const projectId = 'knowledge-test-project';
+    const cases = [
+      { key: 'effective-a', sourceId: 'source:effective-a', membershipId: `${projectId}:source:effective-a`, projectId, addedAt: 1, sourceExists: true, projectExists: true, marker: 'markeralpha' },
+      { key: 'effective-b', sourceId: 'source:effective-b', membershipId: 'bad-effective-b', projectId, addedAt: 1, sourceExists: true, projectExists: true, marker: 'markerbravo' },
+      { key: 'effective-c', sourceId: 'source:effective-c', membershipId: `${projectId}:source:effective-c`, projectId, addedAt: Number.NaN, sourceExists: true, projectExists: true, marker: 'markercarbon' },
+      { key: 'effective-d', sourceId: 'source:effective-d', membershipId: `missing-project:source:effective-d`, projectId: 'missing-project', addedAt: 1, sourceExists: true, projectExists: false, marker: 'markerdelta' },
+      { key: 'effective-e', sourceId: 'source:effective-e', membershipId: `${projectId}:source:effective-e`, projectId, addedAt: 1, sourceExists: false, projectExists: true, marker: 'markerecho' },
+      { key: 'effective-f', sourceId: 'source:effective-f', membershipId: 'damaged-project:source:effective-f', projectId: 'damaged-project', addedAt: 1, sourceExists: true, projectExists: false, marker: 'markerfoxtrot' },
+      { key: 'effective-g', sourceId: 'source:effective-g', membershipId: 'damaged-source-project:source:effective-g', projectId: 'damaged-source-project', addedAt: 1, sourceExists: true, projectExists: true, marker: 'markergolf' },
+    ];
+    for (const item of cases) {
+      if (item.sourceExists) {
+        await dbPut(STORES.sources, item.key === 'effective-g' ? {
+          id: item.sourceId,
+          type: 'video',
+          canonicalKey: `video:youtube:${item.key}`,
+          title: '',
+          url: `https://example.test/${item.key}`,
+        } : {
+          id: item.sourceId,
+          type: 'video',
+          canonicalKey: `video:youtube:${item.key}`,
+          title: item.key,
+          url: `https://example.test/${item.key}`,
+          video: { tid: 'youtube', vid: item.key },
+          createdAt: 1,
+          updatedAt: 1,
+        });
+      }
+      if (item.key === 'effective-f') {
+        await dbPut(STORES.projects, { id: item.projectId, name: '', createdAt: Number.NaN, updatedAt: Number.NaN });
+      } else if (item.key === 'effective-g') {
+        await dbPut(STORES.projects, { id: item.projectId, name: 'Damaged source project', createdAt: 1, updatedAt: 1 });
+      }
+      await dbPut(STORES.projectSources, {
+        id: item.membershipId,
+        projectId: item.projectId,
+        sourceId: item.sourceId,
+        addedAt: item.addedAt,
+      });
+      await dbPut(STORES.knowledgeDocuments, {
+        id: `doc_${item.key}`,
+        sourceId: item.sourceId,
+        videoKey: `youtube:${item.key}`,
+        title: item.key,
+        cuesCount: 1,
+        chunksCount: 1,
+        createdAt: 1,
+        updatedAt: 1,
+        status: 'indexed' as const,
+      });
+      await dbPut(STORES.knowledgeChunks, {
+        id: `doc_${item.key}_chunk_0`,
+        documentId: `doc_${item.key}`,
+        sourceId: item.sourceId,
+        videoKey: `youtube:${item.key}`,
+        videoTitle: item.key,
+        chunkIndex: 0,
+        content: item.marker,
+        fromMs: 0,
+        toMs: 1000,
+        cueIndices: [0],
+      });
+    }
+
+    expect(await searchKnowledgeChunks('markeralpha')).toHaveLength(1);
+    expect(await searchKnowledgeChunks('markerbravo')).toEqual([]);
+    expect(await searchKnowledgeChunks('markercarbon')).toEqual([]);
+    expect(await searchKnowledgeChunks('markerdelta')).toEqual([]);
+    expect(await searchKnowledgeChunks('markerecho')).toEqual([]);
+    expect(await searchKnowledgeChunks('markerfoxtrot')).toHaveLength(1);
+    expect(await searchKnowledgeChunks('markergolf')).toEqual([]);
   });
 
   it('keeps a fully valid legacy Source with an empty URL searchable', async () => {
