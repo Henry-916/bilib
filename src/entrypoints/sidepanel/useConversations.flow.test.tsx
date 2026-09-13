@@ -20,6 +20,39 @@ function conversation(id: string): Conversation {
   };
 }
 
+function durableConversation(id: string, projectIds: string[]): Conversation {
+  return {
+    id,
+    title: id,
+    scope: 'video',
+    video,
+    videoKey: 'generic:video-1',
+    createdAt: 1,
+    updatedAt: 2,
+    status: 'active',
+    projectIds,
+  };
+}
+
+type SendMsg = {
+  type: string;
+  conversationId?: string;
+  patch?: { projectIds?: string[] };
+  video?: VideoRef;
+  videoKey?: string;
+  title?: string;
+};
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 function Harness({
   saveHistory,
   onReady,
@@ -198,5 +231,236 @@ describe('useConversations executable message-flow behavior', () => {
     });
     expect(send.mock.calls.filter(([message]) => message.type === 'DELETE_CONVERSATION')).toHaveLength(1);
     renderer.unmount();
+  });
+});
+
+describe('useConversations.setProjectIds durable scope replacement', () => {
+  function renderWith(send: ReturnType<typeof vi.fn>, saveHistory: boolean) {
+    vi.stubGlobal('chrome', {
+      storage: { local: { onChanged: { addListener: vi.fn(), removeListener: vi.fn() } } },
+      runtime: { sendMessage: send },
+    });
+    let current!: ReturnType<typeof useConversations>;
+    let renderer!: ReactTestRenderer;
+    let nextSaveHistory = saveHistory;
+    let nextVideo: VideoRef = video;
+    const element = () => (
+      <ToggleHarness
+        saveHistory={nextSaveHistory}
+        video={nextVideo}
+        onReady={(value) => (current = value)}
+      />
+    );
+    act(() => {
+      renderer = create(element());
+    });
+    return {
+      get current() { return current; },
+      update(nextSaveHistoryValue: boolean) {
+        nextSaveHistory = nextSaveHistoryValue;
+        act(() => { renderer.update(element()); });
+      },
+      updateVideo(nextVideoValue: VideoRef) {
+        nextVideo = nextVideoValue;
+        act(() => { renderer.update(element()); });
+      },
+      unmount: () => renderer.unmount(),
+    };
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'temporary-1') });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('starts a new durable conversation with empty projectIds and replaces scope from the returned conversation', async () => {
+    const created = durableConversation('new-1', []);
+    const after = durableConversation('new-1', ['p1']);
+    const send = vi.fn(async (message: SendMsg) => {
+      if (message.type === 'GET_CONVERSATIONS') return [];
+      if (message.type === 'CREATE_CONVERSATION') return created;
+      if (message.type === 'UPDATE_CONVERSATION') return after;
+      throw new Error(`unexpected message ${message.type}`);
+    });
+    const hook = renderWith(send, true);
+    await act(async () => { await Promise.resolve(); });
+
+    let made!: Conversation | null;
+    await act(async () => { made = await hook.current.create('会话'); });
+    expect(made?.projectIds).toEqual([]);
+    expect(hook.current.activeId).toBe('new-1');
+    expect(hook.current.conversations.find((c) => c.id === 'new-1')?.projectIds).toEqual([]);
+
+    await act(async () => { await hook.current.setProjectIds('new-1', ['p1']); });
+    expect(hook.current.conversations.find((c) => c.id === 'new-1')?.projectIds).toEqual(['p1']);
+    hook.unmount();
+  });
+
+  it('updates the local list only from the returned conversation and leaves other rows and activeId intact', async () => {
+    const c1 = durableConversation('c1', []);
+    const c2 = durableConversation('c2', []);
+    const updated = durableConversation('c1', ['p1', 'p2']);
+    const send = vi.fn(async (message: SendMsg) => {
+      if (message.type === 'GET_CONVERSATIONS') return [c1, c2];
+      if (message.type === 'UPDATE_CONVERSATION') return updated;
+      throw new Error(`unexpected message ${message.type}`);
+    });
+    const hook = renderWith(send, true);
+    await act(async () => { await Promise.resolve(); });
+    expect(hook.current.conversations.map((c) => c.id)).toEqual(['c1', 'c2']);
+
+    let res!: Conversation | null;
+    await act(async () => { res = await hook.current.setProjectIds('c1', ['p1', 'p2']); });
+
+    const updateCall = send.mock.calls.map(([message]) => message).find((m) => m.type === 'UPDATE_CONVERSATION');
+    expect(updateCall).toEqual({ type: 'UPDATE_CONVERSATION', conversationId: 'c1', patch: { projectIds: ['p1', 'p2'] } });
+    expect(res).toEqual(updated);
+    expect(hook.current.conversations.find((c) => c.id === 'c1')?.projectIds).toEqual(['p1', 'p2']);
+    expect(hook.current.conversations.find((c) => c.id === 'c2')).toEqual(c2);
+    expect(hook.current.activeId).toBe('c1');
+    hook.unmount();
+  });
+
+  it('does not send any durable write and returns null for a temporary conversation', async () => {
+    const send = vi.fn(async (message: SendMsg) => {
+      if (message.type === 'GET_CONVERSATIONS') return [];
+      throw new Error(`unexpected message ${message.type}`);
+    });
+    const hook = renderWith(send, false);
+    await act(async () => { await Promise.resolve(); });
+    expect(hook.current.activeId).toBe('temporary-1');
+
+    let res!: Conversation | null;
+    await act(async () => { res = await hook.current.setProjectIds('temporary-1', ['p1']); });
+
+    expect(res).toBeNull();
+    expect(send.mock.calls.some(([message]) => message.type === 'UPDATE_CONVERSATION')).toBe(false);
+    expect(hook.current.conversations.find((c) => c.id === 'temporary-1')?.projectIds).toEqual([]);
+    hook.unmount();
+  });
+
+  it('applies a late C1 scope response after selecting C2 without touching activeId or C2', async () => {
+    const c1 = durableConversation('c1', []);
+    const c2 = durableConversation('c2', []);
+    const gate = deferred<Conversation>();
+    const send = vi.fn(async (message: SendMsg) => {
+      if (message.type === 'GET_CONVERSATIONS') return [c1, c2];
+      if (message.type === 'UPDATE_CONVERSATION') return gate.promise;
+      throw new Error(`unexpected message ${message.type}`);
+    });
+    const hook = renderWith(send, true);
+    await act(async () => { await Promise.resolve(); });
+    expect(hook.current.activeId).toBe('c1');
+
+    let res!: Promise<Conversation | null>;
+    act(() => { res = hook.current.setProjectIds('c1', ['p1']); });
+    expect(send.mock.calls.some(([message]) => message.type === 'UPDATE_CONVERSATION')).toBe(true);
+
+    act(() => { hook.current.select('c2'); });
+    expect(hook.current.activeId).toBe('c2');
+
+    let out!: Conversation | null;
+    await act(async () => {
+      gate.resolve(durableConversation('c1', ['p1']));
+      out = await res;
+    });
+
+    expect(out?.projectIds).toEqual(['p1']);
+    expect(hook.current.activeId).toBe('c2');
+    expect(hook.current.conversations.find((c) => c.id === 'c1')?.projectIds).toEqual(['p1']);
+    expect(hook.current.conversations.find((c) => c.id === 'c2')).toEqual(c2);
+    hook.unmount();
+  });
+
+  it('drops a stale response after a lifecycle switch so it cannot resurrect or alter the obsolete list', async () => {
+    const c1 = durableConversation('c1', []);
+    const c2 = durableConversation('c2', []);
+    const gate = deferred<Conversation>();
+    const send = vi.fn(async (message: SendMsg) => {
+      if (message.type === 'GET_CONVERSATIONS') return [c1, c2];
+      if (message.type === 'UPDATE_CONVERSATION') return gate.promise;
+      throw new Error(`unexpected message ${message.type}`);
+    });
+    const hook = renderWith(send, true);
+    await act(async () => { await Promise.resolve(); });
+    expect(hook.current.conversations.map((c) => c.id)).toEqual(['c1', 'c2']);
+
+    let res!: Promise<Conversation | null>;
+    act(() => { res = hook.current.setProjectIds('c1', ['p1']); });
+
+    // Video/mode lifecycle change advances the generation while the write is in flight.
+    hook.update(false);
+    await act(async () => { await Promise.resolve(); });
+    expect(hook.current.conversations.map((c) => c.id)).toEqual(['temporary-1']);
+
+    let out!: Conversation | null;
+    await act(async () => {
+      gate.resolve(durableConversation('c1', ['p1']));
+      out = await res;
+      await Promise.resolve();
+    });
+
+    expect(out).toBeNull();
+    expect(hook.current.conversations.map((c) => c.id)).toEqual(['temporary-1']);
+    expect(hook.current.conversations.some((c) => c.id === 'c1')).toBe(false);
+    expect(hook.current.activeId).toBe('temporary-1');
+    hook.unmount();
+  });
+
+  it('blocks a stale-video scope write while the next list is pending, then recovers normally', async () => {
+    const otherVideo: VideoRef = { tid: 'generic', vid: 'video-2' };
+    const c1: Conversation = {
+      id: 'c1', title: 'c1', scope: 'video', video,
+      videoKey: 'generic:video-1', createdAt: 1, updatedAt: 1, status: 'active', projectIds: ['old-scope'],
+    };
+    const c2: Conversation = {
+      id: 'c2', title: 'c2', scope: 'video', video: otherVideo,
+      videoKey: 'generic:video-2', createdAt: 1, updatedAt: 1, status: 'active', projectIds: [],
+    };
+    const listGate = deferred<Conversation[]>();
+    const send = vi.fn(async (message: SendMsg) => {
+      if (message.type === 'GET_CONVERSATIONS') {
+        return message.videoKey === 'generic:video-2' ? listGate.promise : [c1];
+      }
+      if (message.type === 'UPDATE_CONVERSATION') {
+        return { ...c2, projectIds: message.patch?.projectIds ?? c2.projectIds, updatedAt: 2 };
+      }
+      throw new Error(`unexpected message ${message.type}`);
+    });
+    const hook = renderWith(send, true);
+    await act(async () => { await Promise.resolve(); });
+
+    // C1 is the active, scope-carrying conversation for video-1.
+    expect(hook.current.activeConversation?.id).toBe('c1');
+    expect(hook.current.activeConversation?.projectIds).toEqual(['old-scope']);
+
+    // Switch to video-2; its GET_CONVERSATIONS is still pending.
+    hook.updateVideo(otherVideo);
+    await act(async () => { await Promise.resolve(); });
+
+    // The stale C1 is not usable and a scope write against it must not persist.
+    expect(hook.current.activeConversation).toBeNull();
+    let res!: Conversation | null;
+    await act(async () => { res = await hook.current.setProjectIds('c1', ['p1']); });
+    expect(res).toBeNull();
+    expect(send.mock.calls.some(([message]) => message.type === 'UPDATE_CONVERSATION')).toBe(false);
+
+    // Resolve the video-2 list -> normal behavior returns for the new lifecycle.
+    await act(async () => {
+      listGate.resolve([c2]);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.current.activeConversation?.id).toBe('c2');
+    expect(hook.current.conversations.map((c) => c.id)).toEqual(['c2']);
+
+    await act(async () => { await hook.current.setProjectIds('c2', ['p1']); });
+    expect(hook.current.conversations.find((c) => c.id === 'c2')?.projectIds).toEqual(['p1']);
+    expect(send.mock.calls.some(([message]) => message.type === 'UPDATE_CONVERSATION')).toBe(true);
+    hook.unmount();
   });
 });

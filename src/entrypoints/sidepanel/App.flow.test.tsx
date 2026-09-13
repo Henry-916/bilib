@@ -1,7 +1,7 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Conversation, Settings } from '@/core/messaging';
-import type { VideoInfo } from '@/core/transcript';
+import { videoKey as makeVideoKey, type VideoInfo } from '@/core/transcript';
 
 const video: VideoInfo = {
   tid: 'generic',
@@ -18,7 +18,7 @@ function durable(id: string, sourceVideo: VideoInfo = video): Conversation {
     title: '新会话',
     scope: 'video',
     video: sourceVideo,
-    videoKey: `generic\u0000${sourceVideo.vid}`,
+    videoKey: makeVideoKey(sourceVideo),
     createdAt: 1,
     updatedAt: 1,
     status: 'active',

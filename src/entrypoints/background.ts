@@ -428,6 +428,9 @@ export async function handleMessage(
     case 'GET_CONVERSATIONS':
       return conversationRepository.listConversations(message.videoKey);
 
+    case 'GET_CONVERSATION':
+      return conversationRepository.getConversation(message.conversationId);
+
     case 'GET_CONVERSATION_MESSAGES':
       return conversationRepository.listMessages(message.conversationId);
 

@@ -405,6 +405,69 @@ export function useConversations(
     }
   }, []);
 
+  /**
+   * Replace a durable conversation's complete project scope.
+   *
+   * The local list is only ever updated from the `Conversation` the worker
+   * returns—there is no optimistic durable mutation. The scope is never made
+   * durable for a temporary session, while history saving is off, or for a
+   * conversation that is not part of the *current* video lifecycle, so those
+   * calls return null without a side effect. A conversation is treated as
+   * belonging to a previous lifecycle whenever its stored `videoKey` differs
+   * from the active lifecycle key: a video switch advances `videoKeyRef`
+   * synchronously during render, but the previous video's durable list can
+   * still linger in `conversations` state until the next
+   * `GET_CONVERSATIONS` settles, so the `videoKey` comparison (not list
+   * membership alone) is what blocks a stale write. A response that lands
+   * after a video/mode switch is additionally dropped so it cannot resurrect an
+   * obsolete list. Selecting a different conversation within the same video
+   * (C1 -> C2) does not change the lifecycle key or generation, so a late C1
+   * reply is still applied by id while leaving `activeId` and C2 untouched.
+   */
+  const setProjectIds = useCallback(
+    async (conversationId: string, projectIds: string[]): Promise<Conversation | null> => {
+      if (saveHistoryRef.current !== true) return null;
+      if (temporaryIdsRef.current.has(conversationId)) return null;
+      const target = conversationsRef.current.find(
+        (conversation) => conversation.id === conversationId,
+      );
+      // Synchronously block any conversation that is absent from the current
+      // list or belongs to a different (stale) video lifecycle before sending.
+      if (!target || (target.videoKey ?? null) !== (videoKeyRef.current ?? null)) {
+        return null;
+      }
+
+      const generation = generationRef.current;
+      const expectedVideoKey = videoKeyRef.current;
+
+      const updated = await send({
+        type: 'UPDATE_CONVERSATION',
+        conversationId,
+        patch: { projectIds },
+      });
+      if (!updated) return null;
+
+      // A video/mode switch during the write advanced the lifecycle generation
+      // (or flipped save-history off); this response belongs to a list the new
+      // lifecycle already replaced and must never repopulate it.
+      if (generationRef.current !== generation) return null;
+      if (saveHistoryRef.current !== true) return null;
+      if (videoKeyRef.current !== expectedVideoKey) return null;
+      // The conversation may have been deleted while the write was in flight;
+      // only ever update an existing entry by id, and never touch `activeId`.
+      if (!conversationsRef.current.some((conversation) => conversation.id === updated.id)) {
+        return null;
+      }
+
+      conversationsRef.current = conversationsRef.current.map((conversation) =>
+        conversation.id === updated.id ? updated : conversation,
+      );
+      setConversations(conversationsRef.current);
+      return updated;
+    },
+    [],
+  );
+
   const remove = useCallback(async (id: string) => {
     if (
       saveHistoryRef.current === true &&
@@ -422,8 +485,18 @@ export function useConversations(
     setActiveId(nextActive);
   }, []);
 
-  const activeConversation =
-    conversations.find((conversation) => conversation.id === activeId) ?? null;
+  // Expose only an active conversation that is valid for the current video
+  // lifecycle. After a video switch the previous video's durable list can stay
+  // in `conversations` state until the next GET settles, and a video/mode
+  // switch can leave `activeId` pointing at a stale session; gating on the
+  // active lifecycle key makes `activeConversation` null for that window so the
+  // side panel never edits or trusts a stale conversation. Temporary sessions
+  // always carry the current key, so they are unaffected.
+  const activeConversation = useMemo(() => {
+    const found = conversations.find((conversation) => conversation.id === activeId) ?? null;
+    if (!found) return null;
+    return (found.videoKey ?? null) === (vKey ?? null) ? found : null;
+  }, [conversations, activeId, vKey]);
 
   return {
     conversations,
@@ -435,6 +508,7 @@ export function useConversations(
     create,
     ensureActive,
     rename,
+    setProjectIds,
     remove,
     refresh,
   };

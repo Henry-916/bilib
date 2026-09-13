@@ -4,6 +4,7 @@ import {
   DEFAULT_SETTINGS,
   send,
   type ChatAttachment,
+  type Conversation,
   type ExportSettings,
   type FetchFailure,
   type PromptPreset,
@@ -36,6 +37,7 @@ import {
 } from '@/core/export';
 import { useTheme } from '@/ui/useTheme';
 import { ConversationDrawer } from './ConversationDrawer';
+import { ConversationProjectScopeDrawer } from './ConversationProjectScopeDrawer';
 import { MarkdownMessage } from './MarkdownMessage';
 import { ProjectSelectDrawer } from './ProjectSelectDrawer';
 import { useAsr } from './useAsr';
@@ -53,6 +55,7 @@ import {
   ChevronRightIcon,
   CopyIcon,
   DownloadIcon,
+  FolderIcon,
   FolderPlusIcon,
   HistoryIcon,
   InfoIcon,
@@ -99,6 +102,7 @@ export function App() {
   const [exportSettings, setExportSettings] = useState<ExportSettings>(DEFAULT_SETTINGS.export);
   const [showHistory, setShowHistory] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
+  const [showScopeDrawer, setShowScopeDrawer] = useState(false);
   const projects = useProjects(state.video, { enabled: showProjects, isOpen: showProjects });
   const attempted = useRef<string | null>(null);
   const saveHistoryRef = useRef<boolean | null>(saveHistory);
@@ -557,6 +561,29 @@ export function App() {
           <div className="ml-auto flex shrink-0 items-center gap-1">
             <button
               type="button"
+              onClick={() => setShowScopeDrawer(true)}
+              disabled={Boolean(conversations.loading) || saveHistory === false || !conversations.activeConversation}
+              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs transition ${
+                conversations.loading || saveHistory === false || !conversations.activeConversation
+                  ? 'cursor-not-allowed opacity-40 text-neutral-400 dark:text-neutral-500'
+                  : 'text-neutral-700 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+              }`}
+              title={
+                conversations.loading
+                  ? '会话加载中…'
+                  : saveHistory === false
+                    ? '临时会话不保存知识范围（仅在开启保存历史记录时生效）'
+                    : !conversations.activeConversation
+                      ? '当前无活跃会话'
+                      : '知识范围'
+              }
+              aria-label="知识范围"
+            >
+              <FolderIcon className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+              <span className="font-medium">知识范围</span>
+            </button>
+            <button
+              type="button"
               disabled={chat.entries.length === 0}
               onClick={() => {
                 if (chat.entries.length === 0) return;
@@ -631,6 +658,13 @@ export function App() {
         onClose={() => setShowProjects(false)}
         video={state.video}
         projectState={projects}
+      />
+      <ConversationProjectScopeDrawer
+        isOpen={showScopeDrawer}
+        onClose={() => setShowScopeDrawer(false)}
+        activeConversation={conversations.activeConversation}
+        saveHistory={conversations.saveHistory ?? saveHistory}
+        setProjectIds={conversations.setProjectIds}
       />
     </div>
   );

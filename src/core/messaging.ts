@@ -38,6 +38,7 @@ export type Request =
   | { type: 'UPDATE_SETTINGS'; patch: SettingsPatch }
   | { type: 'TEST_PROVIDER'; provider: Provider }
   | { type: 'GET_CONVERSATIONS'; videoKey?: string }
+  | { type: 'GET_CONVERSATION'; conversationId: string }
   | { type: 'GET_CONVERSATION_MESSAGES'; conversationId: string }
   | { type: 'CREATE_CONVERSATION'; video?: VideoRef; title?: string; projectIds?: string[] }
   | { type: 'UPDATE_CONVERSATION'; conversationId: string; patch: ConversationUpdatePatch }
@@ -120,13 +121,15 @@ export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
           ? { ok: true } | { ok: false; error: string }
           : R extends 'GET_CONVERSATIONS'
             ? Conversation[]
-            : R extends 'GET_CONVERSATION_MESSAGES'
-              ? ConversationMessage[]
-              : R extends 'CREATE_CONVERSATION'
-                ? Conversation
-                : R extends 'UPDATE_CONVERSATION'
-                  ? Conversation | null
-                  : R extends 'GET_TRANSLATION'
+            : R extends 'GET_CONVERSATION'
+              ? Conversation | null
+              : R extends 'GET_CONVERSATION_MESSAGES'
+                ? ConversationMessage[]
+                : R extends 'CREATE_CONVERSATION'
+                  ? Conversation
+                  : R extends 'UPDATE_CONVERSATION'
+                    ? Conversation | null
+                    : R extends 'GET_TRANSLATION'
                     ? Transcript | null
                     : R extends 'INDEX_TRANSCRIPT'
                       ? { ok: true; document: KnowledgeDocument } | { ok: false; error: string }

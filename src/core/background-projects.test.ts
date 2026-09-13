@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Request } from './messaging';
+import type { Conversation, Request, Response } from './messaging';
 import type { Project, Source } from './domain';
 import type { VideoInfo, VideoRef } from './transcript';
 
@@ -148,6 +148,20 @@ const project: Project = {
   updatedAt: 1,
 };
 
+const conversation: Conversation = {
+  id: 'conversation-1',
+  title: 'Scoped conversation',
+  scope: 'video',
+  video: { tid: video.tid, vid: video.vid },
+  videoKey: 'youtube:video-1',
+  createdAt: 1,
+  updatedAt: 1,
+  status: 'active',
+  projectIds: ['project-1', 'project-2'],
+};
+
+const conversationsRepo = await import('@/core/repositories/conversations');
+
 describe('background Project/Source message routing', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -223,6 +237,59 @@ describe('background Project/Source message routing', () => {
         sender,
       ),
     ).rejects.toBe(error);
+  });
+
+  it('passes projectIds unchanged through the CREATE_CONVERSATION contract', async () => {
+    const createConversationMock = vi.mocked(conversationsRepo.createConversation);
+    createConversationMock.mockResolvedValueOnce(conversation);
+
+    const created = (await handleMessage(
+      { type: 'CREATE_CONVERSATION', title: conversation.title, projectIds: ['project-1', 'project-2'] },
+      sender,
+    )) as Conversation;
+
+    expect(createConversationMock).toHaveBeenCalledWith({
+      video: undefined,
+      title: conversation.title,
+      projectIds: ['project-1', 'project-2'],
+    });
+    expect(created.projectIds).toEqual(['project-1', 'project-2']);
+  });
+
+  it('returns projectIds unchanged for each conversation from GET_CONVERSATIONS', async () => {
+    const listConversationsMock = vi.mocked(conversationsRepo.listConversations);
+    listConversationsMock.mockResolvedValueOnce([conversation]);
+
+    const list = (await handleMessage(
+      { type: 'GET_CONVERSATIONS', videoKey: 'youtube:video-1' },
+      sender,
+    )) as Conversation[];
+
+    expect(listConversationsMock).toHaveBeenCalledWith('youtube:video-1');
+    expect(list[0]?.projectIds).toEqual(['project-1', 'project-2']);
+  });
+
+  it('reads a single normalized conversation with projectIds through GET_CONVERSATION', async () => {
+    const getConversationMock = vi.mocked(conversationsRepo.getConversation);
+    getConversationMock.mockResolvedValueOnce(conversation);
+
+    const reply = (await handleMessage(
+      { type: 'GET_CONVERSATION', conversationId: 'conversation-1' },
+      sender,
+    )) as Response<'GET_CONVERSATION'>;
+
+    expect(getConversationMock).toHaveBeenCalledWith('conversation-1');
+    if (reply) expect(reply.projectIds).toEqual(['project-1', 'project-2']);
+    else throw new Error('expected a conversation reply');
+  });
+
+  it('resolves GET_CONVERSATION to null for an unknown conversation', async () => {
+    const getConversationMock = vi.mocked(conversationsRepo.getConversation);
+    getConversationMock.mockResolvedValueOnce(null);
+
+    await expect(
+      handleMessage({ type: 'GET_CONVERSATION', conversationId: 'missing' }, sender),
+    ).resolves.toBeNull();
   });
 
   it('normalizes full VideoInfo for atomic project creation and returns its Project', async () => {
