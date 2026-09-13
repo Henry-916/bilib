@@ -37,7 +37,7 @@ describe('database wrapper', () => {
     await Promise.all(Object.values(STORES).map((storeName) => dbClear(storeName)));
   });
 
-  it('creates the v1 schema with id keys and nonunique indexes', async () => {
+  it('creates the v3 schema with explicit index definitions', async () => {
     const db = await openForInspection();
 
     expect(db.name).toBe(DB_NAME);
@@ -52,6 +52,9 @@ describe('database wrapper', () => {
     const transcripts = transaction.objectStore(STORES.transcripts);
     const documents = transaction.objectStore(STORES.knowledgeDocuments);
     const chunks = transaction.objectStore(STORES.knowledgeChunks);
+    const projects = transaction.objectStore(STORES.projects);
+    const sources = transaction.objectStore(STORES.sources);
+    const projectSources = transaction.objectStore(STORES.projectSources);
 
     expect(conversations.keyPath).toBe('id');
     expect(conversations.index('by_videoKey').unique).toBe(false);
@@ -63,6 +66,16 @@ describe('database wrapper', () => {
     expect(documents.index('by_videoKey').unique).toBe(false);
     expect(chunks.keyPath).toBe('id');
     expect(chunks.index('by_documentId').unique).toBe(false);
+    expect(conversations.index('by_projectId').keyPath).toBe('projectIds');
+    expect(conversations.index('by_projectId').multiEntry).toBe(true);
+    expect(documents.index('by_sourceId').keyPath).toBe('sourceId');
+    expect(chunks.index('by_sourceId').keyPath).toBe('sourceId');
+    expect(projects.index('by_updatedAt').keyPath).toBe('updatedAt');
+    expect(sources.index('by_canonicalKey').keyPath).toBe('canonicalKey');
+    expect(sources.index('by_canonicalKey').unique).toBe(true);
+    expect(sources.index('by_updatedAt').keyPath).toBe('updatedAt');
+    expect(projectSources.index('by_projectId').keyPath).toBe('projectId');
+    expect(projectSources.index('by_sourceId').keyPath).toBe('sourceId');
 
     db.close();
   });

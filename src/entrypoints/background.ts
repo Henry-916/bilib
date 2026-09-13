@@ -28,6 +28,8 @@ import {
 } from '@/core/storage';
 import { dbClear, STORES } from '@/core/db';
 import * as conversationRepository from '@/core/repositories/conversations';
+import * as projectRepository from '@/core/repositories/projects';
+import * as sourceRepository from '@/core/repositories/sources';
 import {
   clearTranscriptsFromDB,
   getTranscriptsStats,
@@ -156,6 +158,8 @@ const RESULT_SHAPED_REQUESTS = new Set<string>([
   'SEEK',
   'CS_SEEK',
   'DELETE_CONVERSATION',
+  'DELETE_PROJECT',
+  'REMOVE_SOURCE_FROM_PROJECT',
   'TEST_PROVIDER',
   'INDEX_TRANSCRIPT',
   'DELETE_KNOWLEDGE_DOCUMENT',
@@ -411,6 +415,59 @@ export async function handleMessage(
     case 'DELETE_CONVERSATION':
       await conversationRepository.deleteConversation(message.conversationId);
       return { ok: true };
+
+    case 'GET_PROJECTS':
+      return projectRepository.listProjects();
+
+    case 'GET_PROJECT':
+      return projectRepository.getProject(message.projectId);
+
+    case 'CREATE_PROJECT':
+      return projectRepository.createProject({
+        name: message.name,
+        description: message.description,
+      });
+
+    case 'CREATE_PROJECT_WITH_VIDEO': {
+      const result = await sourceRepository.createProjectWithVideo({
+        name: message.name,
+        description: message.description,
+        video: { tid: message.video.tid, vid: message.video.vid },
+        title: message.video.title,
+        url: message.video.url,
+      });
+      return result.project;
+    }
+
+    case 'UPDATE_PROJECT': {
+      return projectRepository.renameProject(message.projectId, message.name);
+    }
+
+    case 'DELETE_PROJECT':
+      await projectRepository.deleteProject(message.projectId);
+      return { ok: true };
+
+    case 'GET_PROJECT_SOURCES':
+      return sourceRepository.listProjectSources(message.projectId);
+
+    case 'ADD_VIDEO_TO_PROJECT': {
+      return sourceRepository.addVideoToProject(message.projectId, message.video);
+    }
+
+    case 'REMOVE_SOURCE_FROM_PROJECT':
+      await sourceRepository.removeSourceFromProject(message.projectId, message.sourceId);
+      return { ok: true };
+
+    case 'GET_SOURCE_PROJECTS': {
+      if ('sourceId' in message) return sourceRepository.listSourceProjects(message.sourceId);
+      if ('video' in message) {
+        // Video source ids are deterministic in the repository, so looking up
+        // memberships by video identity remains read-only and restart-safe.
+        const canonicalKey = sourceRepository.videoSourceCanonicalKey(message.video);
+        return sourceRepository.listSourceProjects(`source:${canonicalKey}`);
+      }
+      return [];
+    }
 
     case 'GET_TRANSLATION':
       // Only ever a translation. Asking without the kind returned the video's

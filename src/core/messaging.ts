@@ -7,6 +7,7 @@ import type {
   VideoRef,
 } from './transcript';
 import type { KnowledgeChunk, KnowledgeDocument } from './repositories/knowledge';
+import type { Project, ProjectSource, Source } from './domain';
 import type { McpStatus } from '@/mcp/client';
 import type { McpServer } from '@/mcp/types';
 import type {
@@ -16,6 +17,7 @@ import type {
 } from '@/asr/protocol';
 
 export type { AsrMediaEventMessage, AsrMediaEventType, AsrMediaSnapshot };
+export type { Project, ProjectSource, Source, SourceType } from './domain';
 
 /**
  * One typed union for every cross-context message. Keeping it in a single file
@@ -48,6 +50,18 @@ export type Request =
   | { type: 'GET_STORAGE_USAGE' }
   | { type: 'CLEAR_STORAGE_DATA'; target: 'transcripts' | 'conversations' | 'knowledge' | 'all' }
   | { type: 'GET_AUTO_INDEX_STATUS'; videoKey: string }
+  | { type: 'GET_PROJECTS' }
+  | { type: 'GET_PROJECT'; projectId: string }
+  | { type: 'CREATE_PROJECT'; name: string; description?: string }
+  | { type: 'CREATE_PROJECT_WITH_VIDEO'; name: string; description?: string; video: VideoInfo }
+  /** P1 currently supports project renaming; description updates are deferred. */
+  | { type: 'UPDATE_PROJECT'; projectId: string; name: string }
+  | { type: 'DELETE_PROJECT'; projectId: string }
+  | { type: 'GET_PROJECT_SOURCES'; projectId: string }
+  | { type: 'ADD_VIDEO_TO_PROJECT'; projectId: string; video: VideoInfo | VideoRef }
+  | { type: 'REMOVE_SOURCE_FROM_PROJECT'; projectId: string; sourceId: string }
+  | { type: 'GET_SOURCE_PROJECTS'; sourceId: string }
+  | { type: 'GET_SOURCE_PROJECTS'; video: VideoRef }
   /** MCP, all from the options page. */
   | { type: 'MCP_CONNECT'; server: McpServer }
   | { type: 'MCP_TEST'; server: McpServer }
@@ -74,6 +88,12 @@ export interface AutoIndexStatus {
   updatedAt?: number;
   error?: string;
   reason?: string;
+}
+
+export interface ProjectRequestFailure {
+  ok: false;
+  reason: 'network-error';
+  error: string;
 }
 
 export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
@@ -138,7 +158,19 @@ export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
                                             ? { ok: true; snapshot: AsrMediaSnapshot } | { ok: false; error: string }
                                             : R extends 'CS_ASR_MEDIA_STOP'
                                               ? { ok: boolean }
-                                              : { ok: boolean };
+                                              : R extends 'GET_PROJECTS' ? Project[]
+                                                : R extends 'GET_PROJECT' ? Project | null
+                                                : R extends 'CREATE_PROJECT' ? Project
+                                                : R extends 'CREATE_PROJECT_WITH_VIDEO' ? Project
+                                                : R extends 'UPDATE_PROJECT' ? Project | null
+                                                : R extends 'DELETE_PROJECT'
+                                                  ? { ok: true } | ProjectRequestFailure
+                                                : R extends 'GET_PROJECT_SOURCES' ? Source[]
+                                                : R extends 'ADD_VIDEO_TO_PROJECT' ? Source
+                                                : R extends 'REMOVE_SOURCE_FROM_PROJECT'
+                                                  ? { ok: true } | ProjectRequestFailure
+                                                : R extends 'GET_SOURCE_PROJECTS' ? Project[]
+                                                : { ok: boolean };
 
 export type FetchFailure =
   | 'no-video'
@@ -446,6 +478,10 @@ export interface ConversationMessage {
   createdAt: number;
   references?: CueRef[];
 }
+
+/* --------------------------------------------------------- project / source */
+
+export type ProjectPatch = Partial<Pick<Project, 'name' | 'description'>>;
 
 export interface StorageUsageInfo {
   transcriptsCount: number;

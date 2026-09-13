@@ -37,9 +37,11 @@ import {
 import { useTheme } from '@/ui/useTheme';
 import { ConversationDrawer } from './ConversationDrawer';
 import { MarkdownMessage } from './MarkdownMessage';
+import { ProjectSelectDrawer } from './ProjectSelectDrawer';
 import { useAsr } from './useAsr';
 import { useChat, type ChatEntry, type ToolRun } from './useChat';
 import { useConversations } from './useConversations';
+import { useProjects } from './useProjects';
 import { useTranslation } from './useTranslation';
 import { useVideoState } from './useVideoState';
 import {
@@ -51,6 +53,7 @@ import {
   ChevronRightIcon,
   CopyIcon,
   DownloadIcon,
+  FolderPlusIcon,
   HistoryIcon,
   InfoIcon,
   MoonIcon,
@@ -95,6 +98,8 @@ export function App() {
   const [subtitleSettings, setSubtitleSettings] = useState<SubtitleSettings>(DEFAULT_SETTINGS.subtitle);
   const [exportSettings, setExportSettings] = useState<ExportSettings>(DEFAULT_SETTINGS.export);
   const [showHistory, setShowHistory] = useState(false);
+  const [showProjects, setShowProjects] = useState(false);
+  const projects = useProjects(state.video, { enabled: showProjects });
   const attempted = useRef<string | null>(null);
   const saveHistoryRef = useRef<boolean | null>(saveHistory);
   const storageSaveHistoryRef = useRef<boolean | undefined>(undefined);
@@ -450,6 +455,22 @@ export function App() {
           <div className="ml-auto flex items-center gap-1.5">
             <button
               type="button"
+              className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-2 py-1 text-xs font-medium text-neutral-700 transition-colors hover:bg-neutral-200 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
+              onClick={() => setShowProjects(true)}
+              disabled={!hasVideo}
+              title={hasVideo ? '将当前视频加入项目' : '当前标签页没有检测到视频'}
+              aria-label="加入项目"
+            >
+              <FolderPlusIcon className="h-3 w-3 text-neutral-500 dark:text-neutral-400" />
+              <span>加入项目</span>
+              {projects.memberProjectIds.size > 0 && (
+                <span className="rounded-full bg-blue-100 px-1.5 py-0.2 text-[10px] font-semibold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                  {projects.memberProjectIds.size}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-2 py-1 text-xs font-medium text-neutral-700 transition-colors hover:bg-neutral-200 disabled:opacity-40 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
               onClick={() => void fetchTranscript(state.transcript != null)}
               disabled={!hasVideo || loading}
@@ -604,6 +625,12 @@ export function App() {
         isOpen={showHistory}
         onClose={() => setShowHistory(false)}
         convs={conversations}
+      />
+      <ProjectSelectDrawer
+        isOpen={showProjects}
+        onClose={() => setShowProjects(false)}
+        video={state.video}
+        projectState={projects}
       />
     </div>
   );

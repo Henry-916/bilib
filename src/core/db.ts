@@ -1,11 +1,11 @@
+import { runDataMigrations } from './migrations/project-v1';
+
 export const DB_NAME = 'vsub-agent';
 /**
- * Bumped to 2 so `createSchema` runs again on existing databases. It is
- * idempotent, which also repairs a database whose first upgrade was
- * interrupted — previously an unrecoverable state that left the knowledge
- * stores missing for good.
+ * Schema version 3 adds the Project/Source domain stores and indexes. Data
+ * migration is intentionally separate and recorded in the meta store.
  */
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
 
 export const STORES = {
   conversations: 'conversations',
@@ -13,6 +13,10 @@ export const STORES = {
   transcripts: 'transcripts',
   knowledgeDocuments: 'knowledgeDocuments',
   knowledgeChunks: 'knowledgeChunks',
+  projects: 'projects',
+  sources: 'sources',
+  projectSources: 'projectSources',
+  meta: 'meta',
 } as const;
 
 export type StoreName = (typeof STORES)[keyof typeof STORES];
@@ -23,17 +27,58 @@ export type TransactionCallback<T> = (
   fail: (error: unknown) => void,
 ) => T | void;
 
-type StoreDefinition = {
-  name: StoreName;
-  indexes: readonly string[];
+export type IndexDefinition = {
+  name: string;
+  keyPath: string | string[];
+  options?: IDBIndexParameters;
 };
 
-const STORE_DEFINITIONS: readonly StoreDefinition[] = [
-  { name: STORES.conversations, indexes: ['by_videoKey'] },
-  { name: STORES.messages, indexes: ['by_conversationId'] },
-  { name: STORES.transcripts, indexes: ['by_videoKey'] },
-  { name: STORES.knowledgeDocuments, indexes: ['by_videoKey'] },
-  { name: STORES.knowledgeChunks, indexes: ['by_documentId'] },
+export type StoreDefinition = {
+  name: StoreName;
+  keyPath?: string | string[];
+  indexes: readonly IndexDefinition[];
+};
+
+export const STORE_DEFINITIONS: readonly StoreDefinition[] = [
+  {
+    name: STORES.conversations,
+    indexes: [
+      { name: 'by_videoKey', keyPath: 'videoKey', options: { unique: false } },
+      { name: 'by_projectId', keyPath: 'projectIds', options: { unique: false, multiEntry: true } },
+    ],
+  },
+  { name: STORES.messages, indexes: [{ name: 'by_conversationId', keyPath: 'conversationId', options: { unique: false } }] },
+  { name: STORES.transcripts, indexes: [{ name: 'by_videoKey', keyPath: 'videoKey', options: { unique: false } }] },
+  {
+    name: STORES.knowledgeDocuments,
+    indexes: [
+      { name: 'by_videoKey', keyPath: 'videoKey', options: { unique: false } },
+      { name: 'by_sourceId', keyPath: 'sourceId', options: { unique: false } },
+    ],
+  },
+  {
+    name: STORES.knowledgeChunks,
+    indexes: [
+      { name: 'by_documentId', keyPath: 'documentId', options: { unique: false } },
+      { name: 'by_sourceId', keyPath: 'sourceId', options: { unique: false } },
+    ],
+  },
+  { name: STORES.projects, indexes: [{ name: 'by_updatedAt', keyPath: 'updatedAt', options: { unique: false } }] },
+  {
+    name: STORES.sources,
+    indexes: [
+      { name: 'by_canonicalKey', keyPath: 'canonicalKey', options: { unique: true } },
+      { name: 'by_updatedAt', keyPath: 'updatedAt', options: { unique: false } },
+    ],
+  },
+  {
+    name: STORES.projectSources,
+    indexes: [
+      { name: 'by_projectId', keyPath: 'projectId', options: { unique: false } },
+      { name: 'by_sourceId', keyPath: 'sourceId', options: { unique: false } },
+    ],
+  },
+  { name: STORES.meta, indexes: [] },
 ];
 
 let database: IDBDatabase | null = null;
@@ -43,12 +88,11 @@ function createSchema(db: IDBDatabase, upgradeTransaction: IDBTransaction | null
   for (const definition of STORE_DEFINITIONS) {
     const store = db.objectStoreNames.contains(definition.name)
       ? upgradeTransaction?.objectStore(definition.name)
-      : db.createObjectStore(definition.name, { keyPath: 'id' });
+      : db.createObjectStore(definition.name, { keyPath: definition.keyPath ?? 'id' });
     if (!store) throw new Error(`Unable to access IndexedDB store ${definition.name}`);
-    for (const indexName of definition.indexes) {
-      if (store.indexNames.contains(indexName)) continue;
-      const keyPath = indexName === 'by_videoKey' ? 'videoKey' : indexName.slice(3);
-      store.createIndex(indexName, keyPath, { unique: false });
+    for (const indexDefinition of definition.indexes) {
+      if (store.indexNames.contains(indexDefinition.name)) continue;
+      store.createIndex(indexDefinition.name, indexDefinition.keyPath, indexDefinition.options ?? {});
     }
   }
 }
@@ -71,9 +115,18 @@ function openDatabase(): Promise<IDBDatabase> {
     request.onsuccess = () => {
       const db = request.result;
       db.onversionchange = () => closeDatabase(db);
-      database = db;
-      opening = null;
-      resolve(db);
+      void runDataMigrations(db).then(
+        () => {
+          database = db;
+          opening = null;
+          resolve(db);
+        },
+        (error: unknown) => {
+          opening = null;
+          db.close();
+          reject(error);
+        },
+      );
     };
     request.onerror = () => {
       opening = null;
