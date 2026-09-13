@@ -1,8 +1,9 @@
 import 'fake-indexeddb/auto';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DB_NAME,
   DB_VERSION,
+  STORE_DEFINITIONS,
   STORES,
   dbClear,
   dbCount,
@@ -29,6 +30,70 @@ function deleteDatabase(): Promise<void> {
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error ?? new Error('Failed to delete database'));
     request.onblocked = () => reject(new Error('Database deletion was blocked'));
+  });
+}
+
+function createLegacyV2ForOpenTest(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, 2);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      const conversations = db.createObjectStore(STORES.conversations, { keyPath: 'id' });
+      conversations.createIndex('by_videoKey', 'videoKey', { unique: false });
+      const messages = db.createObjectStore(STORES.messages, { keyPath: 'id' });
+      messages.createIndex('by_conversationId', 'conversationId', { unique: false });
+      const transcripts = db.createObjectStore(STORES.transcripts, { keyPath: 'id' });
+      transcripts.createIndex('by_videoKey', 'videoKey', { unique: false });
+      const documents = db.createObjectStore(STORES.knowledgeDocuments, { keyPath: 'id' });
+      documents.createIndex('by_videoKey', 'videoKey', { unique: false });
+      const chunks = db.createObjectStore(STORES.knowledgeChunks, { keyPath: 'id' });
+      chunks.createIndex('by_documentId', 'documentId', { unique: false });
+    };
+    request.onsuccess = () => {
+      const db = request.result;
+      const transaction = db.transaction(
+        [STORES.conversations, STORES.transcripts, STORES.knowledgeDocuments, STORES.knowledgeChunks],
+        'readwrite',
+      );
+      transaction.objectStore(STORES.conversations).put({ id: 'open-conversation', videoKey: 'youtube:open' });
+      transaction.objectStore(STORES.transcripts).put({ id: 'open-transcript', videoKey: 'youtube:open' });
+      transaction.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      transaction.onerror = () => reject(transaction.error ?? new Error('Unable to seed open test database'));
+    };
+    request.onerror = () => reject(request.error ?? new Error('Unable to create open test database'));
+  });
+}
+
+function upgradeOpenTestSchemaAndSeedProject(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      const transaction = request.transaction;
+      if (!transaction) throw new Error('Missing schema upgrade transaction');
+      for (const definition of STORE_DEFINITIONS) {
+        const store = db.objectStoreNames.contains(definition.name)
+          ? transaction.objectStore(definition.name)
+          : db.createObjectStore(definition.name, { keyPath: definition.keyPath ?? 'id' });
+        for (const index of definition.indexes) {
+          if (!store.indexNames.contains(index.name)) store.createIndex(index.name, index.keyPath, index.options ?? {});
+        }
+      }
+    };
+    request.onsuccess = () => {
+      const db = request.result;
+      const transaction = db.transaction(STORES.projects, 'readwrite');
+      transaction.objectStore(STORES.projects).put({ id: 'open-project', name: 'Open project', createdAt: 1, updatedAt: 1 });
+      transaction.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      transaction.onerror = () => reject(transaction.error ?? new Error('Unable to seed open test project'));
+    };
+    request.onerror = () => reject(request.error ?? new Error('Unable to upgrade open test database'));
   });
 }
 
@@ -171,5 +236,70 @@ describe('database wrapper', () => {
     expect(await dbGet(STORES.conversations, 'before-delete')).toBeNull();
     await dbPut(STORES.conversations, { id: 'after-delete', videoKey: 'video-delete' });
     expect(await dbCount(STORES.conversations)).toBe(1);
+  });
+
+  it('keeps the v3 database usable when open-time migration aborts, then retries on a fresh module lifecycle', async () => {
+    await deleteDatabase();
+    await createLegacyV2ForOpenTest();
+    await upgradeOpenTestSchemaAndSeedProject();
+
+    const originalTransaction = IDBDatabase.prototype.transaction;
+    let forcedAbort = false;
+    const transactionSpy = vi.spyOn(IDBDatabase.prototype, 'transaction');
+    transactionSpy.mockImplementation(function (this: IDBDatabase, storeNames, mode, options) {
+      const names = typeof storeNames === 'string' ? [storeNames] : Array.from(storeNames);
+      const isMigrationTransaction = mode === 'readwrite' && names.length === Object.values(STORES).length;
+      const transaction = originalTransaction.call(this, storeNames, mode, options);
+      if (!forcedAbort && isMigrationTransaction) {
+        forcedAbort = true;
+        transaction.abort();
+      }
+      return transaction;
+    });
+
+    const firstDbModule = await import('./db');
+    const firstError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(await firstDbModule.dbGet(STORES.conversations, 'open-conversation')).toEqual(
+      expect.objectContaining({ id: 'open-conversation' }),
+    );
+    expect(await firstDbModule.dbGet(STORES.transcripts, 'open-transcript')).toEqual(
+      expect.objectContaining({ id: 'open-transcript' }),
+    );
+    expect(await firstDbModule.dbGet(STORES.projects, 'open-project')).toEqual(
+      expect.objectContaining({ id: 'open-project' }),
+    );
+    expect(forcedAbort).toBe(true);
+    expect(firstError).toHaveBeenCalled();
+    firstError.mockRestore();
+    transactionSpy.mockRestore();
+
+    const markerDb = await openForInspection();
+    const marker = await new Promise<unknown>((resolve, reject) => {
+      const request = markerDb.transaction(STORES.meta, 'readonly').objectStore(STORES.meta).get('dataMigrationVersion');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error ?? new Error('Unable to inspect migration marker'));
+    });
+    markerDb.close();
+    expect(marker).toBeUndefined();
+
+    vi.resetModules();
+    const retryDbModule = await import('./db');
+    expect(await retryDbModule.dbGet(STORES.conversations, 'open-conversation')).toEqual(
+      expect.objectContaining({ id: 'open-conversation' }),
+    );
+    expect(await retryDbModule.dbGet(STORES.transcripts, 'open-transcript')).toEqual(
+      expect.objectContaining({ id: 'open-transcript' }),
+    );
+    expect(await retryDbModule.dbGet(STORES.projects, 'open-project')).toEqual(
+      expect.objectContaining({ id: 'open-project' }),
+    );
+    const completedDb = await openForInspection();
+    const completedMarker = await new Promise<unknown>((resolve, reject) => {
+      const request = completedDb.transaction(STORES.meta, 'readonly').objectStore(STORES.meta).get('dataMigrationVersion');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error ?? new Error('Unable to inspect completed migration marker'));
+    });
+    completedDb.close();
+    expect(completedMarker).toEqual({ id: 'dataMigrationVersion', value: 2 });
   });
 });

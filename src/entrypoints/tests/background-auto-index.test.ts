@@ -11,6 +11,8 @@ import {
 } from '@/core/repositories/knowledge';
 import { clearTranscriptsFromDB, loadTranscriptFromDB } from '@/core/repositories/transcripts';
 import { clearTranscriptCache, getSettings, loadTranscript, setSettings } from '@/core/storage';
+import { createProject } from '@/core/repositories/projects';
+import { addVideoToProject } from '@/core/repositories/sources';
 
 const mockCapture = vi.fn();
 vi.mock('@/capture', () => ({
@@ -158,6 +160,8 @@ describe('Headless Auto-Index (Stage C)', () => {
     await clearKnowledgeBase();
     await clearTranscriptsFromDB();
     await clearTranscriptCache({ removeVideoMetadata: true });
+    const project = await createProject('Background auto-index');
+    await addVideoToProject(project.id, mockPageVideo);
 
     // Enable autoIndex by default in settings
     const current = await getSettings();
@@ -330,9 +334,9 @@ describe('Headless Auto-Index (Stage C)', () => {
         releaseV1 = res;
       });
 
-      const origIndex = knowledgeRepo.indexVideoTranscript;
+      const origIndex = knowledgeRepo.indexSourceTranscript;
       let firstCall = true;
-      const indexSpy = vi.spyOn(knowledgeRepo, 'indexVideoTranscript').mockImplementation(async (...args) => {
+      const indexSpy = vi.spyOn(knowledgeRepo, 'indexSourceTranscript').mockImplementation(async (...args) => {
         if (firstCall) {
           firstCall = false;
           await v1Barrier;
@@ -438,7 +442,8 @@ describe('Headless Auto-Index (Stage C)', () => {
 
       const doc = await getKnowledgeDocument('doc_youtube:vid-test-1');
       expect(doc).not.toBeNull();
-      expect(doc!.title).toBe('Manual Indexed Video');
+      expect(doc!.title).toBe('Test Video 1');
+      expect(doc!.sourceId).toBeDefined();
     });
 
     it('never auto-indexes translated transcripts', async () => {
@@ -463,7 +468,7 @@ describe('Headless Auto-Index (Stage C)', () => {
     it('successful manual INDEX_TRANSCRIPT after a failed auto-index updates status registry so GET_AUTO_INDEX_STATUS reports success', async () => {
       // 1. Cause auto-index failure
       const indexSpy = vi
-        .spyOn(knowledgeRepo, 'indexVideoTranscript')
+        .spyOn(knowledgeRepo, 'indexSourceTranscript')
         .mockRejectedValueOnce(new Error('Temporary write error'));
 
       const failedRes = await autoIndexTranscript({
@@ -512,7 +517,7 @@ describe('Headless Auto-Index (Stage C)', () => {
     it('does not convert capture success into failure if auto-indexing encounters an error', async () => {
       const knowledgeRepo = await import('@/core/repositories/knowledge');
       const indexSpy = vi
-        .spyOn(knowledgeRepo, 'indexVideoTranscript')
+        .spyOn(knowledgeRepo, 'indexSourceTranscript')
         .mockRejectedValueOnce(new Error('Simulated IndexedDB disk failure'));
 
       mockCapture.mockResolvedValueOnce({ ok: true, transcript: sampleTranscript });
@@ -566,7 +571,7 @@ describe('Headless Auto-Index (Stage C)', () => {
       };
 
       const indexSpy = vi
-        .spyOn(knowledgeRepo, 'indexVideoTranscript')
+        .spyOn(knowledgeRepo, 'indexSourceTranscript')
         .mockRejectedValueOnce(new Error('QuotaExceeded during reindex'));
 
       const failRes = await autoIndexTranscript({
@@ -698,9 +703,9 @@ describe('Headless Auto-Index (Stage C)', () => {
       fake.sendMessage({ type: 'start', tabId: 1 });
       await new Promise((r) => setTimeout(r, 10));
 
-      // Mock indexVideoTranscript to reject
+      // Mock indexSourceTranscript to reject
       const indexSpy = vi
-        .spyOn(knowledgeRepo, 'indexVideoTranscript')
+        .spyOn(knowledgeRepo, 'indexSourceTranscript')
         .mockRejectedValueOnce(new Error('IndexedDB storage quota exceeded during ASR auto-index'));
 
       const finalAsrTranscript: Transcript = {

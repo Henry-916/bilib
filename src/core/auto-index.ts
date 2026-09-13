@@ -3,10 +3,11 @@ import { videoKey as makeVideoKey, type Transcript, type VideoRef } from './tran
 import {
   computeTranscriptVersion,
   getKnowledgeDocument,
-  indexVideoTranscript,
-  recordKnowledgeFailure,
+  indexSourceTranscript,
+  recordSourceKnowledgeFailure,
   type KnowledgeDocument,
 } from './repositories/knowledge';
+import { getSourceByVideo, hasSourceMembership } from './repositories/sources';
 import type { AutoIndexStatus } from './messaging';
 
 export interface AutoIndexOptions {
@@ -136,6 +137,24 @@ export async function autoIndexTranscript(options: AutoIndexOptions): Promise<Au
     };
   }
 
+  const source = await getSourceByVideo(video);
+  if (!source) {
+    return {
+      ok: true,
+      status: 'skipped',
+      videoKey: vKey,
+      reason: 'source-not-found',
+    };
+  }
+  if (!(await hasSourceMembership(source.id))) {
+    return {
+      ok: true,
+      status: 'skipped',
+      videoKey: vKey,
+      reason: 'source-not-in-project',
+    };
+  }
+
   // Compute version BEFORE deduplication so full video key + version are distinguished
   const version = computeTranscriptVersion(transcript);
   const dedupeKey = `${vKey}:${version}`;
@@ -160,6 +179,8 @@ export async function autoIndexTranscript(options: AutoIndexOptions): Promise<Au
         const existingDoc = await getKnowledgeDocument(`doc_${vKey}`);
         if (
           existingDoc &&
+          existingDoc.sourceId === source.id &&
+          existingDoc.videoKey === vKey &&
           existingDoc.status === 'indexed' &&
           existingDoc.transcriptVersion === version
         ) {
@@ -189,7 +210,7 @@ export async function autoIndexTranscript(options: AutoIndexOptions): Promise<Au
         updatedAt: Date.now(),
       });
 
-      const doc = await indexVideoTranscript(video, title, transcript, url, {
+      const doc = await indexSourceTranscript(source, transcript, {
         transcriptVersion: version,
       });
 
@@ -212,7 +233,7 @@ export async function autoIndexTranscript(options: AutoIndexOptions): Promise<Au
 
       let failedDoc: KnowledgeDocument | undefined;
       try {
-        failedDoc = await recordKnowledgeFailure(video, title, error, version, url);
+        failedDoc = await recordSourceKnowledgeFailure(source, error, version);
       } catch {
         // Storage failure fallback
       }

@@ -8,6 +8,7 @@ import {
   addVideoToProject,
   createProjectWithVideo,
   getSource,
+  hasSourceMembership,
   listProjectSources,
   listSourceProjects,
   listSourceProjectsByVideo,
@@ -151,6 +152,466 @@ describe('Project and Source repositories', () => {
     expect(await dbGet(STORES.sources, source.id)).toBeNull();
   });
 
+  it('keeps shared Source knowledge until the final membership is removed', async () => {
+    const first = await createProject('Knowledge one');
+    const second = await createProject('Knowledge two');
+    const source = await upsertVideoSource({
+      video: { tid: 'youtube', vid: 'knowledge-shared' },
+      title: 'Shared knowledge',
+      url: 'https://example.test/knowledge-shared',
+    });
+    await addSourceToProject(first.id, source.id);
+    await addSourceToProject(second.id, source.id);
+    await dbPut(STORES.knowledgeDocuments, {
+      id: 'doc_shared',
+      sourceId: source.id,
+      videoKey: 'youtube:knowledge-shared',
+      title: source.title,
+      cuesCount: 1,
+      chunksCount: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'indexed',
+    });
+    await dbPut(STORES.knowledgeChunks, {
+      id: 'chunk_shared',
+      documentId: 'doc_shared',
+      sourceId: source.id,
+      videoKey: 'youtube:knowledge-shared',
+      videoTitle: source.title,
+      chunkIndex: 0,
+      content: 'shared content',
+      fromMs: 0,
+      toMs: 1000,
+      cueIndices: [0],
+    });
+
+    await removeSourceFromProject(first.id, source.id);
+    expect(await dbGet(STORES.sources, source.id)).toEqual(source);
+    expect(await dbGet(STORES.knowledgeDocuments, 'doc_shared')).not.toBeNull();
+    expect(await dbGet(STORES.knowledgeChunks, 'chunk_shared')).not.toBeNull();
+
+    await removeSourceFromProject(second.id, source.id);
+    expect(await dbGet(STORES.sources, source.id)).toBeNull();
+    expect(await dbGet(STORES.knowledgeDocuments, 'doc_shared')).toBeNull();
+    expect(await dbGet(STORES.knowledgeChunks, 'chunk_shared')).toBeNull();
+  });
+
+  it('retains Source knowledge when removing a Project A membership while legacy membership remains', async () => {
+    const projectA = await createProject('Project A remove source');
+    const legacyProjectId = 'system:legacy-knowledge';
+    await dbPut(STORES.projects, {
+      id: legacyProjectId,
+      name: 'Legacy knowledge',
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const source = await addVideoToProject(projectA.id, {
+      video: { tid: 'youtube', vid: 'm1-remove-source' },
+      title: 'M1 remove source',
+      url: 'https://example.test/m1-remove-source',
+    });
+    await addSourceToProject(legacyProjectId, source.id);
+    await dbPut(STORES.knowledgeDocuments, {
+      id: 'doc_m1_remove_source',
+      sourceId: source.id,
+      videoKey: 'youtube:m1-remove-source',
+      title: source.title,
+      cuesCount: 1,
+      chunksCount: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'indexed',
+    });
+    await dbPut(STORES.knowledgeChunks, {
+      id: 'chunk_m1_remove_source',
+      documentId: 'doc_m1_remove_source',
+      sourceId: source.id,
+      videoKey: 'youtube:m1-remove-source',
+      videoTitle: source.title,
+      chunkIndex: 0,
+      content: 'M1 remove source content',
+      fromMs: 0,
+      toMs: 1000,
+      cueIndices: [0],
+    });
+    await dbPut(STORES.transcripts, {
+      id: 'transcript_m1_remove_source',
+      videoKey: 'youtube:m1-remove-source',
+      intact: true,
+    });
+
+    await removeSourceFromProject(projectA.id, source.id);
+
+    expect(await listSourceProjects(source.id)).toEqual([expect.objectContaining({ id: legacyProjectId })]);
+    expect(await dbGet(STORES.projectSources, `${legacyProjectId}:${source.id}`)).toEqual(
+      expect.objectContaining({ projectId: legacyProjectId, sourceId: source.id }),
+    );
+    expect(await dbGet(STORES.sources, source.id)).toEqual(source);
+    expect(await dbGet(STORES.knowledgeDocuments, 'doc_m1_remove_source')).not.toBeNull();
+    expect(await dbGet(STORES.knowledgeChunks, 'chunk_m1_remove_source')).not.toBeNull();
+    expect(await dbGet(STORES.transcripts, 'transcript_m1_remove_source')).toEqual({
+      id: 'transcript_m1_remove_source',
+      videoKey: 'youtube:m1-remove-source',
+      intact: true,
+    });
+
+    await removeSourceFromProject(legacyProjectId, source.id);
+
+    expect(await getSource(source.id)).toBeNull();
+    expect(await dbGet(STORES.knowledgeDocuments, 'doc_m1_remove_source')).toBeNull();
+    expect(await dbGet(STORES.knowledgeChunks, 'chunk_m1_remove_source')).toBeNull();
+    expect(await dbGet(STORES.transcripts, 'transcript_m1_remove_source')).toEqual({
+      id: 'transcript_m1_remove_source',
+      videoKey: 'youtube:m1-remove-source',
+      intact: true,
+    });
+  });
+
+  it('retains Source knowledge when deleting Project A while legacy membership remains', async () => {
+    const projectA = await createProject('Project A delete');
+    const legacyProjectId = 'system:legacy-knowledge';
+    await dbPut(STORES.projects, {
+      id: legacyProjectId,
+      name: 'Legacy knowledge',
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const source = await addVideoToProject(projectA.id, {
+      video: { tid: 'youtube', vid: 'm1-delete-project' },
+      title: 'M1 delete project',
+      url: 'https://example.test/m1-delete-project',
+    });
+    await addSourceToProject(legacyProjectId, source.id);
+    await dbPut(STORES.knowledgeDocuments, {
+      id: 'doc_m1_delete_project',
+      sourceId: source.id,
+      videoKey: 'youtube:m1-delete-project',
+      title: source.title,
+      cuesCount: 1,
+      chunksCount: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'indexed',
+    });
+    await dbPut(STORES.knowledgeChunks, {
+      id: 'chunk_m1_delete_project',
+      documentId: 'doc_m1_delete_project',
+      sourceId: source.id,
+      videoKey: 'youtube:m1-delete-project',
+      videoTitle: source.title,
+      chunkIndex: 0,
+      content: 'M1 delete project content',
+      fromMs: 0,
+      toMs: 1000,
+      cueIndices: [0],
+    });
+    await dbPut(STORES.transcripts, {
+      id: 'transcript_m1_delete_project',
+      videoKey: 'youtube:m1-delete-project',
+      intact: true,
+    });
+
+    await deleteProject(projectA.id);
+
+    expect(await getProject(projectA.id)).toBeNull();
+    expect(await listSourceProjects(source.id)).toEqual([expect.objectContaining({ id: legacyProjectId })]);
+    expect(await dbGet(STORES.projectSources, `${legacyProjectId}:${source.id}`)).toEqual(
+      expect.objectContaining({ projectId: legacyProjectId, sourceId: source.id }),
+    );
+    expect(await dbGet(STORES.sources, source.id)).toEqual(source);
+    expect(await dbGet(STORES.knowledgeDocuments, 'doc_m1_delete_project')).not.toBeNull();
+    expect(await dbGet(STORES.knowledgeChunks, 'chunk_m1_delete_project')).not.toBeNull();
+    expect(await dbGet(STORES.transcripts, 'transcript_m1_delete_project')).toEqual({
+      id: 'transcript_m1_delete_project',
+      videoKey: 'youtube:m1-delete-project',
+      intact: true,
+    });
+
+    await removeSourceFromProject(legacyProjectId, source.id);
+
+    expect(await getSource(source.id)).toBeNull();
+    expect(await dbGet(STORES.knowledgeDocuments, 'doc_m1_delete_project')).toBeNull();
+    expect(await dbGet(STORES.knowledgeChunks, 'chunk_m1_delete_project')).toBeNull();
+    expect(await dbGet(STORES.transcripts, 'transcript_m1_delete_project')).toEqual({
+      id: 'transcript_m1_delete_project',
+      videoKey: 'youtube:m1-delete-project',
+      intact: true,
+    });
+  });
+
+  it('treats a source with only dangling membership as unattached and GCs it on removal', async () => {
+    const source = await upsertVideoSource({
+      video: { tid: 'youtube', vid: 'only-dangling' },
+      title: 'Only dangling',
+      url: 'https://example.test/only-dangling',
+    });
+    await dbPut(STORES.projectSources, {
+      id: 'missing-project:only-dangling',
+      projectId: 'missing-project',
+      sourceId: source.id,
+      addedAt: Date.now(),
+    });
+    await dbPut(STORES.transcripts, {
+      id: 'transcript-only-dangling',
+      videoKey: 'youtube:only-dangling',
+      intact: true,
+    });
+
+    expect(await hasSourceMembership(source.id)).toBe(false);
+    await removeSourceFromProject('missing-project', source.id);
+
+    expect(await dbGet(STORES.sources, source.id)).toBeNull();
+    expect(await dbGet(STORES.projectSources, 'missing-project:only-dangling')).toBeNull();
+    expect(await dbGet(STORES.transcripts, 'transcript-only-dangling')).toEqual({
+      id: 'transcript-only-dangling',
+      videoKey: 'youtube:only-dangling',
+      intact: true,
+    });
+  });
+
+  it('does not let a noncanonical tuple membership retain a Source', async () => {
+    const project = await createProject('Noncanonical membership');
+    const source = await upsertVideoSource({
+      video: { tid: 'youtube', vid: 'noncanonical-membership' },
+      title: 'Noncanonical membership',
+      url: 'https://example.test/noncanonical-membership',
+    });
+    await dbPut(STORES.projectSources, {
+      id: 'arbitrary-membership-id',
+      projectId: project.id,
+      sourceId: source.id,
+      addedAt: Date.now(),
+    });
+
+    expect(await hasSourceMembership(source.id)).toBe(false);
+    await removeSourceFromProject(project.id, source.id);
+
+    expect(await dbGet(STORES.sources, source.id)).toBeNull();
+    expect(await dbGet(STORES.projectSources, 'arbitrary-membership-id')).toBeNull();
+  });
+
+  it('deletes noncanonical memberships and their orphan Source during project deletion', async () => {
+    const project = await createProject('Noncanonical delete');
+    const source = await upsertVideoSource({
+      video: { tid: 'youtube', vid: 'noncanonical-delete' },
+      title: 'Noncanonical delete',
+      url: 'https://example.test/noncanonical-delete',
+    });
+    await dbPut(STORES.projectSources, {
+      id: 'unexpected-membership-id',
+      projectId: project.id,
+      sourceId: source.id,
+      addedAt: Date.now(),
+    });
+
+    expect(await hasSourceMembership(source.id)).toBe(false);
+    await deleteProject(project.id);
+
+    expect(await dbGet(STORES.sources, source.id)).toBeNull();
+    expect(await dbGet(STORES.projectSources, 'unexpected-membership-id')).toBeNull();
+  });
+
+  it('cleans dangling memberships during project deletion without removing a legitimate shared source', async () => {
+    const deletedProject = await createProject('Deleted project');
+    const retainedProject = await createProject('Retained project');
+    const source = await addVideoToProject(deletedProject.id, {
+      video: { tid: 'youtube', vid: 'dangling-with-legitimate' },
+      title: 'Shared source',
+      url: 'https://example.test/dangling-with-legitimate',
+    });
+    await addSourceToProject(retainedProject.id, source.id);
+    await dbPut(STORES.projectSources, {
+      id: 'deleted-project-row',
+      projectId: 'deleted-project-row-target',
+      sourceId: source.id,
+      addedAt: Date.now(),
+    });
+    await dbPut(STORES.knowledgeDocuments, {
+      id: 'doc_shared-dangling',
+      sourceId: source.id,
+      videoKey: 'youtube:dangling-with-legitimate',
+      title: source.title,
+      cuesCount: 0,
+      chunksCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'indexed',
+    });
+
+    await deleteProject(deletedProject.id);
+
+    expect(await dbGet(STORES.sources, source.id)).toEqual(source);
+    expect(await dbGet(STORES.knowledgeDocuments, 'doc_shared-dangling')).not.toBeNull();
+    expect(await dbGet(STORES.projectSources, 'deleted-project-row')).toBeNull();
+    expect(await hasSourceMembership(source.id)).toBe(true);
+  });
+
+  it('cleans invalid membership IDs without blocking orphan Knowledge GC or valid members', async () => {
+    const deletedProject = await createProject('Invalid membership owner');
+    const retainedProject = await createProject('Valid member');
+    const orphanSource = await upsertVideoSource({
+      video: { tid: 'youtube', vid: 'invalid-membership-orphan' },
+      title: 'Invalid membership orphan',
+      url: 'https://example.test/invalid-membership-orphan',
+    });
+    const sharedSource = await upsertVideoSource({
+      video: { tid: 'youtube', vid: 'invalid-membership-shared' },
+      title: 'Invalid membership shared',
+      url: 'https://example.test/invalid-membership-shared',
+    });
+    await addSourceToProject(deletedProject.id, orphanSource.id);
+    await addSourceToProject(deletedProject.id, sharedSource.id);
+    await addSourceToProject(retainedProject.id, sharedSource.id);
+    await dbPut(STORES.projectSources, {
+      id: 'invalid-project-id-membership',
+      projectId: '  ',
+      sourceId: orphanSource.id,
+      addedAt: Date.now(),
+    });
+    await dbPut(STORES.projectSources, {
+      id: 'invalid-source-id-membership',
+      projectId: deletedProject.id,
+      sourceId: '  ',
+      addedAt: Date.now(),
+    });
+    await dbPut(STORES.knowledgeDocuments, {
+      id: 'doc_invalid_membership_orphan',
+      sourceId: orphanSource.id,
+      videoKey: 'youtube:invalid-membership-orphan',
+      title: orphanSource.title,
+      cuesCount: 0,
+      chunksCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'indexed',
+    });
+
+    await expect(removeSourceFromProject(deletedProject.id, sharedSource.id)).resolves.toBeUndefined();
+    expect(await hasSourceMembership(sharedSource.id)).toBe(true);
+    await deleteProject(deletedProject.id);
+
+    expect(await dbGet(STORES.sources, orphanSource.id)).toBeNull();
+    expect(await dbGet(STORES.knowledgeDocuments, 'doc_invalid_membership_orphan')).toBeNull();
+    expect(await dbGet(STORES.sources, sharedSource.id)).toEqual(sharedSource);
+    expect(await dbGet(STORES.projectSources, 'invalid-project-id-membership')).toBeNull();
+    expect(await dbGet(STORES.projectSources, 'invalid-source-id-membership')).toBeNull();
+    expect(await hasSourceMembership(sharedSource.id)).toBe(true);
+  });
+
+  it('returns false for a source whose only membership has an invalid project ID', async () => {
+    const source = await upsertVideoSource({
+      video: { tid: 'youtube', vid: 'invalid-only-membership' },
+      title: 'Invalid only membership',
+      url: 'https://example.test/invalid-only-membership',
+    });
+    await dbPut(STORES.projectSources, {
+      id: 'invalid-only-membership',
+      projectId: ' ',
+      sourceId: source.id,
+      addedAt: Date.now(),
+    });
+
+    await expect(hasSourceMembership(source.id)).resolves.toBe(false);
+    await expect(removeSourceFromProject('missing-project', source.id)).resolves.toBeUndefined();
+    expect(await dbGet(STORES.sources, source.id)).toBeNull();
+  });
+
+  it('deleteProject performs final-membership Knowledge GC while preserving transcripts', async () => {
+    const project = await createProject('Delete project GC');
+    const source = await addVideoToProject(project.id, {
+      video: { tid: 'bilibili', vid: 'delete-project-knowledge' },
+      title: 'Delete project source',
+      url: 'https://example.test/delete-project-knowledge',
+    });
+    await dbPut(STORES.transcripts, {
+      id: 'transcript-delete-project',
+      videoKey: 'bilibili:delete-project-knowledge',
+      intact: true,
+    });
+    await dbPut(STORES.knowledgeDocuments, {
+      id: 'doc_delete_project',
+      sourceId: source.id,
+      videoKey: 'bilibili:delete-project-knowledge',
+      title: source.title,
+      cuesCount: 1,
+      chunksCount: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'indexed',
+    });
+    await dbPut(STORES.knowledgeChunks, {
+      id: 'chunk_delete_project',
+      documentId: 'doc_delete_project',
+      sourceId: source.id,
+      videoKey: 'bilibili:delete-project-knowledge',
+      videoTitle: source.title,
+      chunkIndex: 0,
+      content: 'delete project content',
+      fromMs: 0,
+      toMs: 1000,
+      cueIndices: [0],
+    });
+
+    await deleteProject(project.id);
+    expect(await dbGet(STORES.sources, source.id)).toBeNull();
+    expect(await dbGet(STORES.knowledgeDocuments, 'doc_delete_project')).toBeNull();
+    expect(await dbGet(STORES.knowledgeChunks, 'chunk_delete_project')).toBeNull();
+    expect(await dbGet(STORES.transcripts, 'transcript-delete-project')).toEqual({
+      id: 'transcript-delete-project',
+      videoKey: 'bilibili:delete-project-knowledge',
+      intact: true,
+    });
+  });
+
+  it('removes cross-source chunks by owned document ID during final GC', async () => {
+    const project = await createProject('Corrupt chunk GC');
+    const source = await addVideoToProject(project.id, {
+      video: { tid: 'bilibili', vid: 'corrupt-chunk-gc' },
+      title: 'Corrupt chunk source',
+      url: 'https://example.test/corrupt-chunk-gc',
+    });
+    await dbPut(STORES.knowledgeDocuments, {
+      id: 'doc_corrupt_chunk_gc',
+      sourceId: source.id,
+      videoKey: 'bilibili:corrupt-chunk-gc',
+      title: source.title,
+      cuesCount: 1,
+      chunksCount: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'indexed',
+    });
+    await dbPut(STORES.knowledgeChunks, {
+      id: 'chunk_corrupt_chunk_gc',
+      documentId: 'doc_corrupt_chunk_gc',
+      sourceId: 'wrong-source-id',
+      videoKey: 'bilibili:corrupt-chunk-gc',
+      videoTitle: source.title,
+      chunkIndex: 0,
+      content: 'corrupt source reference',
+      fromMs: 0,
+      toMs: 1000,
+      cueIndices: [0],
+    });
+    await dbPut(STORES.transcripts, {
+      id: 'transcript-corrupt-chunk-gc',
+      videoKey: 'bilibili:corrupt-chunk-gc',
+      intact: true,
+    });
+
+    await deleteProject(project.id);
+
+    expect(await dbGet(STORES.sources, source.id)).toBeNull();
+    expect(await dbGet(STORES.knowledgeDocuments, 'doc_corrupt_chunk_gc')).toBeNull();
+    expect(await dbGet(STORES.knowledgeChunks, 'chunk_corrupt_chunk_gc')).toBeNull();
+    expect(await dbGet(STORES.transcripts, 'transcript-corrupt-chunk-gc')).toEqual({
+      id: 'transcript-corrupt-chunk-gc',
+      videoKey: 'bilibili:corrupt-chunk-gc',
+      intact: true,
+    });
+  });
+
   it('atomically rejects a missing project without creating a source or membership', async () => {
     await expect(
       addVideoToProject('missing-project', {
@@ -183,23 +644,45 @@ describe('Project and Source repositories', () => {
   });
 
   it('requires complete metadata for a new bare VideoRef but reuses an existing Source', async () => {
-    const project = await createProject('Bare VideoRef');
-    await expect(addVideoToProject(project.id, { tid: 'youtube', vid: 'new-bare' })).rejects.toThrow(
-      'Source title and URL are required',
-    );
-    expect(await dbGetAllRecords(STORES.projects)).toHaveLength(1);
-    expect(await dbGetAllRecords(STORES.sources)).toEqual([]);
-    expect(await dbGetAllRecords(STORES.projectSources)).toEqual([]);
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(1_000);
+      const project = await createProject('Bare VideoRef');
+      await expect(addVideoToProject(project.id, { tid: 'youtube', vid: 'new-bare' })).rejects.toThrow(
+        'Source title and URL are required',
+      );
+      expect(await dbGetAllRecords(STORES.projects)).toHaveLength(1);
+      expect(await dbGetAllRecords(STORES.sources)).toEqual([]);
+      expect(await dbGetAllRecords(STORES.projectSources)).toEqual([]);
 
-    const source = await upsertVideoSource({
-      video: { tid: 'youtube', vid: 'existing-bare' },
-      title: 'Existing',
-      url: 'https://example.test/existing-bare',
-    });
-    const reused = await addVideoToProject(project.id, source.video!);
-    expect(reused).toEqual(source);
-    expect(await dbGetAllRecords(STORES.sources)).toHaveLength(1);
-    expect(await dbGetAllRecords(STORES.projectSources)).toHaveLength(1);
+      const source = await upsertVideoSource({
+        video: { tid: 'youtube', vid: 'existing-bare' },
+        title: 'Existing',
+        url: 'https://example.test/existing-bare',
+      });
+      now.mockReturnValue(2_000);
+      const reused = await addVideoToProject(project.id, source.video!);
+      expect(reused).toEqual(source);
+      expect(await getSource(source.id)).toEqual(source);
+      expect(await dbGetAllRecords(STORES.sources)).toHaveLength(1);
+      expect(await dbGetAllRecords(STORES.projectSources)).toHaveLength(1);
+
+      now.mockReturnValue(3_000);
+      const updated = await addVideoToProject(project.id, {
+        video: source.video!,
+        title: 'Updated title',
+        url: 'https://example.test/updated-bare',
+      });
+      expect(updated).toEqual({
+        ...source,
+        title: 'Updated title',
+        url: 'https://example.test/updated-bare',
+        updatedAt: 3_000,
+      });
+      expect(await getSource(source.id)).toEqual(updated);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('resolves source projects by canonical video lookup rather than derived source id', async () => {

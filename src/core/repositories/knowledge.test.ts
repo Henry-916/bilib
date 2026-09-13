@@ -11,8 +11,12 @@ import {
   clearKnowledgeBase,
   getKnowledgeDocument,
   getKnowledgeChunk,
+  indexSourceTranscript,
+  recordSourceKnowledgeFailure,
 } from './knowledge';
 import type { Cue, Transcript, VideoRef } from '../transcript';
+import type { Source } from '../domain';
+import { dbClear, dbGetAll, dbPut, STORES } from '../db';
 
 describe('knowledge repository', () => {
   const sampleCues: Cue[] = [
@@ -33,6 +37,23 @@ describe('knowledge repository', () => {
 
   beforeEach(async () => {
     await clearKnowledgeBase();
+    await dbPut(STORES.sources, {
+      id: 'source:video:youtube:rust101',
+      type: 'video',
+      canonicalKey: 'video:youtube:rust101',
+      title: 'Persisted Rust Tutorial',
+      url: 'https://youtube.com/watch?v=rust101',
+      video,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    await dbPut(STORES.projects, { id: 'knowledge-test-project', name: 'Knowledge test', createdAt: 1, updatedAt: 1 });
+    await dbPut(STORES.projectSources, {
+      id: 'knowledge-test-project:source:video:youtube:rust101',
+      projectId: 'knowledge-test-project',
+      sourceId: 'source:video:youtube:rust101',
+      addedAt: 1,
+    });
   });
 
   it('chunks transcript according to target size', () => {
@@ -55,6 +76,9 @@ describe('knowledge repository', () => {
   it('indexes video transcript and performs lexical search', async () => {
     const doc = await indexVideoTranscript(video, 'Rust & WASM 指南', transcript, 'https://youtube.com/watch?v=rust101');
     expect(doc.id).toBe('doc_youtube:rust101');
+    expect(doc.sourceId).toBe('source:video:youtube:rust101');
+    const chunks = await dbGetAll<{ sourceId: string }>(STORES.knowledgeChunks);
+    expect(chunks.every((chunk) => chunk.sourceId === doc.sourceId)).toBe(true);
     expect(doc.cuesCount).toBe(3);
 
     const stats = await getKnowledgeStats();
@@ -64,10 +88,664 @@ describe('knowledge repository', () => {
     const searchHits = await searchKnowledgeChunks('memory safety');
     expect(searchHits.length).toBeGreaterThan(0);
     expect(searchHits[0]!.content).toContain('memory safety');
-    expect(searchHits[0]!.videoTitle).toBe('Rust & WASM 指南');
+    expect(searchHits[0]!.videoTitle).toBe('Persisted Rust Tutorial');
 
-    const titleHits = await searchKnowledgeChunks('WASM');
+    const titleHits = await searchKnowledgeChunks('Rust');
     expect(titleHits.length).toBeGreaterThan(0);
+  });
+
+  it('indexes through the Source API with one document/chunk set and preserves global search', async () => {
+    const source = {
+      id: 'source:video:youtube:rust101',
+      type: 'video' as const,
+      canonicalKey: 'video:youtube:rust101',
+      title: 'Source-owned Rust',
+      url: 'https://youtube.com/watch?v=rust101',
+      video,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const first = await indexSourceTranscript(source, transcript);
+    const second = await indexSourceTranscript(source, { ...transcript, cues: transcript.cues.slice(0, 1) });
+    expect(second.id).toBe(first.id);
+    expect((await dbGetAll(STORES.knowledgeDocuments)).length).toBe(1);
+    expect((await dbGetAll(STORES.knowledgeChunks)).length).toBe(1);
+    expect((await searchKnowledgeChunks('Welcome'))[0]?.sourceId).toBe(source.id);
+  });
+
+  it('removes noncanonical legacy documents and chunks owned by the Source during reindex', async () => {
+    const sourceId = 'source:video:youtube:rust101';
+    const legacyDocument = {
+      id: 'legacy-knowledge-document',
+      sourceId,
+      videoKey: 'youtube:rust101',
+      title: 'Legacy Rust Tutorial',
+      url: 'https://youtube.com/watch?v=rust101',
+      lang: 'en',
+      cuesCount: 1,
+      chunksCount: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'indexed' as const,
+      transcriptVersion: 'legacy-version',
+    };
+    const legacyChunk = {
+      id: `${legacyDocument.id}_chunk_0`,
+      documentId: legacyDocument.id,
+      sourceId,
+      videoKey: legacyDocument.videoKey,
+      videoTitle: legacyDocument.title,
+      chunkIndex: 0,
+      content: '[00:00] Welcome to Rust and WebAssembly tutorial.',
+      fromMs: 0,
+      toMs: 3000,
+      cueIndices: [0],
+    };
+    await dbPut(STORES.knowledgeDocuments, legacyDocument);
+    await dbPut(STORES.knowledgeChunks, legacyChunk);
+
+    await indexSourceTranscript(
+      {
+        id: sourceId,
+        type: 'video',
+        canonicalKey: 'video:youtube:rust101',
+        title: 'Caller title is not authoritative',
+        url: 'https://example.test/caller-url',
+        video,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      transcript,
+    );
+
+    const documents = await dbGetAll<{ id: string; sourceId: string }>(STORES.knowledgeDocuments);
+    const chunks = await dbGetAll<{ documentId: string; sourceId: string }>(STORES.knowledgeChunks);
+    expect(documents.filter((document) => document.sourceId === sourceId)).toEqual([
+      expect.objectContaining({ id: 'doc_youtube:rust101', sourceId }),
+    ]);
+    expect(chunks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ documentId: 'doc_youtube:rust101', sourceId }),
+      ]),
+    );
+    expect(chunks.every((chunk) => chunk.documentId === 'doc_youtube:rust101')).toBe(true);
+    expect(await getKnowledgeDocument(legacyDocument.id)).toBeNull();
+    expect(await getKnowledgeChunk(legacyChunk.id)).toBeNull();
+    expect(await searchKnowledgeChunks('Welcome')).toHaveLength(1);
+  });
+
+  it('preserves a noncanonical indexed legacy document and searchable chunks when recording failure', async () => {
+    const sourceId = 'source:video:youtube:rust101';
+    const legacyDocument = {
+      id: 'legacy-failure-document',
+      sourceId,
+      videoKey: 'youtube:rust101',
+      title: 'Legacy failure document',
+      url: 'https://youtube.com/watch?v=rust101',
+      lang: 'en',
+      cuesCount: 1,
+      chunksCount: 1,
+      createdAt: 1,
+      updatedAt: 42,
+      status: 'indexed' as const,
+      transcriptVersion: 'indexed-version',
+    };
+    const legacyChunk = {
+      id: `${legacyDocument.id}_chunk_0`,
+      documentId: legacyDocument.id,
+      sourceId,
+      videoKey: legacyDocument.videoKey,
+      videoTitle: legacyDocument.title,
+      chunkIndex: 0,
+      content: 'legacy failure content',
+      fromMs: 0,
+      toMs: 1000,
+      cueIndices: [0],
+    };
+    await dbPut(STORES.knowledgeDocuments, legacyDocument);
+    await dbPut(STORES.knowledgeChunks, legacyChunk);
+
+    await recordSourceKnowledgeFailure(
+      {
+        id: sourceId,
+        type: 'video',
+        canonicalKey: 'video:youtube:rust101',
+        title: 'Caller failure title',
+        url: 'https://example.test/caller-url',
+        video,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      new Error('current failure'),
+      'current-attempt',
+    );
+
+    const persisted = await getKnowledgeDocument(legacyDocument.id);
+    expect(persisted).toMatchObject({
+      ...legacyDocument,
+      status: 'indexed',
+      transcriptVersion: 'indexed-version',
+      errorMessage: 'current failure',
+    });
+    expect(persisted?.id).toBe(legacyDocument.id);
+    expect(persisted?.createdAt).toBe(legacyDocument.createdAt);
+    expect(persisted?.updatedAt).toBe(legacyDocument.updatedAt);
+    expect(persisted?.cuesCount).toBe(legacyDocument.cuesCount);
+    expect(persisted?.chunksCount).toBe(legacyDocument.chunksCount);
+    expect(await getKnowledgeChunk(legacyChunk.id)).toEqual(legacyChunk);
+    expect(await getKnowledgeDocument('doc_youtube:rust101')).toBeNull();
+    expect(await searchKnowledgeChunks('legacy failure content')).toHaveLength(1);
+  });
+
+  it('creates one canonical failed document with zero chunks for a never-successful Source', async () => {
+    const sourceId = 'source:video:youtube:never-indexed';
+    const neverIndexedSource: Source = {
+      id: sourceId,
+      type: 'video',
+      canonicalKey: 'video:youtube:never-indexed',
+      title: 'Never indexed source',
+      url: 'https://example.test/never-indexed',
+      video: { tid: 'youtube', vid: 'never-indexed' },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    await dbPut(STORES.sources, neverIndexedSource);
+    await dbPut(STORES.projectSources, {
+      id: `knowledge-test-project:${sourceId}`,
+      projectId: 'knowledge-test-project',
+      sourceId,
+      addedAt: 1,
+    });
+
+    const failed = await recordSourceKnowledgeFailure(
+      neverIndexedSource,
+      new Error('first indexing failure'),
+      'first-attempt',
+    );
+
+    expect(failed).toMatchObject({
+      id: 'doc_youtube:never-indexed',
+      sourceId,
+      videoKey: 'youtube:never-indexed',
+      status: 'failed',
+      transcriptVersion: 'first-attempt',
+      errorMessage: 'first indexing failure',
+      chunksCount: 0,
+    });
+    expect((await dbGetAll<{ sourceId: string }>(STORES.knowledgeDocuments)).filter((document) => document.sourceId === sourceId)).toEqual([
+      expect.objectContaining({ id: 'doc_youtube:never-indexed', sourceId }),
+    ]);
+    expect((await dbGetAll<{ sourceId: string }>(STORES.knowledgeChunks)).filter((chunk) => chunk.sourceId === sourceId)).toEqual([]);
+  });
+
+  it('preserves indexed knowledge and chunks after a controlled indexing failure is recorded', async () => {
+    const indexed = await indexSourceTranscript(
+      {
+        id: 'source:video:youtube:rust101',
+        type: 'video',
+        canonicalKey: 'video:youtube:rust101',
+        title: 'Caller title',
+        url: 'https://example.test/caller-url',
+        video,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      transcript,
+    );
+    const original = await getKnowledgeDocument(indexed.id);
+    const originalChunks = await dbGetAll(STORES.knowledgeChunks);
+
+    await recordSourceKnowledgeFailure(
+      {
+        id: 'source:video:youtube:rust101',
+        type: 'video',
+        canonicalKey: 'video:youtube:rust101',
+        title: 'Different caller title',
+        url: 'https://example.test/different-url',
+        video,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      new Error('controlled indexing failure'),
+      'failed-attempt',
+    );
+
+    const after = await getKnowledgeDocument(indexed.id);
+    expect(after).toMatchObject({
+      ...original,
+      lastAttemptedVersion: 'failed-attempt',
+      errorMessage: 'controlled indexing failure',
+    });
+    expect(after?.status).toBe('indexed');
+    expect(after?.transcriptVersion).toBe(original?.transcriptVersion);
+    expect(after?.cuesCount).toBe(original?.cuesCount);
+    expect(after?.chunksCount).toBe(original?.chunksCount);
+    expect(await dbGetAll(STORES.knowledgeChunks)).toEqual(originalChunks);
+    expect(await searchKnowledgeChunks('memory safety')).toHaveLength(1);
+  });
+
+  it('keeps a valid chunk searchable through the global search', async () => {
+    await indexVideoTranscript(video, 'Rust & WASM 指南', transcript);
+
+    const hits = await searchKnowledgeChunks('memory safety');
+
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.documentId).toBe('doc_youtube:rust101');
+  });
+
+  it('excludes a chunk whose document has a different Source owner', async () => {
+    const document = {
+      id: 'doc_owned-by-source-a',
+      sourceId: 'source-a',
+      videoKey: 'youtube:owned-by-source-a',
+      title: 'Owned by source A',
+      cuesCount: 1,
+      chunksCount: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'indexed' as const,
+    };
+    await dbPut(STORES.knowledgeDocuments, document);
+    await dbPut(STORES.knowledgeChunks, {
+      id: 'doc_owned-by-source-a_chunk_0',
+      documentId: document.id,
+      sourceId: 'source-b',
+      videoKey: document.videoKey,
+      videoTitle: document.title,
+      chunkIndex: 0,
+      content: 'ownership mismatch marker',
+      fromMs: 0,
+      toMs: 1000,
+      cueIndices: [0],
+    });
+
+    expect(await searchKnowledgeChunks('ownership mismatch marker')).toEqual([]);
+  });
+
+  it('excludes source-less chunks and chunks without canonical live membership', async () => {
+    const orphanDocument = {
+      id: 'doc_orphan-source',
+      sourceId: 'missing-source',
+      videoKey: 'youtube:orphan-source',
+      title: 'Orphan source',
+      cuesCount: 1,
+      chunksCount: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'indexed' as const,
+    };
+    await dbPut(STORES.knowledgeDocuments, orphanDocument);
+    await dbPut(STORES.knowledgeChunks, {
+      id: 'doc_orphan-source_chunk_0',
+      documentId: orphanDocument.id,
+      sourceId: orphanDocument.sourceId,
+      videoKey: orphanDocument.videoKey,
+      videoTitle: orphanDocument.title,
+      chunkIndex: 0,
+      content: 'orphan source marker',
+      fromMs: 0,
+      toMs: 1000,
+      cueIndices: [0],
+    });
+
+    const danglingSource: Source = {
+      id: 'source:dangling',
+      type: 'video',
+      canonicalKey: 'video:dangling',
+      title: 'Dangling source',
+      url: 'https://example.test/dangling',
+      video: { tid: 'youtube', vid: 'dangling' },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    await dbPut(STORES.sources, danglingSource);
+    const danglingDocument = {
+      ...orphanDocument,
+      id: 'doc_dangling-source',
+      sourceId: danglingSource.id,
+      videoKey: 'youtube:dangling',
+    };
+    await dbPut(STORES.knowledgeDocuments, danglingDocument);
+    await dbPut(STORES.knowledgeChunks, {
+      id: 'doc_dangling-source_chunk_0',
+      documentId: danglingDocument.id,
+      sourceId: danglingSource.id,
+      videoKey: danglingDocument.videoKey,
+      videoTitle: danglingDocument.title,
+      chunkIndex: 0,
+      content: 'dangling membership marker',
+      fromMs: 0,
+      toMs: 1000,
+      cueIndices: [0],
+    });
+    await dbPut(STORES.projectSources, {
+      id: 'not-the-canonical-id',
+      projectId: 'knowledge-test-project',
+      sourceId: danglingSource.id,
+      addedAt: 1,
+    });
+
+    expect(await searchKnowledgeChunks('orphan source marker')).toEqual([]);
+    expect(await searchKnowledgeChunks('dangling membership marker')).toEqual([]);
+  });
+
+  it('skips malformed chunks without failing global search', async () => {
+    await dbPut(STORES.knowledgeChunks, {
+      id: 'malformed-chunk',
+      documentId: 'missing-document',
+      sourceId: 'source:video:youtube:rust101',
+      content: 42,
+    });
+    await indexVideoTranscript(video, 'Rust & WASM 指南', transcript);
+
+    await expect(searchKnowledgeChunks('memory safety')).resolves.toHaveLength(1);
+  });
+
+  it('does not let the compatibility wrapper create unowned knowledge', async () => {
+    await clearKnowledgeBase();
+    await expect(indexVideoTranscript(
+      { tid: 'youtube', vid: 'missing-source' },
+      'Unowned',
+      { ...transcript, vid: 'missing-source' },
+    )).rejects.toThrow('Source not found');
+    expect(await dbGetAll(STORES.knowledgeDocuments)).toEqual([]);
+    expect(await dbGetAll(STORES.knowledgeChunks)).toEqual([]);
+  });
+
+  it('records source-owned failures with the persisted Source id', async () => {
+    const source = {
+      id: 'source:video:youtube:rust101', type: 'video' as const,
+      canonicalKey: 'video:youtube:rust101', title: 'Failure source',
+      url: 'https://youtube.com/watch?v=rust101', video,
+      createdAt: 1, updatedAt: 1,
+    };
+    const doc = await recordSourceKnowledgeFailure(source, new Error('index failed'), 'v-failure');
+    expect(doc.status).toBe('failed');
+    expect(doc.sourceId).toBe(source.id);
+    expect((await getKnowledgeDocument(doc.id))?.sourceId).toBe(source.id);
+  });
+
+  it('rejects a caller Source whose transcript does not match the persisted Source without writing', async () => {
+    const mismatchedPersistedSource: Source = {
+      id: 'source:video:youtube:rust101',
+      type: 'video',
+      canonicalKey: 'video:youtube:other-video',
+      title: 'Mismatched persisted source',
+      url: 'https://example.test/other-video',
+      video: { tid: 'youtube', vid: 'other-video' },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    await dbPut(STORES.sources, mismatchedPersistedSource);
+    const callerSource = { ...mismatchedPersistedSource, title: 'Caller metadata must not win' };
+
+    await expect(indexSourceTranscript(callerSource, transcript))
+      .rejects.toThrow('does not match transcript');
+    expect(await dbGetAll(STORES.knowledgeDocuments)).toEqual([]);
+    expect(await dbGetAll(STORES.knowledgeChunks)).toEqual([]);
+  });
+
+  it('rejects source failure when the indexed document belongs to another Source', async () => {
+    const otherSource: Source = {
+      id: 'source:video:youtube:other-owner',
+      type: 'video',
+      canonicalKey: 'video:youtube:other-owner',
+      title: 'Other owner',
+      url: 'https://example.test/other-owner',
+      video: { tid: 'youtube', vid: 'other-owner' },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    await dbPut(STORES.sources, otherSource);
+    await dbPut(STORES.projectSources, {
+      id: 'knowledge-test-project:source:video:youtube:other-owner',
+      projectId: 'knowledge-test-project',
+      sourceId: otherSource.id,
+      addedAt: 1,
+    });
+    const conflictingDocument = {
+      id: 'doc_youtube:rust101',
+      sourceId: otherSource.id,
+      videoKey: 'youtube:rust101',
+      title: 'Other owner document',
+      url: otherSource.url,
+      cuesCount: 1,
+      chunksCount: 0,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'indexed' as const,
+      transcriptVersion: 'original',
+    };
+    await dbPut(STORES.knowledgeDocuments, conflictingDocument);
+
+    const source: Source = {
+      id: 'source:video:youtube:rust101',
+      type: 'video',
+      canonicalKey: 'video:youtube:rust101',
+      title: 'Rust source',
+      url: 'https://youtube.com/watch?v=rust101',
+      video,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    await expect(recordSourceKnowledgeFailure(source, new Error('failed'), 'attempted'))
+      .rejects.toThrow('owned by a different Source');
+    expect(await getKnowledgeDocument(conflictingDocument.id)).toEqual(conflictingDocument);
+  });
+
+  it('rejects indexing when the existing document and chunks belong to another Source', async () => {
+    const sourceB: Source = {
+      id: 'source:video:youtube:rust101:source-b',
+      type: 'video',
+      canonicalKey: 'video:youtube:rust101',
+      title: 'Source B',
+      url: 'https://youtube.com/watch?v=rust101',
+      video,
+      createdAt: 2,
+      updatedAt: 2,
+    };
+    await dbClear(STORES.sources);
+    await dbPut(STORES.sources, sourceB);
+    await dbClear(STORES.projectSources);
+    await dbPut(STORES.projectSources, {
+      id: `knowledge-test-project:${sourceB.id}`,
+      projectId: 'knowledge-test-project',
+      sourceId: sourceB.id,
+      addedAt: 2,
+    });
+
+    try {
+      const foreignDocument = {
+        id: 'doc_youtube:rust101',
+        sourceId: 'source-a',
+        videoKey: 'youtube:rust101',
+        title: 'Source A document',
+        url: 'https://example.test/source-a',
+        cuesCount: 1,
+        chunksCount: 1,
+        createdAt: 1,
+        updatedAt: 1,
+        status: 'indexed' as const,
+        transcriptVersion: 'source-a-version',
+      };
+      const foreignChunk = {
+        id: `${foreignDocument.id}_chunk_0`,
+        documentId: foreignDocument.id,
+        sourceId: 'source-a',
+        videoKey: 'youtube:rust101',
+        videoTitle: 'Source A document',
+        chunkIndex: 0,
+        content: 'Source A transcript content',
+        fromMs: 0,
+        toMs: 1000,
+        cueIndices: [0],
+      };
+      await dbPut(STORES.knowledgeDocuments, foreignDocument);
+      await dbPut(STORES.knowledgeChunks, foreignChunk);
+
+      await expect(indexSourceTranscript(sourceB, transcript))
+        .rejects.toThrow('owned by a different Source');
+      expect(await getKnowledgeDocument(foreignDocument.id)).toEqual(foreignDocument);
+      expect(await dbGetAll(STORES.knowledgeChunks)).toEqual([foreignChunk]);
+    } finally {
+      await dbClear(STORES.sources);
+      await dbPut(STORES.sources, {
+        id: 'source:video:youtube:rust101',
+        type: 'video' as const,
+        canonicalKey: 'video:youtube:rust101',
+        title: 'Persisted Rust Tutorial',
+        url: 'https://youtube.com/watch?v=rust101',
+        video,
+        createdAt: 1,
+        updatedAt: 1,
+      });
+      await dbClear(STORES.projectSources);
+      await dbPut(STORES.projectSources, {
+        id: 'knowledge-test-project:source:video:youtube:rust101',
+        projectId: 'knowledge-test-project',
+        sourceId: 'source:video:youtube:rust101',
+        addedAt: 1,
+      });
+    }
+  });
+
+  it('rejects a foreign chunk occupying a generated id without writing the target document', async () => {
+    const foreignChunk = {
+      id: 'doc_youtube:rust101_chunk_0',
+      documentId: 'doc_foreign-video',
+      sourceId: 'source:foreign-video',
+      videoKey: 'youtube:foreign-video',
+      videoTitle: 'Foreign video',
+      chunkIndex: 0,
+      content: 'Foreign chunk must remain untouched',
+      fromMs: 10,
+      toMs: 20,
+      cueIndices: [7],
+    };
+    await dbPut(STORES.knowledgeChunks, foreignChunk);
+
+    const source: Source = {
+      id: 'source:video:youtube:rust101',
+      type: 'video',
+      canonicalKey: 'video:youtube:rust101',
+      title: 'Rust source',
+      url: 'https://youtube.com/watch?v=rust101',
+      video,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    await expect(indexSourceTranscript(source, transcript))
+      .rejects.toThrow('not owned by Source');
+    expect(await getKnowledgeDocument('doc_youtube:rust101')).toBeNull();
+    expect(await getKnowledgeChunk(foreignChunk.id)).toEqual(foreignChunk);
+  });
+
+  it('rejects the compatibility wrapper when video and transcript identities differ', async () => {
+    await expect(indexVideoTranscript(
+      { tid: 'youtube', vid: 'different-video' },
+      'Wrong video',
+      transcript,
+    )).rejects.toThrow('does not match transcript identity');
+    expect(await dbGetAll(STORES.knowledgeDocuments)).toEqual([]);
+    expect(await dbGetAll(STORES.knowledgeChunks)).toEqual([]);
+  });
+
+  it('rejects source indexing when the Source has no ProjectSource membership', async () => {
+    const { dbClear } = await import('../db');
+    const { indexSourceTranscript } = await import('./knowledge');
+    await dbClear(STORES.projectSources);
+    const source = {
+      id: 'source:video:youtube:rust101', type: 'video' as const,
+      canonicalKey: 'video:youtube:rust101', title: 'Unattached',
+      url: 'https://youtube.com/watch?v=rust101', video,
+      createdAt: 1, updatedAt: 1,
+    };
+    await expect(indexSourceTranscript(source, transcript)).rejects.toThrow('not attached to a Project');
+    expect(await dbGetAll(STORES.knowledgeDocuments)).toEqual([]);
+    expect(await dbGetAll(STORES.knowledgeChunks)).toEqual([]);
+  });
+
+  it('does not authorize source-owned indexing or failure writes through a noncanonical membership id', async () => {
+    await dbClear(STORES.projectSources);
+    await dbPut(STORES.projectSources, {
+      id: 'not-the-canonical-id',
+      projectId: 'knowledge-test-project',
+      sourceId: 'source:video:youtube:rust101',
+      addedAt: 1,
+    });
+
+    const source: Source = {
+      id: 'source:video:youtube:rust101',
+      type: 'video',
+      canonicalKey: 'video:youtube:rust101',
+      title: 'Rust source',
+      url: 'https://youtube.com/watch?v=rust101',
+      video,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    await expect(indexSourceTranscript(source, transcript)).rejects.toThrow('not attached to a Project');
+    await expect(recordSourceKnowledgeFailure(source, new Error('index failed')))
+      .rejects.toThrow('not attached to a Project');
+    expect(await dbGetAll(STORES.knowledgeDocuments)).toEqual([]);
+    expect(await dbGetAll(STORES.knowledgeChunks)).toEqual([]);
+  });
+
+  it('keeps a fully valid legacy Source with an empty URL searchable', async () => {
+    const legacySource: Source = {
+      id: 'source:video:youtube:legacy-empty-url',
+      type: 'video',
+      canonicalKey: 'video:youtube:legacy-empty-url',
+      title: 'Legacy source',
+      url: '',
+      video: { tid: 'youtube', vid: 'legacy-empty-url' },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const document = {
+      id: 'doc_youtube:legacy-empty-url',
+      sourceId: legacySource.id,
+      videoKey: 'youtube:legacy-empty-url',
+      title: legacySource.title,
+      url: '',
+      cuesCount: 1,
+      chunksCount: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'indexed' as const,
+    };
+    const chunk = {
+      id: `${document.id}_chunk_0`,
+      documentId: document.id,
+      sourceId: legacySource.id,
+      videoKey: document.videoKey,
+      videoTitle: document.title,
+      chunkIndex: 0,
+      content: 'legacy empty URL searchable marker',
+      fromMs: 0,
+      toMs: 1000,
+      cueIndices: [0],
+    };
+
+    await dbPut(STORES.sources, legacySource);
+    await dbPut(STORES.knowledgeDocuments, document);
+    await dbPut(STORES.knowledgeChunks, chunk);
+    await dbPut(STORES.projectSources, {
+      id: `knowledge-test-project:${legacySource.id}`,
+      projectId: 'knowledge-test-project',
+      sourceId: legacySource.id,
+      addedAt: 1,
+    });
+
+    const hits = await searchKnowledgeChunks('legacy empty URL searchable marker');
+
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({
+      documentId: document.id,
+      sourceId: legacySource.id,
+    });
   });
 
   it('deletes document and its chunks', async () => {

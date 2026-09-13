@@ -122,9 +122,14 @@ function openDatabase(): Promise<IDBDatabase> {
           resolve(db);
         },
         (error: unknown) => {
+          // Schema creation is independent from data repair. Keep the v3
+          // connection usable when a migration aborts; the marker remains
+          // old because migration transactions are atomic, so a later fresh
+          // open can retry without a tight retry loop here.
+          console.error('Data migration failed; opening the v3 database without marking it complete', error);
+          database = db;
           opening = null;
-          db.close();
-          reject(error);
+          resolve(db);
         },
       );
     };

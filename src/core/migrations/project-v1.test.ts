@@ -119,6 +119,22 @@ function readAllFromStore(db: IDBDatabase, storeName: string): Promise<unknown[]
   });
 }
 
+async function clearLegacyKnowledge(): Promise<void> {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error('Unable to reopen database'));
+  });
+  const transaction = db.transaction([STORES.knowledgeDocuments, STORES.knowledgeChunks], 'readwrite');
+  transaction.objectStore(STORES.knowledgeDocuments).clear();
+  transaction.objectStore(STORES.knowledgeChunks).clear();
+  await new Promise<void>((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error ?? new Error('Unable to clear legacy knowledge'));
+  });
+  db.close();
+}
+
 async function readLegacyRows(): Promise<LegacyRows> {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
@@ -148,6 +164,34 @@ async function readMigrationMarker(): Promise<unknown> {
   const rows = await readAllFromStore(db, STORES.meta);
   db.close();
   return rows.find((row) => (row as { id?: string }).id === DATA_MIGRATION_META_KEY);
+}
+
+async function seedKnowledge(
+  documents: unknown[],
+  chunks: unknown[] = [],
+  sources: unknown[] = [],
+  projectSources: unknown[] = [],
+  projects: unknown[] = [],
+): Promise<void> {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error('Unable to reopen database'));
+  });
+  const transaction = db.transaction(
+    [STORES.knowledgeDocuments, STORES.knowledgeChunks, STORES.sources, STORES.projectSources, STORES.projects],
+    'readwrite',
+  );
+  for (const document of documents) transaction.objectStore(STORES.knowledgeDocuments).put(document);
+  for (const chunk of chunks) transaction.objectStore(STORES.knowledgeChunks).put(chunk);
+  for (const source of sources) transaction.objectStore(STORES.sources).put(source);
+  for (const projectSource of projectSources) transaction.objectStore(STORES.projectSources).put(projectSource);
+  for (const project of projects) transaction.objectStore(STORES.projects).put(project);
+  await new Promise<void>((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error ?? new Error('Unable to seed knowledge'));
+  });
+  db.close();
 }
 
 describe('v2 to v3 data migration retry behavior', () => {
@@ -189,7 +233,10 @@ describe('v2 to v3 data migration retry behavior', () => {
     upgradedDb.close();
 
     expect(await readMigrationMarker()).toBeUndefined();
-    expect(await readLegacyRows()).toEqual(beforeRows);
+    const abortedRows = await readLegacyRows();
+    expect(JSON.parse(abortedRows.conversations!)).toEqual(JSON.parse(beforeRows.conversations!));
+    expect(JSON.parse(abortedRows.messages!)).toEqual(JSON.parse(beforeRows.messages!));
+    expect(JSON.parse(abortedRows.transcripts!)).toEqual(JSON.parse(beforeRows.transcripts!));
 
     const reopenedDb = await upgradeSchemaToV3();
     await runDataMigrations(reopenedDb);
@@ -199,6 +246,577 @@ describe('v2 to v3 data migration retry behavior', () => {
       id: DATA_MIGRATION_META_KEY,
       value: PROJECT_DATA_MIGRATION_VERSION,
     });
-    expect(await readLegacyRows()).toEqual(beforeRows);
+    const migratedRows = await readLegacyRows();
+    expect(JSON.parse(migratedRows.conversations!)).toEqual(JSON.parse(beforeRows.conversations!));
+    expect(JSON.parse(migratedRows.messages!)).toEqual(JSON.parse(beforeRows.messages!));
+    expect(JSON.parse(migratedRows.transcripts!)).toEqual(JSON.parse(beforeRows.transcripts!));
+    expect(JSON.parse(migratedRows.knowledgeDocuments!)).toEqual([
+      {
+        id: 'legacy-document',
+        videoKey: 'youtube:legacy',
+        title: 'Legacy knowledge',
+        sourceId: 'source:video:youtube:legacy',
+      },
+    ]);
+    expect(JSON.parse(migratedRows.knowledgeChunks!)).toEqual([
+      {
+        id: 'legacy-chunk',
+        documentId: 'legacy-document',
+        content: 'verbatim knowledge',
+        sourceId: 'source:video:youtube:legacy',
+        videoKey: 'youtube:legacy',
+      },
+    ]);
+  });
+
+  it('creates one deterministic legacy Project, Source, and membership and is idempotent', async () => {
+    await createLegacyV2Database();
+    const db = await upgradeSchemaToV3();
+    await runDataMigrations(db);
+    const first = {
+      projects: await readAllFromStore(db, STORES.projects),
+      sources: await readAllFromStore(db, STORES.sources),
+      projectSources: await readAllFromStore(db, STORES.projectSources),
+      documents: await readAllFromStore(db, STORES.knowledgeDocuments),
+      chunks: await readAllFromStore(db, STORES.knowledgeChunks),
+    };
+    await runDataMigrations(db);
+    const second = {
+      projects: await readAllFromStore(db, STORES.projects),
+      sources: await readAllFromStore(db, STORES.sources),
+      projectSources: await readAllFromStore(db, STORES.projectSources),
+      documents: await readAllFromStore(db, STORES.knowledgeDocuments),
+      chunks: await readAllFromStore(db, STORES.knowledgeChunks),
+    };
+    db.close();
+
+    expect(first.projects).toHaveLength(1);
+    expect(first.projects[0]).toMatchObject({ id: 'system:legacy-knowledge', name: '已有知识库' });
+    expect(first.sources).toEqual([
+      expect.objectContaining({
+        id: 'source:video:youtube:legacy',
+        canonicalKey: 'video:youtube:legacy',
+        title: 'Legacy knowledge',
+        url: '',
+      }),
+    ]);
+    expect(first.projectSources).toEqual([
+      expect.objectContaining({
+        id: 'system:legacy-knowledge:source:video:youtube:legacy',
+        projectId: 'system:legacy-knowledge',
+        sourceId: 'source:video:youtube:legacy',
+      }),
+    ]);
+    expect(first.documents).toEqual([
+      expect.objectContaining({ id: 'legacy-document', sourceId: 'source:video:youtube:legacy' }),
+    ]);
+    expect(first.chunks).toEqual([
+      expect.objectContaining({ id: 'legacy-chunk', content: 'verbatim knowledge', sourceId: 'source:video:youtube:legacy' }),
+    ]);
+    expect(second).toEqual(first);
+  });
+
+  it('aborts P2 after P1 commits, then retries P2 on reopen without duplicates', async () => {
+    await createLegacyV2Database();
+    const db = await upgradeSchemaToV3();
+    const originalTransaction = IDBDatabase.prototype.transaction;
+    const transactionSpy = vi.spyOn(IDBDatabase.prototype, 'transaction');
+    let migrationTransactions = 0;
+    transactionSpy.mockImplementation((storeNames, mode, options) => {
+      const names = typeof storeNames === 'string' ? [storeNames] : Array.from(storeNames);
+      const isMigrationTransaction = mode === 'readwrite' && names.length === Object.values(STORES).length;
+      const transaction = originalTransaction.call(db, storeNames, mode, options);
+      if (isMigrationTransaction && ++migrationTransactions === 2) transaction.abort();
+      return transaction;
+    });
+
+    await expect(runDataMigrations(db)).rejects.toBeDefined();
+    transactionSpy.mockRestore();
+    db.close();
+
+    expect(await readMigrationMarker()).toEqual({ id: DATA_MIGRATION_META_KEY, value: 1 });
+    const retryDb = await upgradeSchemaToV3();
+    await runDataMigrations(retryDb);
+    expect(await readMigrationMarker()).toEqual({
+      id: DATA_MIGRATION_META_KEY,
+      value: PROJECT_DATA_MIGRATION_VERSION,
+    });
+    expect(await readAllFromStore(retryDb, STORES.projects)).toHaveLength(1);
+    expect(await readAllFromStore(retryDb, STORES.sources)).toHaveLength(1);
+    expect(await readAllFromStore(retryDb, STORES.projectSources)).toHaveLength(1);
+    retryDb.close();
+  });
+
+  it('does not create the system Project when there is no legacy Knowledge', async () => {
+    await createLegacyV2Database();
+    const db = await upgradeSchemaToV3();
+    const transaction = db.transaction([STORES.knowledgeDocuments, STORES.knowledgeChunks], 'readwrite');
+    transaction.objectStore(STORES.knowledgeDocuments).clear();
+    transaction.objectStore(STORES.knowledgeChunks).clear();
+    await new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error ?? new Error('Unable to clear legacy knowledge'));
+    });
+    await runDataMigrations(db);
+    expect(await readAllFromStore(db, STORES.projects)).toEqual([]);
+    expect(await readAllFromStore(db, STORES.sources)).toEqual([]);
+    expect(await readAllFromStore(db, STORES.projectSources)).toEqual([]);
+    db.close();
+  });
+
+  it.each([
+    ['blank sourceId', '   '],
+    ['dangling sourceId', 'source:video:youtube:missing'],
+  ])('repairs a %s and mismatching chunks', async (_label, sourceId) => {
+    await createLegacyV2Database();
+    const db = await upgradeSchemaToV3();
+    db.close();
+    await seedKnowledge(
+      [{ id: 'repair-document', videoKey: 'youtube:repair', title: 'Repair me', sourceId }],
+      [{ id: 'repair-chunk', documentId: 'repair-document', content: 'keep me', sourceId: 'other-source' }],
+    );
+
+    const reopenedDb = await upgradeSchemaToV3();
+    await runDataMigrations(reopenedDb);
+    expect((await readAllFromStore(reopenedDb, STORES.knowledgeDocuments)).find(
+      (row) => (row as { id?: string }).id === 'repair-document',
+    )).toEqual(expect.objectContaining({ sourceId: 'source:video:youtube:repair' }));
+    expect((await readAllFromStore(reopenedDb, STORES.knowledgeChunks)).find(
+      (row) => (row as { id?: string }).id === 'repair-chunk',
+    )).toEqual(expect.objectContaining({ sourceId: 'source:video:youtube:repair' }));
+    expect(await readMigrationMarker()).toEqual({
+      id: DATA_MIGRATION_META_KEY,
+      value: PROJECT_DATA_MIGRATION_VERSION,
+    });
+    reopenedDb.close();
+  });
+
+  it('repairs an existing source when its membership is missing, and reuses the canonical source', async () => {
+    await createLegacyV2Database();
+    const db = await upgradeSchemaToV3();
+    db.close();
+    await seedKnowledge(
+      [{ id: 'membership-document', videoKey: 'youtube:membership', title: 'Membership repair', sourceId: 'old-source' }],
+      [{ id: 'membership-chunk', documentId: 'membership-document', content: 'keep me', sourceId: 'old-source' }],
+      [
+        {
+          id: 'canonical-source',
+          type: 'video',
+          canonicalKey: 'video:youtube:membership',
+          title: 'Canonical source',
+          url: 'https://example.test/video',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    );
+
+    const reopenedDb = await upgradeSchemaToV3();
+    await runDataMigrations(reopenedDb);
+    expect((await readAllFromStore(reopenedDb, STORES.sources)).find(
+      (row) => (row as { id?: string }).id === 'canonical-source',
+    )).toEqual(expect.objectContaining({ canonicalKey: 'video:youtube:membership' }));
+    expect((await readAllFromStore(reopenedDb, STORES.projectSources)).find(
+      (row) => (row as { sourceId?: string }).sourceId === 'canonical-source',
+    )).toEqual(expect.objectContaining({ projectId: 'system:legacy-knowledge' }));
+    expect((await readAllFromStore(reopenedDb, STORES.knowledgeDocuments)).find(
+      (row) => (row as { id?: string }).id === 'membership-document',
+    )).toEqual(expect.objectContaining({ sourceId: 'canonical-source' }));
+    expect((await readAllFromStore(reopenedDb, STORES.knowledgeChunks)).find(
+      (row) => (row as { id?: string }).id === 'membership-chunk',
+    )).toEqual(expect.objectContaining({ sourceId: 'canonical-source' }));
+    reopenedDb.close();
+  });
+
+  it('repairs an existing wrong/no-video source in place while preserving its identity and metadata', async () => {
+    await createLegacyV2Database();
+    const db = await upgradeSchemaToV3();
+    db.close();
+    await clearLegacyKnowledge();
+    await seedKnowledge(
+      [{ id: 'source-repair-document', videoKey: 'youtube:source-repair', title: 'Document title', sourceId: 'existing-source' }],
+      [],
+      [{
+        id: 'existing-source',
+        type: 'note',
+        canonicalKey: 'video:youtube:source-repair',
+        title: 'Meaningful source title',
+        url: 'https://example.test/existing',
+        createdAt: 7,
+        updatedAt: 8,
+      }],
+    );
+
+    const reopenedDb = await upgradeSchemaToV3();
+    await runDataMigrations(reopenedDb);
+    expect((await readAllFromStore(reopenedDb, STORES.sources)).find(
+      (row) => (row as { id?: string }).id === 'existing-source',
+    )).toEqual(expect.objectContaining({
+        id: 'existing-source',
+        type: 'video',
+        canonicalKey: 'video:youtube:source-repair',
+        title: 'Meaningful source title',
+        url: 'https://example.test/existing',
+        video: { tid: 'youtube', vid: 'source-repair' },
+      }));
+    reopenedDb.close();
+  });
+
+  it('repairs a canonical occupant with wrong canonical/video identity in place', async () => {
+    await createLegacyV2Database();
+    const db = await upgradeSchemaToV3();
+    db.close();
+    await clearLegacyKnowledge();
+    await seedKnowledge(
+      [{ id: 'canonical-repair-document', videoKey: 'youtube:canonical-repair', title: 'Canonical repair', sourceId: 'canonical-occupant' }],
+      [],
+      [{
+        id: 'canonical-occupant',
+        type: 'video',
+        canonicalKey: 'video:youtube:canonical-repair',
+        title: 'Keep this title',
+        url: 'https://example.test/canonical',
+        video: { tid: 'vimeo', vid: 'wrong' },
+        createdAt: 11,
+        updatedAt: 12,
+      }],
+    );
+
+    const reopenedDb = await upgradeSchemaToV3();
+    await runDataMigrations(reopenedDb);
+    expect(await readAllFromStore(reopenedDb, STORES.sources)).toEqual([
+      expect.objectContaining({
+        id: 'canonical-occupant',
+        canonicalKey: 'video:youtube:canonical-repair',
+        video: { tid: 'youtube', vid: 'canonical-repair' },
+      }),
+    ]);
+    expect(await readAllFromStore(reopenedDb, STORES.sources)).toHaveLength(1);
+    reopenedDb.close();
+  });
+
+  it('ignores dangling ProjectSource ownership and creates a valid legacy membership', async () => {
+    await createLegacyV2Database();
+    const db = await upgradeSchemaToV3();
+    db.close();
+    await clearLegacyKnowledge();
+    await seedKnowledge(
+      [{ id: 'dangling-membership-document', videoKey: 'youtube:dangling-membership', sourceId: 'dangling-source' }],
+      [],
+      [{
+        id: 'dangling-source',
+        type: 'video',
+        canonicalKey: 'video:youtube:dangling-membership',
+        title: 'Dangling source',
+        url: '',
+        video: { tid: 'youtube', vid: 'dangling-membership' },
+        createdAt: 1,
+        updatedAt: 1,
+      }],
+      [{ id: 'missing-project:dangling-source', projectId: 'missing-project', sourceId: 'dangling-source', addedAt: 1 }],
+    );
+
+    const reopenedDb = await upgradeSchemaToV3();
+    await runDataMigrations(reopenedDb);
+    expect(await readAllFromStore(reopenedDb, STORES.projects)).toEqual([
+      expect.objectContaining({ id: 'system:legacy-knowledge' }),
+    ]);
+    expect((await readAllFromStore(reopenedDb, STORES.projectSources)).filter(
+      (row) => (row as { sourceId?: string }).sourceId === 'dangling-source',
+    )).toEqual([
+      expect.objectContaining({ projectId: 'system:legacy-knowledge', sourceId: 'dangling-source' }),
+    ]);
+    reopenedDb.close();
+  });
+
+  it('normalizes trailing legacy video ids across source, document, and chunks', async () => {
+    await createLegacyV2Database();
+    const db = await upgradeSchemaToV3();
+    db.close();
+    await clearLegacyKnowledge();
+    await seedKnowledge(
+      [{ id: 'trailing-document', videoKey: 'youtube:trailing-id  ', title: 'Trailing id' }],
+      [{ id: 'trailing-chunk', documentId: 'trailing-document', content: 'preserve' }],
+    );
+
+    const reopenedDb = await upgradeSchemaToV3();
+    await runDataMigrations(reopenedDb);
+    expect(await readAllFromStore(reopenedDb, STORES.sources)).toEqual([
+      expect.objectContaining({
+        id: 'source:video:youtube:trailing-id',
+        canonicalKey: 'video:youtube:trailing-id',
+        video: { tid: 'youtube', vid: 'trailing-id' },
+      }),
+    ]);
+    expect(await readAllFromStore(reopenedDb, STORES.knowledgeDocuments)).toEqual([
+      expect.objectContaining({ id: 'trailing-document', videoKey: 'youtube:trailing-id' }),
+    ]);
+    expect(await readAllFromStore(reopenedDb, STORES.knowledgeChunks)).toEqual([
+      expect.objectContaining({ id: 'trailing-chunk', videoKey: 'youtube:trailing-id' }),
+    ]);
+    reopenedDb.close();
+  });
+
+  it('removes a malformed canonical occupant and creates a valid replacement', async () => {
+    await createLegacyV2Database();
+    const db = await upgradeSchemaToV3();
+    db.close();
+    await clearLegacyKnowledge();
+    await seedKnowledge(
+      [{ id: 'malformed-occupant-document', videoKey: 'youtube:recoverable', title: 'Recoverable' }],
+      [],
+      [{ id: '   ', type: 'video', canonicalKey: 'video:youtube:recoverable', title: 'Malformed', url: '' }],
+    );
+
+    const reopenedDb = await upgradeSchemaToV3();
+    await runDataMigrations(reopenedDb);
+    expect(await readAllFromStore(reopenedDb, STORES.sources)).toEqual([
+      expect.objectContaining({
+        id: 'source:video:youtube:recoverable',
+        canonicalKey: 'video:youtube:recoverable',
+        video: { tid: 'youtube', vid: 'recoverable' },
+      }),
+    ]);
+    expect(await readAllFromStore(reopenedDb, STORES.knowledgeDocuments)).toEqual([
+      expect.objectContaining({ sourceId: 'source:video:youtube:recoverable' }),
+    ]);
+    expect(await readMigrationMarker()).toEqual({
+      id: DATA_MIGRATION_META_KEY,
+      value: PROJECT_DATA_MIGRATION_VERSION,
+    });
+    reopenedDb.close();
+  });
+
+  it('does not treat an arbitrary membership key as real ownership', async () => {
+    await createLegacyV2Database();
+    const db = await upgradeSchemaToV3();
+    db.close();
+    await clearLegacyKnowledge();
+    await seedKnowledge(
+      [{ id: 'arbitrary-membership-document', videoKey: 'youtube:arbitrary-membership', sourceId: 'arbitrary-source' }],
+      [],
+      [{
+        id: 'arbitrary-source',
+        type: 'video',
+        canonicalKey: 'video:youtube:arbitrary-membership',
+        title: 'Arbitrary membership',
+        url: '',
+        video: { tid: 'youtube', vid: 'arbitrary-membership' },
+      }],
+      [{ id: 'not-canonical', projectId: 'real-project', sourceId: 'arbitrary-source' }],
+      [{ id: 'real-project', name: 'Real project', createdAt: 1, updatedAt: 1 }],
+    );
+
+    const reopenedDb = await upgradeSchemaToV3();
+    await runDataMigrations(reopenedDb);
+    expect(await readAllFromStore(reopenedDb, STORES.projects)).toEqual([
+      expect.objectContaining({ id: 'real-project' }),
+      expect.objectContaining({ id: 'system:legacy-knowledge' }),
+    ]);
+    expect(await readAllFromStore(reopenedDb, STORES.projectSources)).toEqual([
+      expect.objectContaining({
+        id: 'system:legacy-knowledge:arbitrary-source',
+        projectId: 'system:legacy-knowledge',
+        sourceId: 'arbitrary-source',
+      }),
+    ]);
+    reopenedDb.close();
+  });
+
+  it('repairs chunks for a source owned by a real Project and adds legacy ownership', async () => {
+    await createLegacyV2Database();
+    const db = await upgradeSchemaToV3();
+    db.close();
+    await clearLegacyKnowledge();
+    await seedKnowledge(
+      [{ id: 'real-project-document', videoKey: 'youtube:real-project', sourceId: 'real-project-source' }],
+      [{ id: 'real-project-chunk', documentId: 'real-project-document', content: 'preserve', sourceId: 'wrong-source' }],
+      [{
+        id: 'real-project-source',
+        type: 'video',
+        canonicalKey: 'video:youtube:real-project',
+        title: 'Real project source',
+        url: '',
+        video: { tid: 'youtube', vid: 'real-project' },
+        createdAt: 1,
+        updatedAt: 1,
+      }],
+      [{ id: 'real-project:real-project-source', projectId: 'real-project', sourceId: 'real-project-source', addedAt: 1 }],
+      [{ id: 'real-project', name: 'Real project', createdAt: 1, updatedAt: 1 }],
+    );
+
+    const reopenedDb = await upgradeSchemaToV3();
+    await runDataMigrations(reopenedDb);
+    expect(await readAllFromStore(reopenedDb, STORES.projects)).toEqual([
+      expect.objectContaining({ id: 'real-project' }),
+      expect.objectContaining({ id: 'system:legacy-knowledge' }),
+    ]);
+    expect((await readAllFromStore(reopenedDb, STORES.projectSources)).filter(
+      (row) => (row as { sourceId?: string }).sourceId === 'real-project-source',
+    )).toEqual(expect.arrayContaining([
+      expect.objectContaining({ projectId: 'real-project', sourceId: 'real-project-source' }),
+      expect.objectContaining({ projectId: 'system:legacy-knowledge', sourceId: 'real-project-source' }),
+    ]));
+    expect(await readAllFromStore(reopenedDb, STORES.knowledgeChunks)).toEqual([
+      expect.objectContaining({ id: 'real-project-chunk', sourceId: 'real-project-source' }),
+    ]);
+
+    const removeUserMembership = reopenedDb.transaction(STORES.projectSources, 'readwrite');
+    removeUserMembership.objectStore(STORES.projectSources).delete('real-project:real-project-source');
+    await new Promise<void>((resolve, reject) => {
+      removeUserMembership.oncomplete = () => resolve();
+      removeUserMembership.onerror = () => reject(removeUserMembership.error ?? new Error('Unable to remove user membership'));
+    });
+    expect(await readAllFromStore(reopenedDb, STORES.sources)).toEqual([
+      expect.objectContaining({ id: 'real-project-source' }),
+    ]);
+    expect(await readAllFromStore(reopenedDb, STORES.knowledgeDocuments)).toEqual([
+      expect.objectContaining({ sourceId: 'real-project-source' }),
+    ]);
+    expect(await readAllFromStore(reopenedDb, STORES.knowledgeChunks)).toEqual([
+      expect.objectContaining({ id: 'real-project-chunk', sourceId: 'real-project-source' }),
+    ]);
+    reopenedDb.close();
+  });
+
+  it('leaves malformed identity rows untouched while still marking valid rows migrated', async () => {
+    await createLegacyV2Database();
+    const db = await upgradeSchemaToV3();
+    db.close();
+    await seedKnowledge(
+      [
+        { id: 'malformed-document', title: 'No safe identity' },
+        { id: 'valid-document', videoKey: 'youtube:valid', title: 'Valid document' },
+      ],
+      [{ id: 'malformed-chunk', documentId: 'malformed-document', content: 'preserve me' }],
+    );
+
+    const reopenedDb = await upgradeSchemaToV3();
+    await runDataMigrations(reopenedDb);
+    expect((await readAllFromStore(reopenedDb, STORES.knowledgeDocuments)).find(
+      (row) => (row as { id?: string }).id === 'malformed-document',
+    )).toEqual(expect.objectContaining({ title: 'No safe identity' }));
+    expect((await readAllFromStore(reopenedDb, STORES.knowledgeDocuments)).find(
+      (row) => (row as { id?: string }).id === 'valid-document',
+    )).toEqual(expect.objectContaining({ sourceId: 'source:video:youtube:valid' }));
+    expect((await readAllFromStore(reopenedDb, STORES.knowledgeChunks)).find(
+      (row) => (row as { id?: string }).id === 'malformed-chunk',
+    )).toEqual(expect.objectContaining({ content: 'preserve me' }));
+    expect(await readMigrationMarker()).toEqual({
+      id: DATA_MIGRATION_META_KEY,
+      value: PROJECT_DATA_MIGRATION_VERSION,
+    });
+    reopenedDb.close();
+  });
+
+  it('does not retarget a fully identified source from another video', async () => {
+    await createLegacyV2Database();
+    const db = await upgradeSchemaToV3();
+    db.close();
+    await clearLegacyKnowledge();
+    await seedKnowledge(
+      [
+        { id: 'video-a-document', videoKey: 'youtube:video-a', sourceId: 'source-a' },
+        { id: 'video-b-document', videoKey: 'youtube:video-b', sourceId: 'source-a' },
+      ],
+      [
+        { id: 'video-a-chunk', documentId: 'video-a-document', content: 'A', sourceId: 'source-a' },
+        { id: 'video-b-chunk', documentId: 'video-b-document', content: 'B', sourceId: 'source-a' },
+      ],
+      [{
+        id: 'source-a',
+        type: 'video',
+        canonicalKey: 'video:youtube:video-a',
+        title: 'Video A',
+        url: 'https://example.test/a',
+        video: { tid: 'youtube', vid: 'video-a' },
+        createdAt: 1,
+        updatedAt: 1,
+      }],
+    );
+
+    const reopenedDb = await upgradeSchemaToV3();
+    await runDataMigrations(reopenedDb);
+    const sources = await readAllFromStore(reopenedDb, STORES.sources);
+    expect(sources).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'source-a', canonicalKey: 'video:youtube:video-a', video: { tid: 'youtube', vid: 'video-a' } }),
+      expect.objectContaining({ canonicalKey: 'video:youtube:video-b', video: { tid: 'youtube', vid: 'video-b' } }),
+    ]));
+    expect(sources).toHaveLength(2);
+    expect((await readAllFromStore(reopenedDb, STORES.knowledgeDocuments)).find(
+      (row) => (row as { id?: string }).id === 'video-a-document',
+    )).toEqual(expect.objectContaining({ sourceId: 'source-a' }));
+    const videoBDocument = (await readAllFromStore(reopenedDb, STORES.knowledgeDocuments)).find(
+      (row) => (row as { id?: string }).id === 'video-b-document',
+    ) as { sourceId?: string };
+    expect(videoBDocument.sourceId).not.toBe('source-a');
+    expect(await readAllFromStore(reopenedDb, STORES.projectSources)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ projectId: 'system:legacy-knowledge', sourceId: videoBDocument.sourceId }),
+    ]));
+    reopenedDb.close();
+  });
+
+  it('keeps a deterministic collision source untouched and uses a collision-safe target', async () => {
+    await createLegacyV2Database();
+    const db = await upgradeSchemaToV3();
+    db.close();
+    await clearLegacyKnowledge();
+    await seedKnowledge(
+      [{ id: 'collision-document', videoKey: 'youtube:collision', title: 'Collision document', sourceId: 'wrong-source' }],
+      [],
+      [{
+        id: 'source:video:youtube:collision',
+        type: 'video',
+        canonicalKey: 'video:youtube:other',
+        title: 'Other video',
+        url: 'https://example.test/other',
+        video: { tid: 'youtube', vid: 'other' },
+        createdAt: 1,
+        updatedAt: 1,
+      }],
+    );
+
+    const reopenedDb = await upgradeSchemaToV3();
+    await runDataMigrations(reopenedDb);
+    expect(await readAllFromStore(reopenedDb, STORES.sources)).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: 'source:video:youtube:collision',
+        canonicalKey: 'video:youtube:other',
+        video: { tid: 'youtube', vid: 'other' },
+      }),
+      expect.objectContaining({
+        id: 'source:video:youtube:collision:legacy-1',
+        canonicalKey: 'video:youtube:collision',
+        video: { tid: 'youtube', vid: 'collision' },
+      }),
+    ]));
+    expect((await readAllFromStore(reopenedDb, STORES.knowledgeDocuments)).find(
+      (row) => (row as { id?: string }).id === 'collision-document',
+    )).toEqual(expect.objectContaining({ sourceId: 'source:video:youtube:collision:legacy-1' }));
+    reopenedDb.close();
+  });
+
+  it('leaves an unsupported legacy platform untouched without creating migration ownership', async () => {
+    await createLegacyV2Database();
+    const db = await upgradeSchemaToV3();
+    db.close();
+    await clearLegacyKnowledge();
+    await seedKnowledge([
+      { id: 'unsupported-document', videoKey: 'vimeo:unsupported', title: 'Keep untouched' },
+    ], [{ id: 'unsupported-chunk', documentId: 'unsupported-document', content: 'Keep chunk' }]);
+
+    const reopenedDb = await upgradeSchemaToV3();
+    await runDataMigrations(reopenedDb);
+    expect(await readAllFromStore(reopenedDb, STORES.projects)).toEqual([]);
+    expect(await readAllFromStore(reopenedDb, STORES.sources)).toEqual([]);
+    expect(await readAllFromStore(reopenedDb, STORES.projectSources)).toEqual([]);
+    expect(await readAllFromStore(reopenedDb, STORES.knowledgeDocuments)).toEqual([
+      { id: 'unsupported-document', videoKey: 'vimeo:unsupported', title: 'Keep untouched' },
+    ]);
+    expect(await readMigrationMarker()).toEqual({
+      id: DATA_MIGRATION_META_KEY,
+      value: PROJECT_DATA_MIGRATION_VERSION,
+    });
+    reopenedDb.close();
   });
 });
