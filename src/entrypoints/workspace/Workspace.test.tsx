@@ -1,6 +1,7 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Source } from '@/core/domain';
+import type { MessageReference } from '@/core/references';
 import {
   CHAT_PORT,
   type ChatPortCommand,
@@ -288,6 +289,9 @@ describe('Workspace Entrypoint Component', () => {
           ports.push(p);
           return p as unknown as chrome.runtime.Port;
         }),
+      },
+      tabs: {
+        create: vi.fn(),
       },
       storage: {
         local: {
@@ -1362,5 +1366,335 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     expect(openOptionsPage).toHaveBeenCalledTimes(1);
+  });
+
+  /* ------------------------------------------------ P5C: Shared Message Rendering & Interaction */
+
+  it('P5C: workspace renders markdown, toggles reasoning, shows pending/waiting, and confirm tool calls answerConfirm', async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Workspace />);
+    });
+
+    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    await act(async () => {
+      c1Btn.props.onClick();
+    });
+
+    const textarea = renderer.root.findByProps({ 'data-testid': 'workspace-chat-textarea' });
+    act(() => {
+      textarea.props.onChange({ target: { value: '详细解释微服务架构设计' } });
+    });
+
+    const sendBtn = renderer.root.findByProps({ 'data-testid': 'chat-send-btn' });
+    await act(async () => {
+      sendBtn.props.onClick();
+    });
+
+    const port = ports[ports.length - 1]!;
+    expect(port).toBeDefined();
+
+    const sendCommands = port.postMessage.mock.calls
+      .map(([c]) => c as ChatPortCommand)
+      .filter((c) => c?.type === 'send');
+    expect(sendCommands).toHaveLength(1);
+    const cmd = sendCommands[0]!;
+
+    // 1. Pending / waiting state: when assistant message is pending with no text/reasoning/tools
+    const assistantBubbles = renderer.root.findAllByProps({ 'data-testid': 'assistant-message-bubble' });
+    const lastAssistant = assistantBubbles[assistantBubbles.length - 1]!;
+    const waitingIndicator = lastAssistant.findAllByProps({ 'data-testid': 'waiting-indicator' });
+    expect(waitingIndicator).toHaveLength(1);
+    expect(waitingIndicator[0]!.findAll((n) => n.children?.includes('正在思考…')).length).toBeGreaterThan(0);
+
+    // 2. Reasoning delta
+    await act(async () => {
+      port.emitMessage({
+        type: 'reasoning',
+        text: '第一步：分析分布式拆分原则；第二步：定义服务契约。',
+        sessionId: 'c-1',
+        turnId: cmd.turnId,
+      });
+    });
+
+    // Reasoning is visible; answering is false because text is still empty, so reasoning block is open
+    expect(lastAssistant.findAllByProps({ 'data-testid': 'reasoning-block' })).toHaveLength(1);
+    expect(lastAssistant.findAllByProps({ 'data-testid': 'reasoning-body' })).toHaveLength(1);
+    expect(
+      lastAssistant.findByProps({ 'data-testid': 'reasoning-body' }).children,
+    ).toContain('第一步：分析分布式拆分原则；第二步：定义服务契约。');
+
+    // 3. Text delta with Markdown formatting
+    await act(async () => {
+      port.emitMessage({
+        type: 'delta',
+        text: '### 核心设计原则\n\n- **高内聚低耦合**：每个服务独立自治\n- *容错机制*：降级与熔断',
+        sessionId: 'c-1',
+        turnId: cmd.turnId,
+      });
+    });
+
+    // Markdown elements should be rendered (not plain string)
+    const strongNodes = lastAssistant.findAll((n) => n.type === 'strong');
+    expect(strongNodes.length).toBeGreaterThan(0);
+    expect(strongNodes.some((n) => n.children?.includes('高内聚低耦合'))).toBe(true);
+
+    const h3Nodes = lastAssistant.findAll((n) => n.type === 'h3');
+    expect(h3Nodes.length).toBeGreaterThan(0);
+    expect(h3Nodes.some((n) => n.children?.includes('核心设计原则'))).toBe(true);
+
+    // Reasoning toggle: now that text is answering, by default reasoning is collapsed
+    expect(lastAssistant.findAllByProps({ 'data-testid': 'reasoning-body' })).toHaveLength(0);
+    const reasoningToggle = lastAssistant.findByProps({ 'data-testid': 'reasoning-toggle' });
+
+    // Click toggle to expand
+    act(() => {
+      reasoningToggle.props.onClick();
+    });
+    expect(lastAssistant.findAllByProps({ 'data-testid': 'reasoning-body' })).toHaveLength(1);
+
+    // Click toggle to collapse
+    act(() => {
+      reasoningToggle.props.onClick();
+    });
+    expect(lastAssistant.findAllByProps({ 'data-testid': 'reasoning-body' })).toHaveLength(0);
+
+    // 4. Tool call with confirm
+    await act(async () => {
+      port.emitMessage({
+        type: 'tool-start',
+        id: 'tool-confirm-123',
+        name: 'save_architecture_spec',
+        args: JSON.stringify({ specName: 'microservices.v1' }),
+        sessionId: 'c-1',
+        turnId: cmd.turnId,
+      });
+      port.emitMessage({
+        type: 'tool-confirm',
+        id: 'tool-confirm-123',
+        name: 'save_architecture_spec',
+        args: JSON.stringify({ specName: 'microservices.v1' }),
+        display: '保存架构规范',
+        write: true,
+        sessionId: 'c-1',
+        turnId: cmd.turnId,
+      });
+    });
+
+    const toolStep = lastAssistant.findByProps({ 'data-testid': 'tool-step' });
+    expect(toolStep).toBeDefined();
+    expect(toolStep.findAll((n) => n.children?.includes('保存架构规范')).length).toBeGreaterThan(0);
+    const allowBtn = lastAssistant.findByProps({ 'data-testid': 'tool-confirm-allow' });
+
+    // Click confirm "允许" button
+    await act(async () => {
+      allowBtn.props.onClick();
+    });
+
+    // Verify answerConfirm dispatched confirm message to port
+    const confirmCommands = port.postMessage.mock.calls
+      .map(([c]) => c as ChatPortCommand)
+      .filter((c) => c?.type === 'confirm');
+    expect(confirmCommands).toHaveLength(1);
+    expect(confirmCommands[0]).toMatchObject({
+      type: 'confirm',
+      id: 'tool-confirm-123',
+      ok: true,
+      sessionId: 'c-1',
+    });
+  });
+
+  it('P5C: workspace renders trusted references loaded from history AND real-time reference events', async () => {
+    const historicalRef: MessageReference = {
+      id: 'ref-hist-1',
+      sourceId: 'source:video:youtube:vid-1',
+      kind: 'video',
+      title: '分布式系统核心论述',
+      url: 'https://www.youtube.com/watch?v=vid-1',
+      fromMs: 40000,
+      toMs: 85000,
+    };
+
+    mockConversations.unshift({
+      id: 'c-with-refs',
+      title: '架构引用专项会话',
+      scope: 'global',
+      video: null,
+      videoKey: null,
+      projectIds: ['p-1'],
+      status: 'active',
+      createdAt: 60000,
+      updatedAt: 60000,
+    });
+
+    mockConversationMessages['c-with-refs'] = [
+      {
+        id: 'm-ref-u',
+        conversationId: 'c-with-refs',
+        turnId: 't-ref-1',
+        role: 'user',
+        content: '查阅历史参考资料',
+        createdAt: 60100,
+        status: 'complete',
+      },
+      {
+        id: 'm-ref-a',
+        conversationId: 'c-with-refs',
+        turnId: 't-ref-1',
+        role: 'assistant',
+        content: '根据先前的讨论，架构方案如下：',
+        references: [historicalRef],
+        createdAt: 60200,
+        status: 'complete',
+      },
+    ];
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Workspace />);
+    });
+
+    // Select c-with-refs
+    const convBtn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-with-refs' });
+    await act(async () => {
+      convBtn.props.onClick();
+    });
+
+    // 1. Verify trusted reference from history is rendered
+    const refSections = renderer.root.findAllByProps({ 'data-testid': 'reference-section' });
+    expect(refSections).toHaveLength(1);
+    const histRefLink = renderer.root.findByProps({ 'data-testid': 'reference-title-link' });
+    expect(histRefLink.props.title).toBe('分布式系统核心论述');
+    expect(histRefLink.props.href).toBe('https://www.youtube.com/watch?v=vid-1');
+
+    // 2. Real-time reference event during live conversation
+    const textarea = renderer.root.findByProps({ 'data-testid': 'workspace-chat-textarea' });
+    act(() => {
+      textarea.props.onChange({ target: { value: '继续查找实时参考' } });
+    });
+    const sendBtn = renderer.root.findByProps({ 'data-testid': 'chat-send-btn' });
+    await act(async () => {
+      sendBtn.props.onClick();
+    });
+
+    const port = ports[ports.length - 1]!;
+    const sendCmd = (port.postMessage.mock.calls
+      .map(([c]) => c as ChatPortCommand)
+      .filter((c) => c?.type === 'send')).pop()!;
+
+    const liveRef: MessageReference = {
+      id: 'ref-live-99',
+      sourceId: 'source:video:bilibili:BV1xx',
+      kind: 'video',
+      title: '实战视频解析教程',
+      url: 'https://www.bilibili.com/video/BV1xx',
+      fromMs: 100000,
+      toMs: 145000,
+    };
+
+    // Emit live references event
+    await act(async () => {
+      port.emitMessage({
+        type: 'references',
+        references: [liveRef],
+        sessionId: 'c-with-refs',
+        turnId: sendCmd.turnId,
+      });
+    });
+
+    // Now two reference sections exist (historical assistant + live assistant)
+    const updatedRefSections = renderer.root.findAllByProps({ 'data-testid': 'reference-section' });
+    expect(updatedRefSections).toHaveLength(2);
+
+    const liveAssistantBubble = renderer.root.findAllByProps({ 'data-testid': 'assistant-message-bubble' })[1]!;
+    const liveLink = liveAssistantBubble.findByProps({ 'data-testid': 'reference-title-link' });
+    expect(liveLink.props.title).toBe('实战视频解析教程');
+    expect(liveLink.props.href).toBe('https://www.bilibili.com/video/BV1xx');
+  });
+
+  it('P5C: workspace citation title and timestamp click open source URL, no seek behavior', async () => {
+    const tabsCreate = vi.fn();
+    (chrome.tabs as any).create = tabsCreate;
+
+    const testRef: MessageReference = {
+      id: 'ref-click-test',
+      sourceId: 'source:video:youtube:vid-1',
+      kind: 'video',
+      title: '高可用系统演进全解',
+      url: 'https://www.youtube.com/watch?v=vid-1',
+      fromMs: 30000,
+      toMs: 60000,
+    };
+
+    mockConversations.unshift({
+      id: 'c-click-test',
+      title: '链接点击测试会话',
+      scope: 'global',
+      video: null,
+      videoKey: null,
+      projectIds: ['p-1'],
+      status: 'active',
+      createdAt: 70000,
+      updatedAt: 70000,
+    });
+
+    mockConversationMessages['c-click-test'] = [
+      {
+        id: 'm-click-u',
+        conversationId: 'c-click-test',
+        turnId: 't-c-1',
+        role: 'user',
+        content: '点击测试问题',
+        createdAt: 70100,
+        status: 'complete',
+      },
+      {
+        id: 'm-click-a',
+        conversationId: 'c-click-test',
+        turnId: 't-c-1',
+        role: 'assistant',
+        content: '参考资料已列出',
+        references: [testRef],
+        createdAt: 70200,
+        status: 'complete',
+      },
+    ];
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Workspace />);
+    });
+
+    const convBtn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-click-test' });
+    await act(async () => {
+      convBtn.props.onClick();
+    });
+
+    // 1. Click title link opens source URL
+    const titleLink = renderer.root.findByProps({ 'data-testid': 'reference-title-link' });
+    expect(titleLink.props.href).toBe('https://www.youtube.com/watch?v=vid-1');
+
+    act(() => {
+      titleLink.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+    });
+    expect(tabsCreate).toHaveBeenCalledTimes(1);
+    expect(tabsCreate).toHaveBeenCalledWith({ url: 'https://www.youtube.com/watch?v=vid-1' });
+
+    tabsCreate.mockClear();
+
+    // 2. Click timestamp chip also opens source URL (no seek)
+    const timeChip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+    expect(timeChip).toBeDefined();
+
+    act(() => {
+      timeChip.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+    });
+    expect(tabsCreate).toHaveBeenCalledTimes(1);
+    expect(tabsCreate).toHaveBeenCalledWith({ url: 'https://www.youtube.com/watch?v=vid-1' });
+
+    // Workspace has no video or seek mechanism; port commands contain no seek commands
+    const port = ports[ports.length - 1]!;
+    const postCalls = port.postMessage.mock.calls.map(([c]) => (c as any)?.type);
+    expect(postCalls.includes('seek')).toBe(false);
   });
 });

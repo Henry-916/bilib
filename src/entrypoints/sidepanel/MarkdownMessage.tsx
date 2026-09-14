@@ -9,7 +9,7 @@ import { CheckIcon, CopyIcon } from './icons';
 export interface MarkdownMessageProps {
   content: string;
   pending?: boolean;
-  onSeek: (ms: number) => void;
+  onSeek?: (ms: number) => void;
 }
 
 export function MarkdownMessage({ content, pending = false, onSeek }: MarkdownMessageProps) {
@@ -32,7 +32,17 @@ export function MarkdownMessage({ content, pending = false, onSeek }: MarkdownMe
         Number.isSafeInteger(ms) &&
         ms >= 0
       ) {
-        return <TimestampButton ms={ms} stamp={String(children)} onSeek={onSeek} />;
+        if (onSeek) {
+          return <TimestampButton ms={ms} stamp={String(children)} onSeek={onSeek} />;
+        }
+        return (
+          <span
+            className="mx-0.5 inline-flex items-center font-mono text-[11px] text-neutral-500 dark:text-neutral-400"
+            data-testid="non-interactive-timestamp"
+          >
+            {children}
+          </span>
+        );
       }
 
       return (

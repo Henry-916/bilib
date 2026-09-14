@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Conversation } from '@/core/messaging';
 import { useChat } from '@/entrypoints/sidepanel/useChat';
+import { ChatMessageBubble } from '@/entrypoints/shared/ChatMessageBubble';
 import { AlertCircleIcon, RefreshIcon } from './icons';
 
 export interface WorkspaceConversationChatProps {
@@ -91,42 +92,13 @@ export function WorkspaceConversationChat({ conversation }: WorkspaceConversatio
           </div>
         )}
 
-        {chat.entries.map((entry, index) => {
-          if (entry.role === 'user') {
-            return (
-              <div
-                key={index}
-                className="flex justify-end"
-                data-testid="user-message-bubble"
-              >
-                <div className="max-w-[85%] rounded-2xl rounded-br-xs bg-blue-600 px-3.5 py-2 text-left text-xs leading-relaxed text-white shadow-xs break-words">
-                  {entry.text}
-                </div>
-              </div>
-            );
-          }
-
-          // Assistant entry
-          const isPending = entry.pending && !entry.text;
-          return (
-            <div
-              key={index}
-              className="flex justify-start"
-              data-testid="assistant-message-bubble"
-            >
-              <div className="max-w-[90%] rounded-2xl rounded-bl-xs border border-neutral-200/80 bg-white px-3.5 py-2 text-left text-xs leading-relaxed text-neutral-800 shadow-xs break-words dark:border-neutral-700/60 dark:bg-neutral-800 dark:text-neutral-100">
-                {isPending ? (
-                  <span className="inline-flex items-center gap-1.5 text-neutral-400 dark:text-neutral-500">
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500" />
-                    <span>正在思考…</span>
-                  </span>
-                ) : (
-                  <div className="whitespace-pre-wrap">{entry.text}</div>
-                )}
-              </div>
-            </div>
-          );
-        })}
+        {chat.entries.map((entry, index) => (
+          <ChatMessageBubble
+            key={`${entry.role}-${index}`}
+            entry={entry}
+            onConfirm={chat.answerConfirm}
+          />
+        ))}
 
         {/* Regular stream/model errors (suppressed when restorationError is active) */}
         {chat.error && !chat.restorationError && (

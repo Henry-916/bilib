@@ -179,6 +179,10 @@ export function ReferenceList({
                     href={ref.url}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      openExternalUrl(ref.url!);
+                    }}
                     className="group inline-flex min-w-0 flex-1 items-center gap-1 text-xs text-neutral-700 hover:text-blue-600 dark:text-neutral-300 dark:hover:text-blue-400"
                     title={ref.title || ref.url}
                     aria-label={ref.title || ref.url}
