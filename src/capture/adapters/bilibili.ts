@@ -1,5 +1,5 @@
 import { parseBilibiliJson } from '../parsers';
-import type { Cue, Tid } from '@/core/transcript';
+import type { Cue, Tid, VideoRef } from '@/core/transcript';
 import {
   BILIBILI_API_BODY_TIMEOUT_MS,
   BILIBILI_API_HEADER_TIMEOUT_MS,
@@ -12,9 +12,28 @@ export function isBilibili(url: string): boolean {
   return /^https?:\/\/(www\.|m\.)?bilibili\.com\/video\//.test(url);
 }
 
-/** `bilibili:<aid>_<page>` — a multi-part video is several distinct transcripts. */
-export function bilibiliVid(aid: number, page: number): string {
-  return `${aid}_${page}`;
+export function bilibiliPartVid(bvid: string, index: number = 1): string {
+  return index > 1 ? `${bvid}_${index}` : bvid;
+}
+
+export function bilibiliVideoRef(bvid: string, index: number = 1): VideoRef {
+  return {
+    tid: BILIBILI_TID,
+    vid: bilibiliPartVid(bvid, index),
+  };
+}
+
+export interface VideoPart {
+  video: VideoRef;
+  title: string;
+  url: string;
+  index: number;
+}
+
+export interface BilibiliPartsInfo {
+  bvid: string;
+  title: string;
+  parts: VideoPart[];
 }
 
 interface BiliSubtitle {
@@ -222,6 +241,47 @@ async function getJson<T>(
     throw new BilibiliApiError(`bilibili api ${body.code}: ${body.message ?? ''}`, body.code);
   }
   return body.data;
+}
+
+export async function fetchBilibiliPartsInfo(
+  pageUrl: string,
+  options?: FetchMetaOptions | AbortSignal,
+): Promise<BilibiliPartsInfo | null> {
+  const bvid = /\/video\/(BV[\w]+)/.exec(pageUrl)?.[1];
+  if (!bvid) return null;
+
+  const view = await getJson<{
+    aid: number;
+    title: string;
+    pages?: Array<{ cid: number; part?: string }>;
+  }>(
+    `${API}/x/web-interface/view?bvid=${bvid}`,
+    options,
+    'view',
+  );
+
+  if (!Array.isArray(view.pages) || view.pages.length === 0) {
+    return null;
+  }
+
+  const courseTitle = view.title?.trim() || bvid;
+  const parts: VideoPart[] = view.pages.map((pageItem, idx) => {
+    const index = idx + 1;
+    const rawPart = pageItem.part?.trim();
+    const partName = rawPart ? rawPart : `P${index}`;
+    return {
+      video: bilibiliVideoRef(bvid, index),
+      title: `${courseTitle} - ${partName}`,
+      url: `https://www.bilibili.com/video/${bvid}?p=${index}`,
+      index,
+    };
+  });
+
+  return {
+    bvid,
+    title: courseTitle,
+    parts,
+  };
 }
 
 export async function fetchMeta(

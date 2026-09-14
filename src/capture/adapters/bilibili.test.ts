@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BilibiliApiError,
   BilibiliApiTimeoutError,
-  bilibiliVid,
+  bilibiliPartVid,
+  bilibiliVideoRef,
+  fetchBilibiliPartsInfo,
   fetchMeta,
   fetchSubtitle,
   isBilibili,
@@ -33,9 +35,19 @@ describe('bilibili adapter helpers', () => {
     expect(isBilibili('https://www.bilibili.com/bangumi/play/ep123')).toBe(false);
   });
 
-  it('formats video vid from aid and page', () => {
-    expect(bilibiliVid(12345, 1)).toBe('12345_1');
-    expect(bilibiliVid(12345, 2)).toBe('12345_2');
+  it('formats BVID vid and VideoRef matching content detectVid semantics', () => {
+    expect(bilibiliPartVid('BV1xx411c7mD', 1)).toBe('BV1xx411c7mD');
+    expect(bilibiliPartVid('BV1xx411c7mD', 2)).toBe('BV1xx411c7mD_2');
+    expect(bilibiliPartVid('BV1xx411c7mD', 10)).toBe('BV1xx411c7mD_10');
+
+    expect(bilibiliVideoRef('BV1xx411c7mD', 1)).toEqual({
+      tid: 'bilibili',
+      vid: 'BV1xx411c7mD',
+    });
+    expect(bilibiliVideoRef('BV1xx411c7mD', 2)).toEqual({
+      tid: 'bilibili',
+      vid: 'BV1xx411c7mD_2',
+    });
   });
 
   it('picks subtitle matching preferred language prefix or falls back to the first', () => {
@@ -620,5 +632,265 @@ describe('fetchMeta and capture error handling', () => {
       expect(err).not.toBeInstanceOf(BilibiliApiTimeoutError);
       expect(cancelSpy).toHaveBeenCalled();
     });
+  });
+});
+
+describe('fetchBilibiliPartsInfo', () => {
+  const bvid = 'BV1xx411c7mD';
+  const pageUrl = `https://www.bilibili.com/video/${bvid}`;
+
+  it('fetches single-P metadata with course title, one part, P1 vid and ?p=1 URL and title', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({
+        code: 0,
+        data: {
+          aid: 1001,
+          title: '单P视频教程',
+          pages: [{ cid: 2001, part: '完整篇' }],
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const info = await fetchBilibiliPartsInfo(pageUrl);
+    expect(info).toEqual({
+      bvid,
+      title: '单P视频教程',
+      parts: [
+        {
+          video: { tid: 'bilibili', vid: bvid },
+          title: '单P视频教程 - 完整篇',
+          url: `https://www.bilibili.com/video/${bvid}?p=1`,
+          index: 1,
+        },
+      ],
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      `https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`,
+      expect.objectContaining({ credentials: 'include' }),
+    );
+  });
+
+  it('falls back to P<index> title for empty part names', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({
+        code: 0,
+        data: {
+          aid: 1001,
+          title: '单P视频无分P名',
+          pages: [{ cid: 2001, part: '' }],
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const info = await fetchBilibiliPartsInfo(pageUrl);
+    expect(info?.parts[0]?.title).toBe('单P视频无分P名 - P1');
+  });
+
+  it('returns null and makes one view request when view pages is empty array', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({
+        code: 0,
+        data: {
+          aid: 1001,
+          title: '空分P视频',
+          pages: [],
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const info = await fetchBilibiliPartsInfo(pageUrl);
+    expect(info).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      `https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`,
+      expect.anything(),
+    );
+  });
+
+  it('returns null and makes one view request when view pages is omitted', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({
+        code: 0,
+        data: {
+          aid: 1001,
+          title: '无分P字段视频',
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const info = await fetchBilibiliPartsInfo(pageUrl);
+    expect(info).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      `https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`,
+      expect.anything(),
+    );
+  });
+
+  it('fetches multi-P metadata with original order, full titles, and P1/P2/Pn BVID IDs and URLs', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({
+        code: 0,
+        data: {
+          aid: 1001,
+          title: '全栈架构课',
+          pages: [
+            { cid: 3001, part: '导读' },
+            { cid: 3002, part: '核心原理' },
+            { cid: 3003, part: '' },
+          ],
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const info = await fetchBilibiliPartsInfo(pageUrl);
+    expect(info).toEqual({
+      bvid,
+      title: '全栈架构课',
+      parts: [
+        {
+          video: { tid: 'bilibili', vid: bvid },
+          title: '全栈架构课 - 导读',
+          url: `https://www.bilibili.com/video/${bvid}?p=1`,
+          index: 1,
+        },
+        {
+          video: { tid: 'bilibili', vid: `${bvid}_2` },
+          title: '全栈架构课 - 核心原理',
+          url: `https://www.bilibili.com/video/${bvid}?p=2`,
+          index: 2,
+        },
+        {
+          video: { tid: 'bilibili', vid: `${bvid}_3` },
+          title: '全栈架构课 - P3',
+          url: `https://www.bilibili.com/video/${bvid}?p=3`,
+          index: 3,
+        },
+      ],
+    });
+  });
+
+  it('returns the same full parts list and identities when given a ?p=N URL', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({
+        code: 0,
+        data: {
+          aid: 1001,
+          title: '全栈架构课',
+          pages: [
+            { cid: 3001, part: '导读' },
+            { cid: 3002, part: '核心原理' },
+            { cid: 3003, part: '实战' },
+          ],
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const info = await fetchBilibiliPartsInfo(`${pageUrl}?p=2`);
+    expect(info).not.toBeNull();
+    expect(info?.parts).toHaveLength(3);
+    expect(info?.parts[0]).toEqual({
+      video: { tid: 'bilibili', vid: bvid },
+      title: '全栈架构课 - 导读',
+      url: `https://www.bilibili.com/video/${bvid}?p=1`,
+      index: 1,
+    });
+    expect(info?.parts[1]).toEqual({
+      video: { tid: 'bilibili', vid: `${bvid}_2` },
+      title: '全栈架构课 - 核心原理',
+      url: `https://www.bilibili.com/video/${bvid}?p=2`,
+      index: 2,
+    });
+    expect(info?.parts[2]).toEqual({
+      video: { tid: 'bilibili', vid: `${bvid}_3` },
+      title: '全栈架构课 - 实战',
+      url: `https://www.bilibili.com/video/${bvid}?p=3`,
+      index: 3,
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      `https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`,
+      expect.anything(),
+    );
+  });
+
+  it('returns null and does not fetch when BVID is missing or malformed', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await fetchBilibiliPartsInfo('https://www.bilibili.com/video/')).toBeNull();
+    expect(await fetchBilibiliPartsInfo('https://www.bilibili.com/video/not-a-bv')).toBeNull();
+    expect(await fetchBilibiliPartsInfo('https://www.youtube.com/watch?v=123')).toBeNull();
+    expect(await fetchBilibiliPartsInfo('https://www.bilibili.com/bangumi/play/ep123')).toBeNull();
+    expect(await fetchBilibiliPartsInfo('')).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('propagates BilibiliApiError on view API business error', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({ code: -404, message: '啥都木有' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(fetchBilibiliPartsInfo(pageUrl)).rejects.toMatchObject({
+      name: 'BilibiliApiError',
+      code: -404,
+      message: expect.stringContaining('啥都木有'),
+    });
+  });
+
+  it('propagates BilibiliApiTimeoutError on view header timeout', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+        });
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const err = await fetchBilibiliPartsInfo(pageUrl, { headerTimeoutMs: 25 }).catch((e) => e);
+    expect(err).toBeInstanceOf(BilibiliApiTimeoutError);
+    expect((err as BilibiliApiTimeoutError).stage).toBe('header');
+    expect((err as BilibiliApiTimeoutError).message).toContain('view 响应头超时');
+  });
+
+  it('propagates BilibiliApiTimeoutError on view body timeout', async () => {
+    const hangingStream = new ReadableStream<Uint8Array>({
+      start() {},
+    });
+    const fetchMock = vi.fn().mockResolvedValue(new Response(hangingStream, { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const err = await fetchBilibiliPartsInfo(pageUrl, { bodyTimeoutMs: 25 }).catch((e) => e);
+    expect(err).toBeInstanceOf(BilibiliApiTimeoutError);
+    expect((err as BilibiliApiTimeoutError).stage).toBe('body');
+    expect((err as BilibiliApiTimeoutError).message).toContain('view 响应体超时');
+  });
+
+  it('aborts when signal is cancelled', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('View query cancelled', 'AbortError'));
+        });
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const infoPromise = fetchBilibiliPartsInfo(pageUrl, { signal: controller.signal });
+    await new Promise((r) => setTimeout(r, 5));
+    controller.abort();
+
+    await expect(infoPromise).rejects.toThrow('View query cancelled');
   });
 });
