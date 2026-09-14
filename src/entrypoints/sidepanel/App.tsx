@@ -14,7 +14,6 @@ import {
   type SubtitleSettings,
   type Theme,
 } from '@/core/messaging';
-import type { KnowledgeChunk } from '@/core/repositories/knowledge';
 import {
   activeCueIndex,
   formatTimestamp,
@@ -51,7 +50,6 @@ import { useVideoState } from './useVideoState';
 import {
   AlertCircleIcon,
   AudioWaveIcon,
-  BookIcon,
   CameraIcon,
   CheckIcon,
   ChevronRightIcon,
@@ -330,7 +328,7 @@ export function App() {
 
         if ((videoKeyRef.current == null || tabId == null) && (session.projectIds?.length ?? 0) === 0) {
           pendingChatActionsRef.current.shift();
-          setQueueError('没有可用的上下文：这个标签页没有视频，该会话也没有关联任何知识库项目。');
+          setQueueError('没有可用的上下文：这个标签页没有视频，该会话也没有任何关联项目。');
           continue;
         }
         if (videoKeyRef.current !== pending.videoKey) {
@@ -806,6 +804,9 @@ export function App() {
           onAskSelection={hasVideo && tabId != null ? handleAskSelection : undefined}
           subtitleSettings={subtitleSettings}
           exportSettings={exportSettings}
+          memberProjectIds={projects.memberProjectIds}
+          loadingMemberships={projects.loadingMemberships}
+          onOpenProjectSelect={() => setShowProjects(true)}
         />
       )}
 
@@ -950,7 +951,7 @@ function ChatPane({
                 {hasVideo
                   ? '从下方输入问题，或选择快捷提示词开始对话'
                   : isProjectScoped
-                    ? '从下方输入问题，开始与项目知识库对话'
+                    ? '从下方输入问题，开始与项目知识对话'
                     : '请在当前标签页打开支持的视频'}
               </p>
             </div>
@@ -1194,7 +1195,7 @@ function ChatInput({
             hasVideo
               ? '问点关于这个视频的，或截屏提问…'
               : isProjectScoped
-                ? '向项目知识库提问…'
+                ? '向项目知识提问…'
                 : '问点关于这个视频的，或截屏提问…'
           }
           onChange={(event) => setDraft(event.target.value)}
@@ -1506,6 +1507,9 @@ function TranscriptPane({
   onAskSelection,
   subtitleSettings = DEFAULT_SETTINGS.subtitle,
   exportSettings = DEFAULT_SETTINGS.export,
+  memberProjectIds,
+  loadingMemberships = false,
+  onOpenProjectSelect,
 }: {
   video?: VideoInfo | null;
   title?: string;
@@ -1517,15 +1521,38 @@ function TranscriptPane({
   onAskSelection?: (text: string) => void;
   subtitleSettings?: SubtitleSettings;
   exportSettings?: ExportSettings;
+  memberProjectIds?: Set<string>;
+  loadingMemberships?: boolean;
+  onOpenProjectSelect?: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [follow, setFollow] = useState(true);
   const [selection, setSelection] = useState<string | null>(null);
   const [selectionPos, setSelectionPos] = useState<{ x: number; y: number } | null>(null);
-  const [indexState, setIndexState] = useState<'idle' | 'indexing' | 'indexed' | 'error'>('idle');
-  const [knowledgeQuery, setKnowledgeQuery] = useState('');
-  const [knowledgeResults, setKnowledgeResults] = useState<Array<KnowledgeChunk & { score: number }>>([]);
-  const [knowledgeLoading, setKnowledgeLoading] = useState(false);
+  type IndexUiStatus = 'idle' | 'indexing' | 'indexed' | 'error';
+  const currentVideoIdentity = video ? `${video.tid}:${video.vid}` : '';
+  const [indexRecord, setIndexRecord] = useState<{ identity: string; status: IndexUiStatus }>({
+    identity: currentVideoIdentity,
+    status: 'idle',
+  });
+  const [prevVideoIdentity, setPrevVideoIdentity] = useState(currentVideoIdentity);
+  const indexResetTimerRef = useRef<number | null>(null);
+  const indexReqGenRef = useRef<number>(0);
+  const currentVideoIdentityRef = useRef<string>(currentVideoIdentity);
+  currentVideoIdentityRef.current = currentVideoIdentity;
+
+  if (prevVideoIdentity !== currentVideoIdentity) {
+    setPrevVideoIdentity(currentVideoIdentity);
+    setIndexRecord({ identity: currentVideoIdentity, status: 'idle' });
+    indexReqGenRef.current += 1;
+    if (indexResetTimerRef.current !== null) {
+      window.clearTimeout(indexResetTimerRef.current);
+      indexResetTimerRef.current = null;
+    }
+  }
+
+  const indexState: IndexUiStatus =
+    indexRecord.identity === currentVideoIdentity ? indexRecord.status : 'idle';
   const activeRef = useRef<HTMLButtonElement>(null);
   const translation = useTranslation(video ?? null, cues, {
     targetLang: subtitleSettings.targetLang,
@@ -1547,12 +1574,27 @@ function TranscriptPane({
   );
 
   useEffect(() => {
+    return () => {
+      indexReqGenRef.current += 1;
+      if (indexResetTimerRef.current !== null) {
+        window.clearTimeout(indexResetTimerRef.current);
+        indexResetTimerRef.current = null;
+      }
+    };
+  }, [currentVideoIdentity]);
+
+  useEffect(() => {
     if (follow && !query.trim()) activeRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }, [activeIdx, follow, query]);
 
+  const hasJoinedProjects = Boolean(memberProjectIds && memberProjectIds.size > 0);
+  const isMembershipPending = Boolean(loadingMemberships);
+
   const indexKnowledge = async () => {
-    if (!video || cues.length === 0 || indexState === 'indexing') return;
-    setIndexState('indexing');
+    if (!video || cues.length === 0 || indexState === 'indexing' || !hasJoinedProjects || isMembershipPending) return;
+    const invocationIdentity = currentVideoIdentity;
+    const invocationGen = ++indexReqGenRef.current;
+    setIndexRecord({ identity: invocationIdentity, status: 'indexing' });
     const effectiveTranscript: Transcript = transcript ?? {
       tid: video.tid,
       vid: video.vid,
@@ -1561,6 +1603,7 @@ function TranscriptPane({
       cues,
       fetchedAt: Date.now(),
     };
+    let nextStatus: IndexUiStatus;
     try {
       const result = await send({
         type: 'INDEX_TRANSCRIPT',
@@ -1569,25 +1612,27 @@ function TranscriptPane({
         transcript: effectiveTranscript,
         url: video.url,
       });
-      setIndexState(result.ok ? 'indexed' : 'error');
+      nextStatus = result && result.ok ? 'indexed' : 'error';
     } catch {
-      setIndexState('error');
+      nextStatus = 'error';
     }
-    window.setTimeout(() => setIndexState('idle'), 3000);
-  };
 
-  const searchKnowledge = async () => {
-    const search = knowledgeQuery.trim();
-    if (!search || knowledgeLoading) return;
-    setKnowledgeLoading(true);
-    try {
-      setKnowledgeResults(await send({ type: 'SEARCH_KNOWLEDGE', query: search, limit: 8 }));
-    } catch (error) {
-      console.error('[vsub] knowledge search failed', error);
-      setKnowledgeResults([]);
-    } finally {
-      setKnowledgeLoading(false);
+    if (invocationGen !== indexReqGenRef.current || invocationIdentity !== currentVideoIdentityRef.current) {
+      return;
     }
+
+    setIndexRecord({ identity: invocationIdentity, status: nextStatus });
+    if (indexResetTimerRef.current !== null) {
+      window.clearTimeout(indexResetTimerRef.current);
+      indexResetTimerRef.current = null;
+    }
+    indexResetTimerRef.current = window.setTimeout(() => {
+      if (invocationGen !== indexReqGenRef.current || invocationIdentity !== currentVideoIdentityRef.current) {
+        return;
+      }
+      setIndexRecord({ identity: invocationIdentity, status: 'idle' });
+      indexResetTimerRef.current = null;
+    }, 3000);
   };
 
   const handleMouseUp = () => {
@@ -1604,7 +1649,7 @@ function TranscriptPane({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" onMouseUp={handleMouseUp}>
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="transcript-pane" onMouseUp={handleMouseUp}>
       <div className="border-b border-neutral-200/80 px-2 py-1.5 dark:border-neutral-800">
         <div className="relative flex items-center">
           <SearchIcon className="absolute left-2 h-3.5 w-3.5 text-neutral-400" />
@@ -1670,15 +1715,63 @@ function TranscriptPane({
               AI 翻译
             </button>
           ) : null}
-          <button
-            type="button"
-            onClick={() => void indexKnowledge()}
-            disabled={indexState === 'indexing' || cues.length === 0}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium disabled:opacity-40"
-          >
-            <BookIcon className="h-3 w-3" />
-            {indexState === 'indexing' ? '存库中…' : indexState === 'indexed' ? '已存库' : indexState === 'error' ? '存库失败' : '存入库'}
-          </button>
+          {hasJoinedProjects ? (
+            <button
+              type="button"
+              data-testid="transcript-index-btn"
+              onClick={() => void indexKnowledge()}
+              disabled={indexState === 'indexing' || cues.length === 0 || !video || isMembershipPending}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-neutral-700 transition hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-40 dark:text-neutral-300 dark:hover:bg-neutral-800"
+              title={
+                !video
+                  ? '当前标签页没有检测到视频'
+                  : isMembershipPending
+                    ? '项目加载中…'
+                    : cues.length === 0
+                      ? '暂无字幕可更新'
+                      : '更新当前视频在关联项目中的知识'
+              }
+              aria-label={
+                indexState === 'indexing'
+                  ? '更新中…'
+                  : indexState === 'indexed'
+                    ? '已更新'
+                    : indexState === 'error'
+                      ? '更新失败'
+                      : '更新项目知识'
+              }
+            >
+              <RefreshIcon className={`h-3 w-3 ${indexState === 'indexing' ? 'animate-spin motion-reduce:animate-none' : ''}`} />
+              <span>
+                {indexState === 'indexing'
+                  ? '更新中…'
+                  : indexState === 'indexed'
+                    ? '已更新'
+                    : indexState === 'error'
+                      ? '更新失败'
+                      : '更新项目知识'}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-testid="transcript-join-project-btn"
+              onClick={onOpenProjectSelect}
+              disabled={isMembershipPending || !video}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-neutral-700 transition hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-40 dark:text-neutral-300 dark:hover:bg-neutral-800"
+              title={
+                !video
+                  ? '当前标签页没有检测到视频'
+                  : isMembershipPending
+                    ? '项目加载中…'
+                    : '将当前视频加入项目'
+              }
+              aria-label="加入项目"
+            >
+              <FolderPlusIcon className="h-3 w-3 text-neutral-500 dark:text-neutral-400" />
+              <span>加入项目</span>
+            </button>
+          )}
           <span className="text-[11px] text-neutral-400">
             {searchResults ? `找到 ${searchResults.length} 处匹配` : `共 ${cues.length} 句`}
           </span>
@@ -1699,44 +1792,6 @@ function TranscriptPane({
       {translation.error && (
         <div className="border-b border-red-200 bg-red-50 px-3 py-1 text-[11px] text-red-600">{translation.error}</div>
       )}
-
-      <div className="border-b border-neutral-200/80 px-2 py-1.5 dark:border-neutral-800">
-        <form
-          className="flex items-center gap-1.5"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void searchKnowledge();
-          }}
-        >
-          <BookIcon className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
-          <input
-            type="search"
-            className="min-w-0 flex-1 rounded-md border border-neutral-200 bg-neutral-50 px-2 py-1 text-xs outline-none dark:border-neutral-700 dark:bg-neutral-800"
-            placeholder="搜索知识库…"
-            value={knowledgeQuery}
-            onChange={(event) => setKnowledgeQuery(event.target.value)}
-          />
-          <button
-            type="submit"
-            className="rounded-md bg-neutral-100 px-2 py-1 text-[11px] font-medium text-neutral-600 disabled:opacity-40 dark:bg-neutral-800 dark:text-neutral-300"
-            disabled={!knowledgeQuery.trim() || knowledgeLoading}
-          >
-            {knowledgeLoading ? '搜索中…' : '搜索'}
-          </button>
-        </form>
-        {knowledgeResults.length > 0 && (
-          <div className="mt-1.5 space-y-1">
-            {knowledgeResults.map((result) => (
-              <div key={result.id} className="rounded-md bg-neutral-50 px-2 py-1 text-[11px] dark:bg-neutral-800/70">
-                <div className="font-medium text-neutral-700 dark:text-neutral-200">
-                  {result.videoTitle} · {formatTimestamp(result.fromMs)}
-                </div>
-                <div className="mt-0.5 line-clamp-2 text-neutral-500 dark:text-neutral-400">{result.content}</div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
 
       {displayedCues.length === 0 ? (
         <p className="flex-1 p-4 text-center text-xs text-neutral-400">

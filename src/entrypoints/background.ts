@@ -44,7 +44,6 @@ import {
   getKnowledgeStats,
   indexVideoTranscript,
   listKnowledgeDocuments,
-  searchKnowledgeChunks,
 } from '@/core/repositories/knowledge';
 import { batchTranslate } from '@/core/translation';
 import { capture, clearSniffedPayloads, recordSniffedPayload } from '@/capture';
@@ -712,9 +711,6 @@ export async function handleMessage(
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
       }
     }
-
-    case 'SEARCH_KNOWLEDGE':
-      return searchKnowledgeChunks(message.query, message.limit);
 
     case 'GET_STORAGE_USAGE': {
       const [conversationStats, transcriptStats, knowledgeStats] = await Promise.all([

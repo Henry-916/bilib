@@ -1,6 +1,6 @@
 import type { Cue, Tid, Transcript, VideoInfo, VideoRef } from './transcript';
 import type { MessageReference } from './references';
-import type { KnowledgeChunk, KnowledgeDocument } from './repositories/knowledge';
+import type { KnowledgeDocument } from './repositories/knowledge';
 import type { Project, ProjectSource, Source } from './domain';
 import type { McpStatus } from '@/mcp/client';
 import type { McpServer } from '@/mcp/types';
@@ -41,7 +41,6 @@ export type Request =
   | { type: 'INDEX_TRANSCRIPT'; video: VideoRef; title: string; transcript: Transcript; url?: string }
   | { type: 'GET_KNOWLEDGE_DOCUMENTS' }
   | { type: 'DELETE_KNOWLEDGE_DOCUMENT'; documentId: string }
-  | { type: 'SEARCH_KNOWLEDGE'; query: string; limit?: number }
   | { type: 'GET_STORAGE_USAGE' }
   | { type: 'CLEAR_STORAGE_DATA'; target: 'transcripts' | 'conversations' | 'knowledge' | 'all' }
   | { type: 'GET_AUTO_INDEX_STATUS'; videoKey: string }
@@ -142,9 +141,7 @@ export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
                         ? KnowledgeDocument[]
                         : R extends 'DELETE_KNOWLEDGE_DOCUMENT'
                           ? { ok: true }
-                          : R extends 'SEARCH_KNOWLEDGE'
-                            ? Array<KnowledgeChunk & { score: number }>
-                            : R extends 'GET_STORAGE_USAGE'
+                          : R extends 'GET_STORAGE_USAGE'
                               ? StorageUsageInfo
                               : R extends 'CLEAR_STORAGE_DATA'
                                 ? { ok: true } | { ok: false; error: string }

@@ -823,7 +823,7 @@ describe('App executable chat message flow', () => {
     expect(emptyNotice).toBeDefined();
 
     const input = renderer.root.findByType('textarea');
-    expect(input.props.placeholder).toBe('向项目知识库提问…');
+    expect(input.props.placeholder).toBe('向项目知识提问…');
 
     // Video-only controls are disabled despite non-null tabId
     const summaryBtn = renderer.root.findAllByType('button').find((b) => b.props.children === '章节总结');
