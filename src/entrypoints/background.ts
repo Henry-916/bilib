@@ -7,6 +7,7 @@ import {
   type ChatAttachment,
   type ChatPortCommand,
   type ChatPortEvent,
+  type Conversation,
   type ConversationMessage,
   type PageMessage,
   type PageVideo,
@@ -58,12 +59,15 @@ import {
 import { dynamicExtraMatches, injectionMatches, SUPPORTED_MATCHES } from '@/core/sites';
 import { runTurn, summarize } from '@/llm/agent';
 import { repairHistory, trimHistory } from '@/llm/history';
+import type { AgentExecutionContext } from '@/llm/context';
+import type { PromptContext } from '@/llm/prompts';
+import type { ToolContext } from '@/llm/tools';
 import * as asr from '@/asr/session';
 import type { AsrMediaEventMessage, AsrSliceMessage } from '@/asr/protocol';
 import * as mcp from '@/mcp/client';
 import { CALLBACK_PATH, completeAuthorize } from '@/mcp/oauth';
 import type { ChatMessage, ToolSchema } from '@/llm/openai-compat';
-import type { VideoInfo } from '@/core/transcript';
+import type { Tid, VideoInfo } from '@/core/transcript';
 
 /**
  * Service worker: message router, capture orchestrator, and agent host.
@@ -443,25 +447,56 @@ export async function handleMessage(
 
     case 'UPDATE_CONVERSATION': {
       const patch = message.patch;
+      let updated: Conversation | null;
       if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
         const projectIds = Object.prototype.hasOwnProperty.call(patch, 'projectIds')
           ? patch.projectIds
           : undefined;
         if (projectIds !== undefined) {
           const { projectIds: _projectIds, ...metadataPatch } = patch;
-          return conversationRepository.setConversationProjects(
+          updated = await conversationRepository.setConversationProjects(
             message.conversationId,
             projectIds,
             metadataPatch,
           );
+        } else {
+          updated = await conversationRepository.updateConversation(
+            message.conversationId,
+            patch,
+          );
         }
+      } else {
+        updated = await conversationRepository.updateConversation(message.conversationId, patch);
       }
-      return conversationRepository.updateConversation(message.conversationId, patch);
+      // Revocation is post-success only: a null result or a rejection means
+      // the narrowing never persisted, so in-flight scope stays authorized.
+      // A successful update whose scope no longer contains a project an
+      // active turn tracked revokes exactly those turns; title edits and
+      // scope additions match nothing.
+      if (updated) {
+        revokeTurnsForNarrowedScope(
+          message.conversationId,
+          toDurableProjectIds(updated.projectIds),
+        );
+      }
+      return updated;
     }
 
-    case 'DELETE_CONVERSATION':
-      await conversationRepository.deleteConversation(message.conversationId);
+    case 'DELETE_CONVERSATION': {
+      const conversationId = message.conversationId;
+      // Revoke every active or in-flight turn authorized under this durable
+      // conversation id, synchronously and before the repository delete even
+      // starts: the abort stops the model request, the generation bump makes
+      // `owns()` false so no further deltas or tool events can emit, and the
+      // revocation latch blocks terminal persistence — including the
+      // 'interrupted' write a plain user abort still keeps. The one thing the
+      // panel does get is the turn's terminal stop notice, emitted ahead of
+      // the latch below, so the deleted conversation never leaves a pending
+      // assistant entry behind.
+      revokeTurnsForConversation(conversationId);
+      await conversationRepository.deleteConversation(conversationId);
       return { ok: true };
+    }
 
     case 'GET_PROJECTS':
       return projectRepository.listProjects();
@@ -491,9 +526,16 @@ export async function handleMessage(
       return projectRepository.renameProject(message.projectId, message.name);
     }
 
-    case 'DELETE_PROJECT':
-      await projectRepository.deleteProject(message.projectId);
+    case 'DELETE_PROJECT': {
+      const projectId = message.projectId;
+      await projectRepository.deleteProject(projectId);
+      // Only after the delete has persisted (it strips the project from every
+      // Conversation scope) revoke each active turn whose tracked effective
+      // scope still includes it. Turns scoped to other projects survive, and
+      // a rejection above never reaches this line.
+      revokeTurnsWithProjectAccess(projectId);
       return { ok: true };
+    }
 
     case 'GET_PROJECT_SOURCES':
       return sourceRepository.listProjectSources(message.projectId);
@@ -503,9 +545,17 @@ export async function handleMessage(
       return sourceRepository.addVideoToProject(message.projectId, video);
     }
 
-    case 'REMOVE_SOURCE_FROM_PROJECT':
-      await sourceRepository.removeSourceFromProject(message.projectId, message.sourceId);
+    case 'REMOVE_SOURCE_FROM_PROJECT': {
+      const projectId = message.projectId;
+      await sourceRepository.removeSourceFromProject(projectId, message.sourceId);
+      // Only after the removal has persisted: the source's chunks are gone
+      // from this project's retrieval set, so any in-flight durable turn
+      // still authorized under the project must not keep or release
+      // knowledge content fetched from it — exactly the DELETE_PROJECT
+      // predicate. A rejection above never reaches this line.
+      revokeTurnsWithProjectAccess(projectId);
       return { ok: true };
+    }
 
     case 'GET_SOURCE_PROJECTS': {
       if ('sourceId' in message) return sourceRepository.listSourceProjects(message.sourceId);
@@ -585,6 +635,12 @@ export async function handleMessage(
       if (message.documentId.startsWith('doc_')) {
         clearAutoIndexStatus(message.documentId.slice(4));
       }
+      // Only after the document and its chunks are gone. The background has
+      // no read mapping a document id back to the projects that were
+      // retrievable from it, so this takes the secure conservative policy:
+      // revoke every active project-scoped durable turn. Video-only durable
+      // turns and every ephemeral/history-off turn keep running.
+      revokeProjectScopedDurableTurns();
       return { ok: true };
 
     case 'GET_AUTO_INDEX_STATUS': {
@@ -648,6 +704,18 @@ export async function clearStorageData(
   target: 'transcripts' | 'conversations' | 'knowledge' | 'all',
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
+    // Conversation records are the durable authorization behind every tracked
+    // turn scope: clearing them leaves no durable grant for an in-flight
+    // model, so all active durable turns are revoked synchronously before the
+    // first clearing operation begins. Ephemeral/history-off turns were never
+    // durable-authorized — not even when their command named an existing
+    // conversation — and keep running. `transcripts` never revokes; the
+    // `knowledge` lane revokes project-scoped durable turns, but only after
+    // the clear itself has succeeded (below).
+    if (target === 'conversations' || target === 'all') {
+      revokeAllDurableTurns();
+    }
+
     const operations: Promise<void>[] = [];
 
     if (target === 'transcripts' || target === 'all') {
@@ -673,6 +741,19 @@ export async function clearStorageData(
       (result): result is PromiseRejectedResult => result.status === 'rejected',
     );
     if (failure) throw failure.reason;
+
+    // Knowledge-content removal revocation for the knowledge-only target,
+    // and only once `clearKnowledgeBase` has actually succeeded: durable
+    // turns holding a non-empty authorized project scope must not keep or
+    // release content that is no longer retrievable. Video-only durable
+    // turns never read knowledge and finish normally, and ephemeral or
+    // history-off turns were never durable-authorized at all. `all` needs
+    // nothing here: the up-front durable-wide revocation above (kept for
+    // its own conversation-removal reason) already covers them. A rejected
+    // clear returns through the catch below and revokes nothing.
+    if (target === 'knowledge') {
+      revokeProjectScopedDurableTurns();
+    }
 
     return { ok: true };
   } catch (error: unknown) {
@@ -1095,6 +1176,164 @@ function attachTranslatePort(port: chrome.runtime.Port): void {
 
 type ChatCommand = Extract<ChatPortCommand, { type: 'send' | 'summarize' }>;
 
+/**
+ * The one terminal message an authorization revocation sends when it stops a
+ * live turn. It is a stop notice, not a failure: the answer is discarded
+ * because the knowledge behind it changed underneath the request.
+ */
+const CHAT_TURN_REVOKED_MESSAGE = '知识范围已变更，本次回答已停止，请重新发送。';
+
+/**
+ * Per-turn revocation state. A turn becomes *durable-authorized* only once
+ * its own per-turn durable read proves it: `settings.chat.saveHistory` is
+ * on, `command.sessionId` (never the attach binding) names an existing
+ * conversation, and that record resolved. Only then are `durableSessionId`
+ * and `durableProjectIds` set — together, synchronously. A command that
+ * merely carries a `sessionId` while history is off is an ephemeral turn
+ * for every revocation lane, exactly like a command with no id at all:
+ * naming a durable conversation does not make a turn durable.
+ *
+ * The DELETE_CONVERSATION router flips `revoked` and aborts the turn before
+ * the repository delete begins, so nothing can persist against a deleted
+ * conversation. The scope lanes (UPDATE_CONVERSATION narrowing,
+ * DELETE_PROJECT, REMOVE_SOURCE_FROM_PROJECT, CLEAR_STORAGE_DATA of
+ * conversations or knowledge, DELETE_KNOWLEDGE_DOCUMENT) revoke through the
+ * tracked `durableProjectIds` of authorized turns only.
+ *
+ * Every one of those lanes ends the turn with exactly one terminal event —
+ * see `revokeTurn` — because a turn the panel is still rendering cannot be
+ * cancelled in silence: without a terminal the pending assistant entry would
+ * stream forever. The identifiers on that event are this turn's own
+ * (`turnId` from the accepted command, `durableSessionId` from its durable
+ * read), so the panel's stale-turn guards accept it while every later event
+ * of the aborted turn stays suppressed.
+ */
+interface ChatTurnState {
+  revoked: boolean;
+  /**
+   * The id this turn's events are stamped with — the accepted command's
+   * `turnId` (a fresh uuid when the command carried none), resolved once in
+   * the same step that owns the turn. Never a model- or tool-provided id.
+   */
+  turnId: string;
+  /**
+   * The durable conversation id this turn was authorized under; null until
+   * (and unless) the per-turn durable read grants that authorization. This
+   * — not `command.sessionId` — is what DELETE_CONVERSATION matches, so a
+   * history-off turn is never cancelled by deleting the conversation its
+   * command happened to name.
+   */
+  durableSessionId: string | null;
+  /**
+   * The turn's resolved effective project scope, recorded in the same step
+   * as `durableSessionId` — never from model- or caller-provided ids. Null
+   * means "not durable-authorized (yet)": ephemeral and history-off turns
+   * are never marked, and a turn whose read has not resolved cannot have
+   * had any project authorization revoked.
+   */
+  durableProjectIds: string[] | null;
+}
+
+/**
+ * A live chat port handle. Chat turns live inside per-port closures the
+ * one-shot router cannot otherwise reach, so `attachChatPort` registers one
+ * of these and every revocation lane revokes through it — multiple attached
+ * ports are supported because every handle is consulted.
+ */
+interface ChatPortHandle {
+  /**
+   * True when this port revoked: its latest turn was durably authorized
+   * under `conversationId`. Turns never durable-authorized — ephemeral
+   * ones, and history-off ones even when their command carried an existing
+   * conversation's id — and turns of other conversations are never
+   * cancelled, even while their port is attached to the deleted one.
+   */
+  revokeDurableTurn(conversationId: string): boolean;
+  /**
+   * True when this port revoked: its latest durable turn's identity and
+   * tracked scope (null = unresolved at read time) satisfied `matches`.
+   * Never-durable turns (ephemeral, history-off) are never matched.
+   */
+  revokeDurableTurnWhere(
+    matches: (turn: { conversationId: string; projectIds: string[] | null }) => boolean,
+  ): boolean;
+}
+
+const chatPortHandles = new Set<ChatPortHandle>();
+
+/** DELETE_CONVERSATION: every durable turn authorized under this id. */
+function revokeTurnsForConversation(conversationId: string): void {
+  for (const handle of chatPortHandles) {
+    handle.revokeDurableTurn(conversationId);
+  }
+}
+
+/**
+ * UPDATE_CONVERSATION: durable turns of this conversation whose tracked
+ * scope contains a project the successful update removed. Additions and
+ * metadata-only edits contain no removals and match nothing.
+ */
+function revokeTurnsForNarrowedScope(conversationId: string, updatedProjectIds: string[]): void {
+  for (const handle of chatPortHandles) {
+    handle.revokeDurableTurnWhere((turn) => {
+      if (turn.conversationId !== conversationId || turn.projectIds === null) return false;
+      return turn.projectIds.some((projectId) => !updatedProjectIds.includes(projectId));
+    });
+  }
+}
+
+/**
+ * DELETE_PROJECT and REMOVE_SOURCE_FROM_PROJECT: every durable turn whose
+ * tracked scope still includes the project, whatever conversation it
+ * belongs to. Turns scoped to other projects survive.
+ */
+function revokeTurnsWithProjectAccess(projectId: string): void {
+  for (const handle of chatPortHandles) {
+    handle.revokeDurableTurnWhere((turn) =>
+      turn.projectIds !== null && turn.projectIds.includes(projectId),
+    );
+  }
+}
+
+/**
+ * Knowledge-content removal with no single project to match on: every
+ * durable turn holding a non-empty authorized project scope is revoked.
+ * Used by DELETE_KNOWLEDGE_DOCUMENT after the delete succeeds, and by
+ * CLEAR_STORAGE_DATA(`knowledge`) after the clear succeeds — an in-flight
+ * scoped turn must not keep or release content that has just been removed
+ * from under it.
+ *
+ * Document deletion deliberately over-revokes (a conservative policy): a
+ * document reaches projects only through its source's membership, and the
+ * background has no read that maps a document id back to the projects it
+  * was retrievable from without a new repository dependency. A revoked turn
+ * sends the panel its one terminal stop notice and persists nothing; the user
+ * just resends — cheaper than leaking removed knowledge. Video-only durable
+ turns (empty tracked scope),
+ * ephemeral turns and history-off turns hold no knowledge grant and are
+ * never matched. CLEAR_STORAGE_DATA(`all`) already revoked every durable
+ * turn via the conversations lane, which subsumes this one.
+ */
+function revokeProjectScopedDurableTurns(): void {
+  for (const handle of chatPortHandles) {
+    handle.revokeDurableTurnWhere((turn) =>
+      turn.projectIds !== null && turn.projectIds.length > 0,
+    );
+  }
+}
+
+/**
+ * CLEAR_STORAGE_DATA(conversations|all): no durable Conversation
+ * authorization remains, so every active durable turn is revoked — while
+ * ephemeral and history-off turns, never durable-authorized even when their
+ * command named an existing conversation, keep running.
+ */
+function revokeAllDurableTurns(): void {
+  for (const handle of chatPortHandles) {
+    handle.revokeDurableTurnWhere(() => true);
+  }
+}
+
 /** Restore model history, excluding incomplete or failed summary pairs. */
 function restoreModelMessages(
   storedMessages: Array<Partial<ConversationMessage> & { role: string; content: string }>,
@@ -1153,6 +1392,10 @@ function attachChatPort(port: chrome.runtime.Port): void {
   let attachedSessionId: string | null = null;
   let attachSequence = 0;
   let restoration: Promise<void> = Promise.resolve();
+  // The port's newest turn. Only a durable authorization earned from its
+  // own per-turn durable read authorizes any revocation; it is replaced by
+  // every accepted send/summarize.
+  let activeTurn: ChatTurnState | null = null;
 
   const emit = (event: ChatPortEvent) => {
     try {
@@ -1177,6 +1420,12 @@ function attachChatPort(port: chrome.runtime.Port): void {
     write: boolean;
   }) =>
     new Promise<boolean>((resolve) => {
+      // A revoked turn never re-prompts and never implicitly approves a tool
+      // call against a conversation that has been deleted.
+      if (activeTurn?.revoked) {
+        resolve(false);
+        return;
+      }
       awaitingConfirm.set(call.id, resolve);
       emit({ type: 'tool-confirm', ...call });
     });
@@ -1249,6 +1498,23 @@ function attachChatPort(port: chrome.runtime.Port): void {
     const mine = ++generation;
     const sequence = attachSequence;
     const sessionId = attachedSessionId;
+    // The turn's id belongs to the command that was accepted here, so every
+    // event of this turn — the revocation terminal included — is stamped with
+    // the same one. A model- or tool-provided id is never used.
+    const turnId = command.turnId ?? crypto.randomUUID();
+    // The turn's durable identity starts unbound and is earned, never given:
+    // `command.sessionId` alone does not authorize a revocation. Only the
+    // per-turn durable read inside runCommand — performed exclusively for a
+    // history-saving turn — may mark this turn durable through
+    // `trackDurableAuthorization`. A missing or never-granted id means an
+    // ephemeral/history-off turn that no deletion or revocation lane touches.
+    const turn: ChatTurnState = {
+      revoked: false,
+      turnId,
+      durableSessionId: null,
+      durableProjectIds: null,
+    };
+    activeTurn = turn;
 
     void (async () => {
       await restoration;
@@ -1275,16 +1541,80 @@ function attachChatPort(port: chrome.runtime.Port): void {
           (command.sessionId === undefined ||
             attachedSessionId === null ||
             command.sessionId === attachedSessionId),
+        () => turn.revoked,
+        (conversationId, projectIds) => {
+          // Durable authorization is granted atomically: identity and the
+          // effective scope come from the same repository read, so every
+          // revocation lane sees either both or neither.
+          turn.durableSessionId = conversationId;
+          turn.durableProjectIds = projectIds;
+        },
+        turnId,
       );
     })().catch((error: unknown) => {
       // runCommand handles model and persistence errors itself. This catches a
       // failure in the restoration gate or another unexpected wrapper error.
       if (error instanceof Error && error.name === 'AbortError') return;
+      // A revoked turn already delivered its single terminal stop notice.
+      if (turn.revoked) return;
       emit({ type: 'error', message: error instanceof Error ? error.message : String(error) });
     });
   });
 
+  /**
+   * Shared revocation body: end the turn in the panel first with exactly one
+   * terminal event carrying *this* turn's own ids — durable session id and
+   * command turn id — so the sidepanel closes its pending assistant entry
+   * instead of streaming forever. Only then the revocation latch, the denied
+   * confirmations, the model abort and the generation bump that make
+   * `owns()` false for every later delta, tool event and terminal write.
+   *
+   * An already-revoked turn is left alone: overlapping scope, project and
+   * knowledge removals must not hand the panel a second terminal error.
+   */
+  const revokeTurn = (turn: ChatTurnState): boolean => {
+    if (turn.revoked) return true;
+    emit({
+      type: 'error',
+      message: CHAT_TURN_REVOKED_MESSAGE,
+      sessionId: turn.durableSessionId ?? undefined,
+      turnId: turn.turnId,
+    });
+    turn.revoked = true;
+    settleAll();
+    controller?.abort();
+    controller = null;
+    generation++;
+    return true;
+  };
+
+  const handle: ChatPortHandle = {
+    revokeDurableTurn(conversationId: string): boolean {
+      const turn = activeTurn;
+      // Durable authorization identity only — never the attach binding and
+      // never a bare `command.sessionId`: a history-off turn naming this
+      // conversation is ephemeral and must keep running across the delete.
+      if (turn === null || turn.durableSessionId !== conversationId) return false;
+      return revokeTurn(turn);
+    },
+    revokeDurableTurnWhere(
+      matches: (turn: { conversationId: string; projectIds: string[] | null }) => boolean,
+    ): boolean {
+      const turn = activeTurn;
+      // Same durable-identity rule as DELETE_CONVERSATION: never earned a
+      // durable authorization, never revoked — ephemeral and history-off
+      // turns are not cancelled by any scope or knowledge-removal lane.
+      if (turn === null || turn.durableSessionId === null) return false;
+      if (!matches({ conversationId: turn.durableSessionId, projectIds: turn.durableProjectIds })) {
+        return false;
+      }
+      return revokeTurn(turn);
+    },
+  };
+  chatPortHandles.add(handle);
+
   port.onDisconnect.addListener(() => {
+    chatPortHandles.delete(handle);
     settleAll();
     controller?.abort();
     generation++;
@@ -1320,6 +1650,35 @@ function isFailedRunTurnOutcome(value: RunTurnOutcome): value is { status: 'fail
   return Boolean(value && typeof value === 'object' && value.status === 'failed');
 }
 
+/**
+ * An active-video entry satisfying both shapes of the new execution context at
+ * once: the flat `ToolContext.activeVideo` that tool execution reads, and the
+ * resolver's `{ video: VideoInfo }` variant. One object, one source — the live
+ * page probe plus its transcript; the conversation's stored video anchor is
+ * deliberately never used here.
+ */
+type TurnActiveVideo = NonNullable<ToolContext['activeVideo']> &
+  NonNullable<AgentExecutionContext['activeVideo']> & { tid: Tid; vid: string };
+
+/**
+ * Fail-closed mirror of the resolver's `projectIds` normalization: a missing
+ * or legacy record without `projectIds` gets no scope, and a single corrupt
+ * entry fails the whole list rather than leaking a partial one. Background
+ * needs the conversation record itself to tell "existing" from
+ * "missing/deleted" — which the resolver does not expose — so it performs the
+ * one repository read per turn and assembles
+ * `{ conversationId?, projectIds, activeVideo? }` locally from this result.
+ */
+function toDurableProjectIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const ids: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string' || item.trim().length === 0) return [];
+    if (!ids.includes(item)) ids.push(item);
+  }
+  return ids;
+}
+
 async function runCommand(
   command: ChatCommand,
   history: ChatMessage[],
@@ -1333,8 +1692,27 @@ async function runCommand(
     write: boolean;
   }) => Promise<boolean>,
   owns: () => boolean,
+  /** True once a revocation lane has cancelled this turn's durable session. */
+  revoked: () => boolean,
+  /**
+   * Grants this turn its durable authorization — the conversation id and
+   * the resolved effective project scope — right after the single per-turn
+   * durable read, so a later scope narrowing, project deletion, source
+   * removal, knowledge deletion/clear or conversation delete can revoke
+   * exactly the turns that were authorized under the removed grant. Only
+   * ever called for a history-saving turn whose command named an *existing*
+   * durable conversation; ephemeral and history-off turns stay
+   * never-authorized, and a history-off turn is not durable even when its
+   * command carried a real conversation id.
+   */
+  trackDurableScope: (conversationId: string, projectIds: string[]) => void,
+  /**
+   * This turn's id, resolved by the port from the accepted command. The turn's
+   * own revocation terminal is stamped with the same id, so runCommand must
+   * not invent another.
+   */
+  turnId: string,
 ): Promise<void> {
-  const turnId = command.turnId ?? crypto.randomUUID();
   const userText = command.type === 'summarize' ? '把这个视频总结成章节。' : command.text;
   const attachments = command.type === 'send' ? command.attachments : undefined;
 
@@ -1357,6 +1735,10 @@ async function runCommand(
     message: Parameters<typeof conversationRepository.saveMessage>[0],
   ): Promise<boolean> => {
     if (!saveHistory || !command.sessionId) return true;
+    // A deletion revocation blocks every remaining durable write for this
+    // turn, including the 'interrupted'/'failed' terminals that a plain user
+    // abort still persists — the conversation itself is being deleted.
+    if (revoked()) return false;
     if (message.status === 'complete' && !owns()) return false;
     try {
       const persisted = await conversationRepository.saveMessage(message);
@@ -1379,6 +1761,9 @@ async function runCommand(
   ): Promise<void> => {
     if (terminalPersistenceAttempted) return;
     if (status === 'complete' && !owns()) return;
+    // Revoked by a conversation delete: no terminal write and no auto-title,
+    // whatever the status.
+    if (revoked()) return;
     terminalPersistenceAttempted = true;
 
     await persistMessage({
@@ -1425,8 +1810,81 @@ async function runCommand(
       settings.providers[0] ??
       null;
 
+    // Resolve this turn's execution scope fresh — before any user persistence
+    // or model call, never from an attach-time cache. A regular send may
+    // arrive without a tab (a project-only chat), and then no tab is ever
+    // probed; summarize always carries its tabId and stays video-required
+    // further down.
+    const tabId: number | undefined = command.tabId;
+    const page = tabId === undefined ? null : await probe(tabId);
+    if (!owns()) return;
+    const transcript = page ? await loadTranscript(page.tid, page.vid) : null;
+    if (!owns()) return;
+
+    // `projectIds` come exclusively from the durable conversation, and the
+    // conversation is only consulted at all for a turn that will persist
+    // against it. Once settings establish `saveHistory === false` the turn
+    // holds no durable authorization: it gets `projectIds: []` no matter
+    // whether `command.sessionId` names an existing scoped conversation —
+    // that record is never even read here, no Knowledge tool is advertised
+    // or executable from its scope, and the in-memory attach/history
+    // behavior of the ephemeral turn is untouched.
+    //
+    // Background needs the record itself to distinguish an existing
+    // conversation from a missing or deleted one — the resolver does not
+    // expose existence — so it issues exactly one `getConversation` per
+    // durable turn and forms the context from its result. A second read
+    // could observe a deletion and flip the scope between the existence
+    // check and the model call.
+    const conversation =
+      saveHistory && command.sessionId
+        ? await conversationRepository.getConversation(command.sessionId)
+        : null;
+    if (!owns()) return;
+
+    // A missing durable conversation with history enabled fails closed
+    // before persistence or the model: there is no global fallback to
+    // widen to. Otherwise this is the turn's one durable authorization:
+    // identity and effective scope are granted together, synchronously in
+    // the read's continuation, so revocation lanes can treat the removal
+    // of this already-authorized scope as immediate. The ids are the
+    // repository's, never the caller's or the model's.
+    if (saveHistory && command.sessionId && !conversation) {
+      wrappedEmit({
+        type: 'error',
+        message: '会话记录不存在或已被删除，本次请求未保存，也不会调用模型。',
+      });
+      return;
+    }
+    const projectIds = conversation ? toDurableProjectIds(conversation.projectIds) : [];
+    if (command.sessionId && conversation) {
+      trackDurableScope(command.sessionId, projectIds);
+    }
+
+    // The live page and its transcript are the only source for video tools.
+    const activeVideo: TurnActiveVideo | null =
+      tabId !== undefined && page
+        ? {
+            tabId,
+            title: page.title,
+            url: page.url,
+            durationMs: page.durationMs,
+            currentMs: page.currentMs,
+            transcript,
+            tid: page.tid,
+            vid: page.vid,
+            video: {
+              tid: page.tid,
+              vid: page.vid,
+              url: page.url,
+              title: page.title,
+              durationMs: page.durationMs,
+            },
+          }
+        : null;
+
     if (command.type !== 'summarize') {
-      await persistMessage({
+      const persistedUser = await persistMessage({
         id: crypto.randomUUID(),
         conversationId: command.sessionId ?? '',
         turnId,
@@ -1438,6 +1896,16 @@ async function runCommand(
       });
 
       if (!owns()) return;
+      // An explicit false means the durable write refused even though the
+      // lookup above still saw the conversation — it was deleted in the gap.
+      // Gate the model on that too, so a doomed turn never burns tokens.
+      if (!persistedUser) {
+        wrappedEmit({
+          type: 'error',
+          message: '会话在保存提问时已被删除，本次请求未保存，也不会调用模型。',
+        });
+        return;
+      }
     }
 
     if (!provider) {
@@ -1462,30 +1930,17 @@ async function runCommand(
       return;
     }
 
-    const page = await probe(command.tabId);
-    if (!owns()) return;
-    if (!page) {
-      wrappedEmit({ type: 'error', message: '这个标签页上没找到视频。' });
-      if (command.type !== 'summarize') {
-        await persistTerminal('failed');
-      }
-      return;
-    }
-
-    const transcript = await loadTranscript(page.tid, page.vid);
-    if (!owns()) return;
-    const prompt = {
-      title: page.title,
-      url: page.url,
-      durationMs: page.durationMs,
-      transcript,
-    };
-
     // Remove an abandoned tool round before proceeding, then
     // keep the in-memory conversation bounded without affecting persistence.
     rewrite(history, trimHistory(repairHistory(history)));
 
     if (command.type === 'summarize') {
+      // Summary keeps the existing video-required behavior exactly: project
+      // scope never substitutes for a live video and transcript here.
+      if (!page) {
+        wrappedEmit({ type: 'error', message: '这个标签页上没找到视频。' });
+        return;
+      }
       if (!transcript) {
         wrappedEmit({ type: 'error', message: '请先抓取字幕。' });
         return;
@@ -1573,6 +2028,48 @@ async function runCommand(
       return;
     }
 
+    // A regular send needs at least one context source: the live video or the
+    // conversation's durable project scope. Both may coexist; with neither the
+    // model has nothing to work from, so it is not called at all.
+    if (!page && projectIds.length === 0) {
+      wrappedEmit({
+        type: 'error',
+        message: '没有可用的上下文：这个标签页没有视频，该会话也没有关联任何知识库项目。',
+      });
+      await persistTerminal('failed');
+      return;
+    }
+
+    // The prompt lane's discriminated context: video turns read the live page
+    // exactly as before, and only gain the knowledge-tool guidance when the
+    // conversation also carries a durable project scope; a project-only turn
+    // never claims or carries video fields. Either way the flag is a bare
+    // boolean — project ids stay out of the prompt and scope reaches the model
+    // only through the agent's dynamic tool advertisement.
+    const hasKnowledgeScope = projectIds.length > 0;
+    const prompt: PromptContext = page
+      ? {
+          kind: 'video',
+          title: page.title,
+          url: page.url,
+          durationMs: page.durationMs,
+          transcript,
+          hasKnowledgeScope,
+        }
+      : {
+          kind: 'project',
+          hasKnowledgeScope,
+        };
+
+    // The exact new tools-context shape `{ conversationId?, projectIds,
+    // activeVideo? }`; deriving dynamic built-in schemas is the agent's job.
+    // A history-off turn is scope-isolated completely: `projectIds` is []
+    // (so no Knowledge schema is advertised and none is executable) and the
+    // conversation id it merely named is not carried either.
+    const tools: ToolContext = { projectIds };
+    if (conversation && command.sessionId) tools.conversationId = command.sessionId;
+    if (activeVideo) tools.activeVideo = activeVideo;
+
     working = [...history];
 
     let schemas: ToolSchema[] = [];
@@ -1598,14 +2095,7 @@ async function runCommand(
           call: mcp.callTool,
         },
         confirm,
-        tools: {
-          tabId: command.tabId,
-          transcript,
-          title: page.title,
-          durationMs: page.durationMs,
-          url: page.url,
-          currentMs: page.currentMs,
-        },
+        tools,
         emit: wrappedEmit,
         signal,
       },

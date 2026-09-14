@@ -41,17 +41,28 @@ function validateProjectsInTransaction(
   }
 }
 
+/**
+ * Canonical read-side scope resolution. The persisted `projectIds` array is
+ * trusted only as a whole: a missing, non-array (legacy) value resolves to an
+ * empty scope, and a single malformed, sparse, non-string, or blank entry fails
+ * the entire scope closed rather than leaking a partial list the writer could
+ * never have produced. Duplicate valid IDs are deduplicated while keeping first
+ * occurrence order. Callers that must reject bad input instead of scoping to
+ * none (writes) use {@link validateConversationProjectIds}.
+ */
 export function normalizeConversationProjectIds(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const result: string[] = [];
   for (const item of value) {
-    if (!isNonEmptyString(item) || result.includes(item)) continue;
-    result.push(item);
+    if (!isNonEmptyString(item)) return [];
+    if (!result.includes(item)) result.push(item);
   }
   return result;
 }
 
 function validateConversationProjectIds(value: unknown): string[] {
+  // Strict write gate: unlike the read-side normalizer, a caller-supplied scope
+  // is rejected loudly so a malformed request never persists at all.
   if (!Array.isArray(value)) {
     throw new Error('Project IDs must be an array of non-empty strings');
   }

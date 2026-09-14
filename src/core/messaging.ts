@@ -70,7 +70,16 @@ export type Request =
   | { type: 'MCP_STATUS'; serverId: string }
   /** content-script side */
   | { type: 'CS_PROBE_VIDEO' }
-  | { type: 'CS_SEEK'; ms: number }
+  /**
+   * `expect` carries the video identity the caller snapshotted when it planned
+   * the jump. When present, the content script re-derives the identity of the
+   * video it is about to drive and answers
+   * `{ok:false, error:'identity-mismatch'}` unless it matches — a tab that
+   * navigated between the turn snapshot and this message is not the video the
+   * model meant. When absent (the legacy sidepanel SEEK forwarding), there is
+   * no snapshot to honour and the current video is seeked.
+   */
+  | { type: 'CS_SEEK'; ms: number; expect?: VideoRef }
   | { type: 'CS_READ_TEXT_TRACKS' }
   | { type: 'CS_CAPTURE_FRAME' }
   | { type: 'CS_ASR_MEDIA_START'; observerId: string }
@@ -115,9 +124,11 @@ export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
         | { ok: false; reason: FetchFailure }
     : R extends 'GET_SETTINGS' | 'UPDATE_SETTINGS'
       ? Settings
-      : R extends 'SET_SETTINGS' | 'SEEK' | 'CS_SEEK' | 'DELETE_CONVERSATION'
+      : R extends 'SET_SETTINGS' | 'SEEK' | 'DELETE_CONVERSATION'
         ? { ok: boolean }
-        : R extends 'TEST_PROVIDER'
+        : R extends 'CS_SEEK'
+          ? SeekResult
+          : R extends 'TEST_PROVIDER'
           ? { ok: true } | { ok: false; error: string }
           : R extends 'GET_CONVERSATIONS'
             ? Conversation[]
@@ -184,6 +195,15 @@ export type FetchFailure =
   | 'unsupported-site'
   | 'network-error';
 
+/**
+ * Why a content-script seek was refused instead of executed.
+ * `identity-mismatch` is the guard against a turn seeking a video that is not
+ * the one it snapshotted; `no-video` is the plain "nothing to drive here".
+ */
+export type SeekFailure = 'no-video' | 'identity-mismatch';
+
+export type SeekResult = { ok: true } | { ok: false; error: SeekFailure };
+
 /** What the content script can see about the page's video element. */
 export interface PageVideo {
   tid: Tid;
@@ -224,7 +244,8 @@ export interface ChatAttachment {
 export type ChatPortCommand =
   | {
       type: 'send';
-      tabId: number;
+      /** Turn-scoped tab; omitted for a session with no active video tab. */
+      tabId?: number;
       text: string;
       sessionId?: string;
       turnId?: string;
@@ -232,7 +253,8 @@ export type ChatPortCommand =
     }
   | { type: 'summarize'; tabId: number; sessionId?: string; turnId?: string }
   | { type: 'abort'; sessionId?: string; turnId?: string }
-  | { type: 'attach'; sessionId: string; tabId: number }
+  /** Session binding; `tabId` is omitted when the conversation has no live tab. */
+  | { type: 'attach'; sessionId: string; tabId?: number }
   /** The user's answer to a tool-confirm event. */
   | { type: 'confirm'; id: string; ok: boolean; sessionId?: string; turnId?: string };
 

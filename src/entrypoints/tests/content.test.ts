@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AsrMediaEventMessage } from '@/core/messaging';
+import type { AsrMediaEventMessage, Request } from '@/core/messaging';
 
 vi.stubGlobal('defineContentScript', (entrypoint: unknown) => entrypoint);
 
@@ -8,6 +8,7 @@ const {
   stopAsrMediaObservation,
   getActiveObserverForTesting,
   resetObserverForTesting,
+  seekVideo,
 } = await import('../content');
 
 class MockVideoElement extends EventTarget {
@@ -243,5 +244,128 @@ describe('Content ASR Media Observer', () => {
 
     expect(sentMessages).toHaveLength(0);
     expect(getActiveObserverForTesting()).toBeNull();
+  });
+});
+
+/* ------------------------------------------------ CS_SEEK identity guard (P2) */
+
+type SeekMessage = Extract<Request, { type: 'CS_SEEK' }>;
+
+describe('Content CS_SEEK identity guard', () => {
+  let mockVideo: MockVideoElement;
+
+  const setLocation = (href: string) => {
+    vi.stubGlobal('location', { href, hostname: new URL(href).hostname });
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockVideo = new MockVideoElement(); // currentTime = 15
+
+    vi.stubGlobal('document', {
+      querySelectorAll: vi.fn((selector: string) => {
+        if (selector === 'video') return [mockVideo] as never;
+        return [] as never;
+      }),
+      querySelector: vi.fn().mockReturnValue(null),
+      title: 'Test Page',
+    });
+
+    vi.stubGlobal('chrome', {
+      runtime: {
+        sendMessage: vi.fn().mockResolvedValue({ ok: true }),
+        onMessage: { addListener: vi.fn() },
+      },
+    });
+
+    setLocation('https://www.bilibili.com/video/BV1xx411c7mD/');
+  });
+
+  const seek = (message: SeekMessage) => seekVideo(message);
+
+  it('seeks when the freshly probed identity matches expect', () => {
+    const result = seek({
+      type: 'CS_SEEK',
+      ms: 30_000,
+      expect: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+    });
+    expect(result).toEqual({ ok: true });
+    expect(mockVideo.currentTime).toBe(30);
+  });
+
+  it('rejects and leaves the playhead untouched when the tab navigated to another video', () => {
+    // The turn snapshotted BV1xx411c7mD; by the time the seek lands the page
+    // shows a different BV id. Moving *this* player is the bug being guarded.
+    setLocation('https://www.bilibili.com/video/BV999other9/');
+    const result = seek({
+      type: 'CS_SEEK',
+      ms: 30_000,
+      expect: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+    });
+    expect(result).toEqual({ ok: false, error: 'identity-mismatch' });
+    expect(mockVideo.currentTime).toBe(15);
+  });
+
+  it('rejects when the same vid now lives under a different tid', () => {
+    setLocation('https://www.youtube.com/watch?v=BV1xx411c7mD');
+    const result = seek({
+      type: 'CS_SEEK',
+      ms: 30_000,
+      expect: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+    });
+    expect(result).toEqual({ ok: false, error: 'identity-mismatch' });
+    expect(mockVideo.currentTime).toBe(15);
+  });
+
+  it('matches a generic page through the same derivation the snapshot used, volatile params excluded', () => {
+    // The snapshot's vid is `example.test/watch?id=abc`: `spm` and `t` are
+    // never part of a derived identity, so a position/referrer rewrite must
+    // not read as "the video changed".
+    setLocation('https://example.test/watch?id=abc&spm=341.x&t=99');
+    const result = seek({
+      type: 'CS_SEEK',
+      ms: 12_000,
+      expect: { tid: 'generic', vid: 'example.test/watch?id=abc' },
+    });
+    expect(result).toEqual({ ok: true });
+    expect(mockVideo.currentTime).toBe(12);
+  });
+
+  it('rejects a generic route change that keeps the same query', () => {
+    setLocation('https://example.test/live?id=abc');
+    const result = seek({
+      type: 'CS_SEEK',
+      ms: 12_000,
+      expect: { tid: 'generic', vid: 'example.test/watch?id=abc' },
+    });
+    expect(result).toEqual({ ok: false, error: 'identity-mismatch' });
+    expect(mockVideo.currentTime).toBe(15);
+  });
+
+  it('still serves a legacy seek that carries no expected identity', () => {
+    const result = seek({ type: 'CS_SEEK', ms: 5_000 });
+    expect(result).toEqual({ ok: true });
+    expect(mockVideo.currentTime).toBe(5);
+  });
+
+  it('fails closed when a hand-crafted expect is missing its tid', () => {
+    const malformed = {
+      type: 'CS_SEEK',
+      ms: 5_000,
+      expect: { vid: 'BV1xx411c7mD' },
+    } as unknown as SeekMessage;
+    const result = seekVideo(malformed);
+    expect(result).toEqual({ ok: false, error: 'identity-mismatch' });
+    expect(mockVideo.currentTime).toBe(15);
+  });
+
+  it('reports no-video without touching the playhead when nothing playable is on the page', () => {
+    vi.mocked(document.querySelectorAll).mockReturnValue([] as never);
+    const result = seek({
+      type: 'CS_SEEK',
+      ms: 5_000,
+      expect: { tid: 'generic', vid: 'anything' },
+    });
+    expect(result).toEqual({ ok: false, error: 'no-video' });
   });
 });

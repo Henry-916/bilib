@@ -36,12 +36,14 @@ describe('App executable chat message flow', () => {
   let portMessageHandler: ((message: { type: string; message?: string; sessionId?: string; turnId?: string }) => void) | undefined;
   let settings!: Settings;
   let currentVideo: VideoInfo | null = video;
+  let currentTabId: number | null = 7;
   const renderers: ReactTestRenderer[] = [];
 
   beforeEach(async () => {
     vi.resetModules();
     storageListeners = new Set();
     currentVideo = video;
+    currentTabId = 7;
     settings = {
       providers: [], activeProviderId: null,
       asr: { enabled: false, baseURL: '', apiKey: '', model: '', language: 'auto' as const }, language: 'zh-CN',
@@ -65,6 +67,14 @@ describe('App executable chat message flow', () => {
         scope: 'video',
         enabled: true,
         order: 1,
+      },
+      {
+        id: 'quick-global',
+        name: '全局知识',
+        prompt: '基于已关联项目回答问题',
+        scope: 'global',
+        enabled: true,
+        order: 2,
       },
     ];
     const messagesReady = new Promise<void>((resolve) => {
@@ -108,7 +118,7 @@ describe('App executable chat message flow', () => {
     vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn() } });
     vi.doMock('./useVideoState', () => ({
       useVideoState: () => ({
-        tabId: 7,
+        tabId: currentTabId,
         state: {
           video: currentVideo,
           transcript: currentVideo
@@ -536,5 +546,518 @@ describe('App executable chat message flow', () => {
     expect(emptyNotice).toBeDefined();
     const emptyGuidance = renderer.root.findAllByType('p').find((p) => p.props.children === '请在当前标签页打开支持的视频');
     expect(emptyGuidance).toBeDefined();
+  });
+
+  it('enables and emits tabless chat.send without tabId when durable active conversation has project scope on no-video page', async () => {
+    currentVideo = null;
+    currentTabId = null;
+    const scopedConv: Conversation = {
+      id: 'conv-project-1',
+      title: '项目知识库会话',
+      scope: 'global',
+      video: null,
+      videoKey: null,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'active',
+      projectIds: ['proj-1'],
+    };
+
+    send.mockImplementation(async (message: { type: string }) => {
+      if (message.type === 'GET_SETTINGS') return settings;
+      if (message.type === 'GET_VIDEO_STATE') return { video: null, transcript: null, currentMs: 0 };
+      if (message.type === 'GET_CONVERSATIONS') return [scopedConv];
+      if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
+      if (message.type === 'GET_TRANSLATION') return null;
+      if (message.type === 'GET_PROJECTS') return [{ id: 'proj-1', name: '项目一' }];
+      if (message.type === 'GET_SOURCE_PROJECTS') return [];
+      throw new Error(`unexpected message ${message.type}`);
+    });
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Active conversation title is displayed
+    const titleSpan = renderer.root.findAllByType('span').find(
+      (s) => s.props.title === '项目知识库会话' && s.props.className?.includes('truncate'),
+    );
+    expect(titleSpan).toBeDefined();
+
+    // Empty state guidance recognizes project scope
+    const emptyNotice = renderer.root.findAllByType('p').find((p) => p.props.children === '关于已关联项目，问点什么。');
+    expect(emptyNotice).toBeDefined();
+
+    // Type a message
+    const input = renderer.root.findByType('textarea');
+    await act(async () => {
+      input.props.onChange({ target: { value: '关于项目知识库的提问' } });
+    });
+
+    // Send button should be enabled
+    const sendButton = renderer.root.findAllByProps({ 'aria-label': '发送' })[0];
+    expect(sendButton).toBeDefined();
+    expect(sendButton!.props.disabled).toBe(false);
+
+    // Send message
+    await act(async () => {
+      sendButton!.props.onClick();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const port = connect.mock.results[0]?.value;
+    expect(port).toBeDefined();
+    const sendCalls = port.postMessage.mock.calls
+      .map(([msg]: [{ type?: string; tabId?: number; text?: string; sessionId?: string }]) => msg)
+      .filter((msg: { type?: string }) => msg.type === 'send');
+    expect(sendCalls.length).toBeGreaterThan(0);
+    const sent = sendCalls[0];
+    expect(sent.tabId).toBeUndefined();
+    expect(sent.text).toBe('关于项目知识库的提问');
+    expect(sent.sessionId).toBe('conv-project-1');
+  });
+
+  it('disables tabless chat submit when active conversation has empty projectIds on no-video page', async () => {
+    currentVideo = null;
+    currentTabId = null;
+    const emptyConv: Conversation = {
+      id: 'conv-empty-1',
+      title: '未关联项目会话',
+      scope: 'global',
+      video: null,
+      videoKey: null,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'active',
+      projectIds: [],
+    };
+
+    send.mockImplementation(async (message: { type: string }) => {
+      if (message.type === 'GET_SETTINGS') return settings;
+      if (message.type === 'GET_VIDEO_STATE') return { video: null, transcript: null, currentMs: 0 };
+      if (message.type === 'GET_CONVERSATIONS') return [emptyConv];
+      if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
+      if (message.type === 'GET_TRANSLATION') return null;
+      if (message.type === 'GET_PROJECTS') return [];
+      if (message.type === 'GET_SOURCE_PROJECTS') return [];
+      throw new Error(`unexpected message ${message.type}`);
+    });
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const input = renderer.root.findByType('textarea');
+    await act(async () => {
+      input.props.onChange({ target: { value: '提问内容' } });
+    });
+
+    // Send button must remain disabled because projectIds is empty and tabId is null
+    const sendButton = renderer.root.findAllByProps({ 'aria-label': '发送' })[0];
+    expect(sendButton).toBeDefined();
+    expect(sendButton!.props.disabled).toBe(true);
+
+    // Attempting to submit must not emit send
+    await act(async () => {
+      sendButton!.props.onClick();
+      await Promise.resolve();
+    });
+
+    const port = connect.mock.results[0]?.value;
+    if (port) {
+      expect(port.postMessage.mock.calls.some(([m]: [{ type?: string }]) => m.type === 'send')).toBe(false);
+    }
+  });
+
+  it('disables tabless chat submit when history saving is off (temporary session) on no-video page', async () => {
+    currentVideo = null;
+    currentTabId = null;
+    settings.chat.saveHistory = false;
+
+    send.mockImplementation(async (message: { type: string }) => {
+      if (message.type === 'GET_SETTINGS') return settings;
+      if (message.type === 'GET_VIDEO_STATE') return { video: null, transcript: null, currentMs: 0 };
+      if (message.type === 'GET_CONVERSATIONS') return [];
+      if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
+      if (message.type === 'GET_TRANSLATION') return null;
+      if (message.type === 'GET_PROJECTS') return [];
+      if (message.type === 'GET_SOURCE_PROJECTS') return [];
+      throw new Error(`unexpected message ${message.type}`);
+    });
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const input = renderer.root.findByType('textarea');
+    await act(async () => {
+      input.props.onChange({ target: { value: '临时提问' } });
+    });
+
+    const sendButton = renderer.root.findAllByProps({ 'aria-label': '发送' })[0];
+    expect(sendButton).toBeDefined();
+    expect(sendButton!.props.disabled).toBe(true);
+  });
+
+  it('keeps summarize, capture-frame, selection explanation, and video presets tab-gated, while global preset is usable tabless when project-scoped', async () => {
+    currentVideo = null;
+    currentTabId = null;
+    const scopedConv: Conversation = {
+      id: 'conv-project-1',
+      title: '项目会话',
+      scope: 'global',
+      video: null,
+      videoKey: null,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'active',
+      projectIds: ['proj-1'],
+    };
+
+    send.mockImplementation(async (message: { type: string }) => {
+      if (message.type === 'GET_SETTINGS') return settings;
+      if (message.type === 'GET_VIDEO_STATE') return { video: null, transcript: null, currentMs: 0 };
+      if (message.type === 'GET_CONVERSATIONS') return [scopedConv];
+      if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
+      if (message.type === 'GET_TRANSLATION') return null;
+      if (message.type === 'GET_PROJECTS') return [{ id: 'proj-1', name: '项目一' }];
+      if (message.type === 'GET_SOURCE_PROJECTS') return [];
+      throw new Error(`unexpected message ${message.type}`);
+    });
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Summarize preset button is disabled without tab
+    const summaryBtn = renderer.root.findAllByType('button').find((b) => b.props.children === '章节总结');
+    expect(summaryBtn).toBeDefined();
+    expect(summaryBtn?.props.disabled).toBe(true);
+
+    // Video-scoped preset button is disabled without tab
+    const videoPromptBtn = renderer.root.findAllByType('button').find((b) => b.props.children === '核心观点');
+    expect(videoPromptBtn).toBeDefined();
+    expect(videoPromptBtn?.props.disabled).toBe(true);
+
+    // Global preset button is enabled because active durable conversation has project scope
+    const globalPromptBtn = renderer.root.findAllByType('button').find((b) => b.props.children === '全局知识');
+    expect(globalPromptBtn).toBeDefined();
+    expect(globalPromptBtn?.props.disabled).toBe(false);
+
+    // Click global preset button -> emits tabless chat.send
+    await act(async () => {
+      globalPromptBtn?.props.onClick();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const port = connect.mock.results[0]?.value;
+    expect(port).toBeDefined();
+    const sendCalls = port.postMessage.mock.calls
+      .map(([msg]: [{ type?: string; tabId?: number; text?: string }]) => msg)
+      .filter((msg: { type?: string }) => msg.type === 'send');
+    expect(sendCalls.length).toBeGreaterThan(0);
+    const sentPrompt = sendCalls.find((c: { text?: string }) => c.text === '基于已关联项目回答问题');
+    expect(sentPrompt).toBeDefined();
+    expect(sentPrompt.tabId).toBeUndefined();
+
+    // Capture-frame button is disabled without tab
+    const captureBtn = renderer.root.findAllByType('button').find((b) => b.props.title === '截取当前播放的视频帧画面');
+    expect(captureBtn).toBeDefined();
+    expect(captureBtn?.props.disabled).toBe(true);
+  });
+
+  it('proves tabless send and disabled video-only controls when active tab exists (tabId is non-null) but video is null and session is project-scoped', async () => {
+    currentVideo = null;
+    currentTabId = 7;
+    const scopedConv: Conversation = {
+      id: 'conv-project-scoped-tab',
+      title: '有Tab无视频项目会话',
+      scope: 'global',
+      video: null,
+      videoKey: null,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'active',
+      projectIds: ['proj-1'],
+    };
+
+    send.mockImplementation(async (message: { type: string }) => {
+      if (message.type === 'GET_SETTINGS') return settings;
+      if (message.type === 'GET_VIDEO_STATE') return { video: null, transcript: null, currentMs: 0 };
+      if (message.type === 'GET_CONVERSATIONS') return [scopedConv];
+      if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
+      if (message.type === 'GET_TRANSLATION') return null;
+      if (message.type === 'GET_PROJECTS') return [{ id: 'proj-1', name: '项目一' }];
+      if (message.type === 'GET_SOURCE_PROJECTS') return [];
+      throw new Error(`unexpected message ${message.type}`);
+    });
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Empty state guidance and composer placeholder recognize project scope despite non-null tabId
+    const emptyNotice = renderer.root.findAllByType('p').find((p) => p.props.children === '关于已关联项目，问点什么。');
+    expect(emptyNotice).toBeDefined();
+
+    const input = renderer.root.findByType('textarea');
+    expect(input.props.placeholder).toBe('向项目知识库提问…');
+
+    // Video-only controls are disabled despite non-null tabId
+    const summaryBtn = renderer.root.findAllByType('button').find((b) => b.props.children === '章节总结');
+    expect(summaryBtn).toBeDefined();
+    expect(summaryBtn?.props.disabled).toBe(true);
+
+    const videoPromptBtn = renderer.root.findAllByType('button').find((b) => b.props.children === '核心观点');
+    expect(videoPromptBtn).toBeDefined();
+    expect(videoPromptBtn?.props.disabled).toBe(true);
+
+    const captureBtn = renderer.root.findAllByType('button').find((b) => b.props.title === '截取当前播放的视频帧画面');
+    expect(captureBtn).toBeDefined();
+    expect(captureBtn?.props.disabled).toBe(true);
+
+    // Global preset is enabled for project-scoped session
+    const globalPromptBtn = renderer.root.findAllByType('button').find((b) => b.props.children === '全局知识');
+    expect(globalPromptBtn).toBeDefined();
+    expect(globalPromptBtn?.props.disabled).toBe(false);
+
+    // Plain text input enables submit
+    await act(async () => {
+      input.props.onChange({ target: { value: '向项目知识库发起提问' } });
+    });
+
+    const sendButton = renderer.root.findAllByProps({ 'aria-label': '发送' })[0];
+    expect(sendButton).toBeDefined();
+    expect(sendButton!.props.disabled).toBe(false);
+
+    // Submit plain message -> emits tabless chat.send (tabId is omitted/undefined)
+    await act(async () => {
+      sendButton!.props.onClick();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const port = connect.mock.results[0]?.value;
+    expect(port).toBeDefined();
+    const sendCalls = port.postMessage.mock.calls
+      .map(([msg]: [{ type?: string; tabId?: number; text?: string; sessionId?: string }]) => msg)
+      .filter((msg: { type?: string }) => msg.type === 'send');
+    expect(sendCalls.length).toBeGreaterThan(0);
+    const sent = sendCalls[0];
+    expect(sent.tabId).toBeUndefined();
+    expect(sent.text).toBe('向项目知识库发起提问');
+    expect(sent.sessionId).toBe('conv-project-scoped-tab');
+
+    // Finish streaming for the first turn so quick prompts remount
+    await act(async () => {
+      portMessageHandler?.({ type: 'done', sessionId: 'conv-project-scoped-tab', turnId: 'turn-1' });
+      await Promise.resolve();
+    });
+
+    // Global preset also sends tabless without tabId
+    const remountedGlobalBtn = renderer.root.findAllByType('button').find((b) => b.props.children === '全局知识');
+    expect(remountedGlobalBtn).toBeDefined();
+    expect(remountedGlobalBtn?.props.disabled).toBe(false);
+
+    await act(async () => {
+      remountedGlobalBtn?.props.onClick();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const updatedSendCalls = port.postMessage.mock.calls
+      .map(([msg]: [{ type?: string; tabId?: number; text?: string }]) => msg)
+      .filter((msg: { type?: string }) => msg.type === 'send');
+    const sentPreset = updatedSendCalls.find((c: { text?: string }) => c.text === '基于已关联项目回答问题');
+    expect(sentPreset).toBeDefined();
+    expect(sentPreset.tabId).toBeUndefined();
+  });
+
+  it('keeps submit and video-only controls disabled when active tab exists (tabId is non-null) but video is null and session is unscoped', async () => {
+    currentVideo = null;
+    currentTabId = 7;
+    const unscopedConv: Conversation = {
+      id: 'conv-unscoped-tab',
+      title: '有Tab无视频无项目会话',
+      scope: 'global',
+      video: null,
+      videoKey: null,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'active',
+      projectIds: [],
+    };
+
+    send.mockImplementation(async (message: { type: string }) => {
+      if (message.type === 'GET_SETTINGS') return settings;
+      if (message.type === 'GET_VIDEO_STATE') return { video: null, transcript: null, currentMs: 0 };
+      if (message.type === 'GET_CONVERSATIONS') return [unscopedConv];
+      if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
+      if (message.type === 'GET_TRANSLATION') return null;
+      if (message.type === 'GET_PROJECTS') return [];
+      if (message.type === 'GET_SOURCE_PROJECTS') return [];
+      throw new Error(`unexpected message ${message.type}`);
+    });
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Empty state guidance indicates no video detected
+    const emptyNotice = renderer.root.findAllByType('p').find((p) => p.props.children === '未检测到视频');
+    expect(emptyNotice).toBeDefined();
+
+    // All presets and capture are disabled: tab presence must not fake video context
+    const summaryBtn = renderer.root.findAllByType('button').find((b) => b.props.children === '章节总结');
+    expect(summaryBtn?.props.disabled).toBe(true);
+
+    const videoPromptBtn = renderer.root.findAllByType('button').find((b) => b.props.children === '核心观点');
+    expect(videoPromptBtn?.props.disabled).toBe(true);
+
+    const captureBtn = renderer.root.findAllByType('button').find((b) => b.props.title === '截取当前播放的视频帧画面');
+    expect(captureBtn?.props.disabled).toBe(true);
+
+    const globalPromptBtn = renderer.root.findAllByType('button').find((b) => b.props.children === '全局知识');
+    expect(globalPromptBtn?.props.disabled).toBe(true);
+
+    // Typing text does not enable submit because there is neither video nor project scope
+    const input = renderer.root.findByType('textarea');
+    await act(async () => {
+      input.props.onChange({ target: { value: '尝试提问' } });
+    });
+
+    const sendButton = renderer.root.findAllByProps({ 'aria-label': '发送' })[0];
+    expect(sendButton).toBeDefined();
+    expect(sendButton!.props.disabled).toBe(true);
+
+    // Clicking send does nothing
+    await act(async () => {
+      sendButton!.props.onClick();
+      await Promise.resolve();
+    });
+
+    const port = connect.mock.results[0]?.value;
+    if (port) {
+      expect(port.postMessage.mock.calls.some(([m]: [{ type?: string }]) => m.type === 'send')).toBe(false);
+    }
+  });
+
+  it('keeps submit disabled when active tab exists (tabId is non-null) but video is null and saveHistory is false', async () => {
+    currentVideo = null;
+    currentTabId = 7;
+    settings.chat.saveHistory = false;
+
+    send.mockImplementation(async (message: { type: string }) => {
+      if (message.type === 'GET_SETTINGS') return settings;
+      if (message.type === 'GET_VIDEO_STATE') return { video: null, transcript: null, currentMs: 0 };
+      if (message.type === 'GET_CONVERSATIONS') return [];
+      if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
+      if (message.type === 'GET_TRANSLATION') return null;
+      if (message.type === 'GET_PROJECTS') return [];
+      if (message.type === 'GET_SOURCE_PROJECTS') return [];
+      throw new Error(`unexpected message ${message.type}`);
+    });
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const input = renderer.root.findByType('textarea');
+    await act(async () => {
+      input.props.onChange({ target: { value: '临时会话提问' } });
+    });
+
+    const sendButton = renderer.root.findAllByProps({ 'aria-label': '发送' })[0];
+    expect(sendButton).toBeDefined();
+    expect(sendButton!.props.disabled).toBe(true);
+
+    const captureBtn = renderer.root.findAllByType('button').find((b) => b.props.title === '截取当前播放的视频帧画面');
+    expect(captureBtn?.props.disabled).toBe(true);
+  });
+
+  it('disables or omits selection ask control and prevents chat send when tab exists but video is null', async () => {
+    currentVideo = null;
+    currentTabId = 7;
+
+    send.mockImplementation(async (message: { type: string }) => {
+      if (message.type === 'GET_SETTINGS') return settings;
+      if (message.type === 'GET_VIDEO_STATE') return { video: null, transcript: null, currentMs: 0 };
+      if (message.type === 'GET_CONVERSATIONS') return [];
+      if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
+      if (message.type === 'GET_TRANSLATION') return null;
+      if (message.type === 'GET_PROJECTS') return [];
+      if (message.type === 'GET_SOURCE_PROJECTS') return [];
+      throw new Error(`unexpected message ${message.type}`);
+    });
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Switch to transcript tab
+    const tabButton = renderer.root.findAllByType('button').find((button) => button.props.children === '字幕');
+    await act(async () => tabButton?.props.onClick());
+
+    // Simulate text selection in transcript pane
+    const selection = {
+      toString: () => '无视频选中文本',
+      rangeCount: 1,
+      getRangeAt: () => ({ getBoundingClientRect: () => ({ left: 20, bottom: 20 }) }),
+    };
+    (globalThis.window as unknown as { getSelection: () => typeof selection }).getSelection = () => selection;
+    const transcript = renderer.root.findAll((node) => typeof node.props.onMouseUp === 'function').at(-1);
+    await act(async () => transcript?.props.onMouseUp());
+
+    // Selection ask control must be absent or disabled
+    const ask = renderer.root.findAllByType('button').find((button) => button.props.children === '提问');
+    expect(ask == null || ask.props.disabled).toBe(true);
+
+    if (ask) {
+      expect(ask.props.disabled).toBe(true);
+      await act(async () => {
+        ask.props.onClick?.();
+        await Promise.resolve();
+      });
+    }
+
+    // Must not call chat send
+    const port = connect.mock.results[0]?.value;
+    if (port) {
+      expect(port.postMessage.mock.calls.some(([message]: [{ type?: string }]) => message.type === 'send')).toBe(false);
+    }
   });
 });

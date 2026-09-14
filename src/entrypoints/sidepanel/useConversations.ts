@@ -151,13 +151,6 @@ export function useConversations(
       if (saveHistory !== true) return;
       const operationGeneration = generationRef.current;
 
-      if (!stableVideo) {
-        setConversations([]);
-        setActiveId(null);
-        setLoading(false);
-        return;
-      }
-
       const listKey = vKey ?? '__all__';
       setLoading(true);
       try {
@@ -183,7 +176,7 @@ export function useConversations(
         if (isCurrent() && generationRef.current === operationGeneration) setLoading(false);
       }
     },
-    [getDurableList, saveHistory, stableVideo, vKey],
+    [getDurableList, saveHistory, vKey],
   );
 
   useEffect(() => {
@@ -195,15 +188,6 @@ export function useConversations(
     }
 
     let cancelled = false;
-
-    if (!stableVideo) {
-      setConversations([]);
-      setActiveId(null);
-      setLoading(false);
-      return () => {
-        cancelled = true;
-      };
-    }
 
     if (saveHistory === false) {
       // These sessions intentionally exist only in React state. In particular,
@@ -254,7 +238,6 @@ export function useConversations(
 
     const video = stableVideoRef.current;
     const videoKey = videoKeyRef.current;
-    if (!video || !videoKey) return null;
 
     const current = conversationsRef.current.find(
       (conversation) => conversation.id === activeIdRef.current,
@@ -262,12 +245,12 @@ export function useConversations(
     if (
       current &&
       !temporaryIdsRef.current.has(current.id) &&
-      current.videoKey === videoKey
+      (!videoKey || current.videoKey === videoKey)
     ) {
       return current;
     }
 
-    const ensureKey = videoKey;
+    const ensureKey = videoKey ?? '__all__';
     const ensureGeneration = generationRef.current;
     const previous = ensureRef.current;
     if (previous?.key === ensureKey) return previous.promise;
@@ -277,14 +260,15 @@ export function useConversations(
       if (
         generationRef.current !== ensureGeneration ||
         saveHistoryRef.current !== true ||
-        videoKeyRef.current !== ensureKey ||
-        stableVideoRef.current == null
+        videoKeyRef.current !== videoKey ||
+        (videoKey != null && stableVideoRef.current == null)
       ) {
         return null;
       }
 
-      let selected = list[0];
+      let selected = list.find((c) => c.id === activeIdRef.current) ?? list[0];
       if (!selected) {
+        if (!video || !videoKey) return null;
         // Check immediately before CREATE as well as after GET. A settings
         // change can happen while the list request is in flight.
         if (
@@ -305,8 +289,8 @@ export function useConversations(
       if (
         generationRef.current !== ensureGeneration ||
         saveHistoryRef.current !== true ||
-        videoKeyRef.current !== ensureKey ||
-        stableVideoRef.current == null
+        videoKeyRef.current !== videoKey ||
+        (videoKey != null && stableVideoRef.current == null)
       ) {
         return null;
       }
@@ -345,14 +329,6 @@ export function useConversations(
 
       const video = stableVideoRef.current;
       const videoKey = videoKeyRef.current;
-      // Durable conversations are listed by videoKey, so one created without a
-      // video would be written to the database and then never appear in any
-      // list again. Refuse rather than leave an orphan behind — and throw
-      // rather than return null, or the 新会话 button is a silent no-op.
-      if (!video || !videoKey) {
-        throw new Error('这个页面上没有检测到视频，无法新建会话。');
-      }
-
       const generation = generationRef.current;
       const created = await createDurable(video, nextTitle, generation, videoKey);
       if (!created) return null;
@@ -363,7 +339,8 @@ export function useConversations(
         generationRef.current === generation &&
         saveHistoryRef.current === true &&
         videoKeyRef.current === videoKey &&
-        stableVideoRef.current === video
+        stableVideoRef.current?.tid === video?.tid &&
+        stableVideoRef.current?.vid === video?.vid
       ) {
         temporaryIdsRef.current.delete(created.id);
         conversationsRef.current = [created, ...conversationsRef.current];
@@ -433,7 +410,7 @@ export function useConversations(
       );
       // Synchronously block any conversation that is absent from the current
       // list or belongs to a different (stale) video lifecycle before sending.
-      if (!target || (target.videoKey ?? null) !== (videoKeyRef.current ?? null)) {
+      if (!target || (videoKeyRef.current && (target.videoKey ?? null) !== videoKeyRef.current)) {
         return null;
       }
 
@@ -495,7 +472,8 @@ export function useConversations(
   const activeConversation = useMemo(() => {
     const found = conversations.find((conversation) => conversation.id === activeId) ?? null;
     if (!found) return null;
-    return (found.videoKey ?? null) === (vKey ?? null) ? found : null;
+    if (!vKey) return found;
+    return (found.videoKey ?? null) === vKey ? found : null;
   }, [conversations, activeId, vKey]);
 
   return {

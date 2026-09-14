@@ -71,7 +71,7 @@ function ToggleHarness({
   onReady,
 }: {
   saveHistory: boolean;
-  video: VideoRef;
+  video: VideoRef | null;
   onReady: (value: ReturnType<typeof useConversations>) => void;
 }) {
   const value = useConversations(currentVideo, { saveHistory });
@@ -243,7 +243,7 @@ describe('useConversations.setProjectIds durable scope replacement', () => {
     let current!: ReturnType<typeof useConversations>;
     let renderer!: ReactTestRenderer;
     let nextSaveHistory = saveHistory;
-    let nextVideo: VideoRef = video;
+    let nextVideo: VideoRef | null = video;
     const element = () => (
       <ToggleHarness
         saveHistory={nextSaveHistory}
@@ -260,7 +260,7 @@ describe('useConversations.setProjectIds durable scope replacement', () => {
         nextSaveHistory = nextSaveHistoryValue;
         act(() => { renderer.update(element()); });
       },
-      updateVideo(nextVideoValue: VideoRef) {
+      updateVideo(nextVideoValue: VideoRef | null) {
         nextVideo = nextVideoValue;
         act(() => { renderer.update(element()); });
       },
@@ -461,6 +461,147 @@ describe('useConversations.setProjectIds durable scope replacement', () => {
     await act(async () => { await hook.current.setProjectIds('c2', ['p1']); });
     expect(hook.current.conversations.find((c) => c.id === 'c2')?.projectIds).toEqual(['p1']);
     expect(send.mock.calls.some(([message]) => message.type === 'UPDATE_CONVERSATION')).toBe(true);
+    hook.unmount();
+  });
+
+  it('retains and resolves durable scoped conversation when video is null (no-video page)', async () => {
+    const cScoped: Conversation = {
+      id: 'c-global-1',
+      title: '项目知识库会话',
+      scope: 'global',
+      video: null,
+      videoKey: null,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'active',
+      projectIds: ['p1', 'p2'],
+    };
+    const send = vi.fn(async (message: SendMsg) => {
+      if (message.type === 'GET_CONVERSATIONS') {
+        expect(message.videoKey).toBeUndefined();
+        return [cScoped];
+      }
+      throw new Error(`unexpected message ${message.type}`);
+    });
+    vi.stubGlobal('chrome', {
+      storage: { local: { onChanged: { addListener: vi.fn(), removeListener: vi.fn() } } },
+      runtime: { sendMessage: send },
+    });
+
+    let current!: ReturnType<typeof useConversations>;
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(
+        <ToggleHarness saveHistory video={null} onReady={(value) => (current = value)} />,
+      );
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    expect(current.activeConversation?.id).toBe('c-global-1');
+    expect(current.activeConversation?.projectIds).toEqual(['p1', 'p2']);
+    expect(current.conversations.map((c) => c.id)).toEqual(['c-global-1']);
+
+    let ensured!: Conversation | null;
+    await act(async () => {
+      ensured = await current.ensureActive();
+    });
+    expect(ensured?.id).toBe('c-global-1');
+    expect(ensured?.projectIds).toEqual(['p1', 'p2']);
+    renderer.unmount();
+  });
+
+  it('allows creating, selecting and setting project scope for a durable conversation on a no-video page', async () => {
+    const created: Conversation = {
+      id: 'c-created-1',
+      title: '新会话',
+      scope: 'global',
+      video: null,
+      videoKey: null,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'active',
+      projectIds: [],
+    };
+    const scoped: Conversation = {
+      ...created,
+      projectIds: ['proj-a'],
+      updatedAt: 2,
+    };
+    const send = vi.fn(async (message: SendMsg) => {
+      if (message.type === 'GET_CONVERSATIONS') return [];
+      if (message.type === 'CREATE_CONVERSATION') {
+        expect(message.video).toBeUndefined();
+        return created;
+      }
+      if (message.type === 'UPDATE_CONVERSATION') {
+        expect(message.conversationId).toBe('c-created-1');
+        expect(message.patch?.projectIds).toEqual(['proj-a']);
+        return scoped;
+      }
+      throw new Error(`unexpected message ${message.type}`);
+    });
+    vi.stubGlobal('chrome', {
+      storage: { local: { onChanged: { addListener: vi.fn(), removeListener: vi.fn() } } },
+      runtime: { sendMessage: send },
+    });
+
+    let current!: ReturnType<typeof useConversations>;
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(
+        <ToggleHarness saveHistory video={null} onReady={(value) => (current = value)} />,
+      );
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    let newConv!: Conversation | null;
+    await act(async () => {
+      newConv = await current.create('新会话');
+    });
+    expect(newConv?.id).toBe('c-created-1');
+    expect(current.activeConversation?.id).toBe('c-created-1');
+    expect(current.activeConversation?.projectIds).toEqual([]);
+
+    let updatedConv!: Conversation | null;
+    await act(async () => {
+      updatedConv = await current.setProjectIds('c-created-1', ['proj-a']);
+    });
+    expect(updatedConv?.projectIds).toEqual(['proj-a']);
+    expect(current.activeConversation?.projectIds).toEqual(['proj-a']);
+    renderer.unmount();
+  });
+
+  it('retains existing video+project conversation when navigating from video to no-video', async () => {
+    const cVideoScoped: Conversation = {
+      id: 'c-video-scoped',
+      title: '视频加项目会话',
+      scope: 'video',
+      video,
+      videoKey: 'generic:video-1',
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'active',
+      projectIds: ['p1'],
+    };
+    const send = vi.fn(async (message: SendMsg) => {
+      if (message.type === 'GET_CONVERSATIONS') {
+        // When videoKey is provided, returns video-scoped list; when undefined, returns all
+        return [cVideoScoped];
+      }
+      throw new Error(`unexpected message ${message.type}`);
+    });
+
+    const hook = renderWith(send, true);
+    await act(async () => { await Promise.resolve(); });
+    expect(hook.current.activeConversation?.id).toBe('c-video-scoped');
+
+    // Navigate to no-video page
+    hook.updateVideo(null);
+    await act(async () => { await Promise.resolve(); });
+
+    // The conversation is retained and resolves to activeConversation
+    expect(hook.current.activeConversation?.id).toBe('c-video-scoped');
+    expect(hook.current.activeConversation?.projectIds).toEqual(['p1']);
     hook.unmount();
   });
 });

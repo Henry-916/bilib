@@ -317,6 +317,12 @@ export function App() {
           }
           return;
         }
+
+        if ((videoKeyRef.current == null || tabId == null) && (session.projectIds?.length ?? 0) === 0) {
+          pendingChatActionsRef.current.shift();
+          setQueueError('没有可用的上下文：这个标签页没有视频，该会话也没有关联任何知识库项目。');
+          continue;
+        }
         if (videoKeyRef.current !== pending.videoKey) {
           pendingChatActionsRef.current.shift();
           continue;
@@ -396,20 +402,34 @@ export function App() {
     videoKey,
   ]);
 
+  const hasVideo = state.video != null;
+
+  const isProjectScoped =
+    saveHistory === true &&
+    conversations.activeConversation != null &&
+    Array.isArray(conversations.activeConversation.projectIds) &&
+    conversations.activeConversation.projectIds.length > 0;
+
   const sendChat = useCallback(
     (text: string, attachments?: ChatAttachment[]) => {
-      if (tabId == null) return;
-      void queueChatAction((currentChat) => currentChat.send(tabId, text, attachments));
+      if (hasVideo && tabId != null) {
+        void queueChatAction((currentChat) => currentChat.send(tabId, text, attachments));
+      } else if (
+        saveHistoryRef.current === true &&
+        conversations.activeConversation &&
+        conversations.activeConversation.projectIds.length > 0 &&
+        (!attachments || attachments.length === 0)
+      ) {
+        void queueChatAction((currentChat) => currentChat.send(undefined, text));
+      }
     },
-    [queueChatAction, tabId],
+    [conversations.activeConversation, hasVideo, queueChatAction, tabId],
   );
 
   const summarizeChat = useCallback(() => {
-    if (tabId == null) return;
+    if (!hasVideo || tabId == null) return;
     void queueChatAction((currentChat) => currentChat.summarize(tabId));
-  }, [queueChatAction, tabId]);
-
-  const hasVideo = state.video != null;
+  }, [hasVideo, queueChatAction, tabId]);
 
   useEffect(() => {
     // Do not mark a video attempted until a usable tab id exists. A failure
@@ -422,6 +442,7 @@ export function App() {
   }, [autoFetch, failure, fetchTranscript, loading, state.transcript, tabId, videoKey]);
 
   const handleAskSelection = (text: string) => {
+    if (!hasVideo || tabId == null) return;
     setTab('chat');
     sendChat(`请结合视频上下文，解释这段字幕内容：\n"${text}"`);
   };
@@ -625,6 +646,7 @@ export function App() {
           chat={chat}
           tabId={tabId}
           hasVideo={hasVideo}
+          isProjectScoped={isProjectScoped}
           onSeek={seek}
           hasTranscript={state.transcript != null}
           quickPrompts={quickPrompts}
@@ -642,7 +664,7 @@ export function App() {
           transcript={state.transcript}
           currentMs={state.currentMs}
           onSeek={seek}
-          onAskSelection={handleAskSelection}
+          onAskSelection={hasVideo && tabId != null ? handleAskSelection : undefined}
           subtitleSettings={subtitleSettings}
           exportSettings={exportSettings}
         />
@@ -736,6 +758,7 @@ function ChatPane({
   chat,
   tabId,
   hasVideo,
+  isProjectScoped,
   onSeek,
   hasTranscript,
   quickPrompts,
@@ -747,6 +770,7 @@ function ChatPane({
   chat: ReturnType<typeof useChat>;
   tabId: number | null;
   hasVideo: boolean;
+  isProjectScoped: boolean;
   onSeek: (ms: number) => void;
   hasTranscript: boolean;
   quickPrompts: PromptPreset[];
@@ -777,12 +801,14 @@ function ChatPane({
           <div className="space-y-3 p-2 text-neutral-500 dark:text-neutral-400">
             <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/70 p-4 text-center dark:border-neutral-800 dark:bg-neutral-800/40">
               <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
-                {hasVideo ? '关于这个视频，问点什么。' : '未检测到视频'}
+                {hasVideo ? '关于这个视频，问点什么。' : isProjectScoped ? '关于已关联项目，问点什么。' : '未检测到视频'}
               </p>
               <p className="mt-1 text-[11px] text-neutral-400 dark:text-neutral-500">
                 {hasVideo
                   ? '从下方输入问题，或选择快捷提示词开始对话'
-                  : '请在当前标签页打开支持的视频'}
+                  : isProjectScoped
+                    ? '从下方输入问题，开始与项目知识库对话'
+                    : '请在当前标签页打开支持的视频'}
               </p>
             </div>
           </div>
@@ -825,6 +851,8 @@ function ChatPane({
       <ChatInput
         chat={chat}
         tabId={tabId}
+        hasVideo={hasVideo}
+        isProjectScoped={isProjectScoped}
         quickPrompts={enabledPrompts}
         onSend={onSend}
         onSummarize={onSummarize}
@@ -833,27 +861,54 @@ function ChatPane({
   );
 }
 
+function isPromptDisabled(
+  prompt: PromptPreset,
+  hasVideo: boolean,
+  tabId: number | null,
+  isProjectScoped: boolean,
+) {
+  if (hasVideo && tabId != null) return false;
+  if (prompt.id === 'preset-summary' || prompt.scope === 'video' || prompt.scope === 'selection') {
+    return true;
+  }
+  return !isProjectScoped;
+}
+
 function runPrompt(
   chat: ReturnType<typeof useChat>,
+  hasVideo: boolean,
   tabId: number | null,
   prompt: PromptPreset,
   onSend: (text: string, attachments?: ChatAttachment[]) => void,
   onSummarize: () => void,
+  isProjectScoped: boolean,
 ) {
-  if (tabId == null) return;
-  if (prompt.id === 'preset-summary') onSummarize();
-  else onSend(prompt.prompt);
+  if (prompt.id === 'preset-summary') {
+    if (hasVideo && tabId != null) onSummarize();
+    return;
+  }
+  if (prompt.scope === 'video' || prompt.scope === 'selection') {
+    if (hasVideo && tabId != null) onSend(prompt.prompt);
+    return;
+  }
+  if ((hasVideo && tabId != null) || isProjectScoped) {
+    onSend(prompt.prompt);
+  }
 }
 
 function ChatInput({
   chat,
   tabId,
+  hasVideo,
+  isProjectScoped,
   quickPrompts,
   onSend,
   onSummarize,
 }: {
   chat: ReturnType<typeof useChat>;
   tabId: number | null;
+  hasVideo: boolean;
+  isProjectScoped: boolean;
   quickPrompts: PromptPreset[];
   onSend: (text: string, attachments?: ChatAttachment[]) => void;
   onSummarize: () => void;
@@ -864,7 +919,7 @@ function ChatInput({
   const [captureError, setCaptureError] = useState<string | null>(null);
 
   const captureFrame = async () => {
-    if (tabId == null || capturing) return;
+    if (!hasVideo || tabId == null || capturing) return;
     setCapturing(true);
     setCaptureError(null);
     try {
@@ -897,13 +952,24 @@ function ChatInput({
 
   const submit = () => {
     const text = draft.trim();
-    if ((!text && !attachment) || tabId == null || chat.streaming) return;
-    onSend(text || '请根据画面内容进行分析。', attachment ? [attachment] : undefined);
-    setDraft('');
-    setAttachment(null);
+    if (chat.streaming) return;
+    if (hasVideo && tabId != null) {
+      if (!text && !attachment) return;
+      onSend(text || '请根据画面内容进行分析。', attachment ? [attachment] : undefined);
+      setDraft('');
+      setAttachment(null);
+    } else if (isProjectScoped && text) {
+      onSend(text);
+      setDraft('');
+      setAttachment(null);
+    }
   };
 
-  const canSubmit = (draft.trim().length > 0 || attachment != null) && tabId != null && !chat.streaming;
+  const canSubmit =
+    !chat.streaming &&
+    (hasVideo && tabId != null
+      ? draft.trim().length > 0 || attachment != null
+      : isProjectScoped && draft.trim().length > 0 && attachment == null);
 
   return (
     <div className="border-t border-neutral-200/80 p-2 dark:border-neutral-800">
@@ -915,8 +981,8 @@ function ChatInput({
                 type="button"
                 key={prompt.id}
                 className="rounded-full border border-neutral-200 bg-white px-2 py-0.5 text-[10px] font-medium text-neutral-600 transition hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700"
-                disabled={tabId == null}
-                onClick={() => runPrompt(chat, tabId, prompt, onSend, onSummarize)}
+                disabled={isPromptDisabled(prompt, hasVideo, tabId, isProjectScoped)}
+                onClick={() => runPrompt(chat, hasVideo, tabId, prompt, onSend, onSummarize, isProjectScoped)}
               >
                 {prompt.name}
               </button>
@@ -960,7 +1026,13 @@ function ChatInput({
           className="w-full resize-none bg-transparent pr-8 text-xs leading-relaxed text-neutral-800 placeholder:text-neutral-400 outline-none dark:text-neutral-100 dark:placeholder:text-neutral-500"
           rows={2}
           value={draft}
-          placeholder="问点关于这个视频的，或截屏提问…"
+          placeholder={
+            hasVideo
+              ? '问点关于这个视频的，或截屏提问…'
+              : isProjectScoped
+                ? '向项目知识库提问…'
+                : '问点关于这个视频的，或截屏提问…'
+          }
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.shiftKey) {
@@ -977,7 +1049,7 @@ function ChatInput({
             <button
               type="button"
               onClick={() => void captureFrame()}
-              disabled={tabId == null || capturing}
+              disabled={!hasVideo || tabId == null || capturing}
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-neutral-500 disabled:opacity-40"
               title="截取当前播放的视频帧画面"
             >
@@ -1776,12 +1848,15 @@ function TranscriptPane({
         >
           <button
             type="button"
+            disabled={!onAskSelection}
             onClick={() => {
-              onAskSelection?.(selection);
+              if (!onAskSelection) return;
+              onAskSelection(selection);
               setSelection(null);
               setSelectionPos(null);
             }}
-            className="rounded px-2 py-0.5 text-xs font-medium text-blue-600"
+            className="rounded px-2 py-0.5 text-xs font-medium text-blue-600 disabled:cursor-not-allowed disabled:text-neutral-400 dark:disabled:text-neutral-500"
+            title={!onAskSelection ? '当前标签页没有检测到视频' : undefined}
           >
             提问
           </button>

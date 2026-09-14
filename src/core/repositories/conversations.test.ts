@@ -59,7 +59,12 @@ describe('IndexedDB repositories', () => {
       const projectA = await createProject('Conversation A');
       const projectB = await createProject('Conversation B');
       const projectC = await createProject('Conversation C');
-      expect(normalizeConversationProjectIds([projectA.id, projectA.id, '  ', null, projectB.id, 4])).toEqual([projectA.id, projectB.id]);
+      expect(normalizeConversationProjectIds([projectA.id, projectA.id, projectB.id])).toEqual([projectA.id, projectB.id]);
+      // A corrupt entry fails the whole scope closed rather than repairing it.
+      expect(normalizeConversationProjectIds([projectA.id, '  ', projectB.id])).toEqual([]);
+      expect(normalizeConversationProjectIds([projectA.id, null, projectB.id])).toEqual([]);
+      expect(normalizeConversationProjectIds([projectA.id, 4])).toEqual([]);
+      expect(normalizeConversationProjectIds('project-a')).toEqual([]);
 
       const conversation = await createConversation({ projectIds: [projectA.id, projectA.id, projectB.id] });
       expect(conversation.projectIds).toEqual([projectA.id, projectB.id]);
@@ -187,7 +192,7 @@ describe('IndexedDB repositories', () => {
       expect(await dbGet(STORES.conversations, conversation.id)).toEqual(deleted);
     });
 
-    it('repairs legacy project scope values on reads and message re-put', async () => {
+    it('fails a corrupt durable project scope closed while keeping the record readable', async () => {
       const legacy = {
         id: 'legacy-conversation', title: 'Legacy', scope: 'video' as const,
         video: { tid: 'youtube' as const, vid: 'legacy-video' }, videoKey: 'youtube:legacy-video',
@@ -195,19 +200,83 @@ describe('IndexedDB repositories', () => {
         projectIds: [ 'project-a', 'project-a', ' ', null, 3 ],
       };
       await dbPut(STORES.conversations, legacy);
-      expect((await getConversation(legacy.id))?.projectIds).toEqual(['project-a']);
+
+      // A single malformed entry wipes the effective scope instead of yielding
+      // the partially-valid list the writer could never have produced, and the
+      // rest of the conversation stays readable.
+      expect(await getConversation(legacy.id)).toMatchObject({
+        id: legacy.id,
+        title: 'Legacy',
+        scope: 'video',
+        video: { tid: 'youtube', vid: 'legacy-video' },
+        videoKey: 'youtube:legacy-video',
+        projectIds: [],
+      });
+      // Reading alone must not migrate or rewrite the stored record.
+      expect((await dbGet<{ projectIds?: unknown }>(STORES.conversations, legacy.id))?.projectIds)
+        .toEqual(['project-a', 'project-a', ' ', null, 3]);
+
       const message: ConversationMessage = {
         id: 'legacy-message', conversationId: legacy.id, turnId: 'legacy-turn', role: 'user',
         content: 'repair', status: 'complete', createdAt: 2,
       };
       await expect(saveMessage(message)).resolves.toBe(true);
-      expect((await dbGet<{ projectIds?: unknown }>(STORES.conversations, legacy.id))?.projectIds).toEqual(['project-a']);
-      await dbPut(STORES.conversations, { ...legacy, id: 'legacy-null-projects', projectIds: null });
-      await dbPut(STORES.conversations, { ...legacy, id: 'legacy-string-projects', projectIds: 'project-a' });
-      await dbPut(STORES.conversations, { ...legacy, id: 'legacy-missing-projects', projectIds: undefined });
-      expect((await listConversations()).find((item) => item.id === 'legacy-null-projects')?.projectIds).toEqual([]);
-      expect((await listConversations()).find((item) => item.id === 'legacy-string-projects')?.projectIds).toEqual([]);
-      expect((await listConversations()).find((item) => item.id === 'legacy-missing-projects')?.projectIds).toEqual([]);
+      // An unrelated write reputs the record, so the corrupt scope is replaced by
+      // the fail-closed empty scope rather than a partial repair.
+      expect((await dbGet<{ projectIds?: unknown }>(STORES.conversations, legacy.id))?.projectIds).toEqual([]);
+    });
+
+    it('resolves missing or non-array durable project scope to an empty scope', async () => {
+      const base = {
+        title: 'Legacy shape', scope: 'global' as const, video: null, videoKey: null,
+        createdAt: 1, updatedAt: 1, status: 'active' as const,
+      };
+      await dbPut(STORES.conversations, { ...base, id: 'legacy-null-projects', projectIds: null });
+      await dbPut(STORES.conversations, { ...base, id: 'legacy-string-projects', projectIds: 'project-a' });
+      await dbPut(STORES.conversations, { ...base, id: 'legacy-object-projects', projectIds: { 0: 'project-a' } });
+      await dbPut(STORES.conversations, { ...base, id: 'legacy-missing-projects' });
+
+      for (const id of [
+        'legacy-null-projects',
+        'legacy-string-projects',
+        'legacy-object-projects',
+        'legacy-missing-projects',
+      ]) {
+        expect(await getConversation(id)).toMatchObject({ id, title: 'Legacy shape', projectIds: [] });
+        expect((await listConversations()).find((item) => item.id === id)?.projectIds).toEqual([]);
+      }
+    });
+
+    it('fails closed for a single corrupt persisted item and deduplicates valid durable IDs', async () => {
+      const base = {
+        title: 'Durable scope', scope: 'global' as const, video: null, videoKey: null,
+        createdAt: 1, updatedAt: 1, status: 'active' as const,
+      };
+      const sparse = new Array<unknown>(2);
+      sparse[0] = 'project-a';
+      const cases: Array<[string, unknown]> = [
+        ['corrupt-number-item', ['valid-project', 42]],
+        ['corrupt-null-item', ['valid-project', null]],
+        ['corrupt-blank-item', ['valid-project', '   ']],
+        ['corrupt-nested-item', [['valid-project']]],
+        ['corrupt-sparse-array', sparse],
+      ];
+      for (const [id, projectIds] of cases) {
+        await dbPut(STORES.conversations, { ...base, id, projectIds });
+      }
+
+      for (const [id] of cases) {
+        // The valid entry is never exposed on its own.
+        expect((await getConversation(id))?.projectIds).toEqual([]);
+        expect((await listConversations()).find((item) => item.id === id)?.projectIds).toEqual([]);
+      }
+
+      await dbPut(STORES.conversations, {
+        ...base, id: 'valid-duplicates', projectIds: ['project-a', 'project-b', 'project-a'],
+      });
+      expect((await getConversation('valid-duplicates'))?.projectIds).toEqual(['project-a', 'project-b']);
+      expect((await listConversations()).find((item) => item.id === 'valid-duplicates')?.projectIds)
+        .toEqual(['project-a', 'project-b']);
     });
 
     it('retains project scope across a fresh repository module load', async () => {

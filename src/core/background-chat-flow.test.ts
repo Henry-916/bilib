@@ -75,7 +75,29 @@ const saveSummaryTurn = vi.fn(
 
 const listMessages = vi.fn(async (): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> => []);
 const updateConversation = vi.fn(async () => null);
+const setConversationProjects = vi.fn();
+const deleteProject = vi.fn(async () => {});
 const updateConversationTitleIfDefault = vi.fn(async (_id: string, _title: string) => null);
+const deleteConversation = vi.fn(async () => {});
+
+// Durable conversation registry for the background's single per-turn scope
+// read. An entry in `durableSessionIds` exists; `durableProjectIds` overrides
+// its projectIds (absent override -> a legacy record without the field).
+const durableProjectIds = new Map<string, string[]>();
+const getConversation = vi.fn(async (id: string) => {
+  if (!durableSessionIds.has(id)) return null;
+  const scoped = durableProjectIds.get(id);
+  return scoped === undefined ? { id } : { id, projectIds: [...scoped] };
+});
+
+// Scoped knowledge entry points imported (through the real agent -> tools
+// chain) and executed by knowledge tools.
+const searchKnowledgeMock = vi.fn(async (..._args: unknown[]): Promise<unknown[]> => []);
+const getKnowledgeChunkInScopeMock = vi.fn(async (..._args: unknown[]): Promise<unknown> => null);
+// Knowledge-removal lanes the revocation tests drive directly.
+const clearKnowledgeBaseMock = vi.fn(async () => {});
+const deleteKnowledgeDocumentMock = vi.fn(async () => {});
+const removeSourceFromProjectMock = vi.fn(async () => {});
 
 vi.mock('@/core/storage', () => ({
   clearTranscriptCache: vi.fn(),
@@ -95,14 +117,24 @@ vi.mock('@/core/db', () => ({
 
 vi.mock('@/core/repositories/conversations', () => ({
   createConversation: vi.fn(),
-  deleteConversation: vi.fn(),
+  deleteConversation,
+  getConversation,
   getConversationStats: vi.fn(),
   listConversations: vi.fn(),
   listMessages,
   saveMessage,
   saveSummaryTurn,
+  setConversationProjects,
   updateConversation,
   updateConversationTitleIfDefault,
+}));
+
+vi.mock('@/core/repositories/projects', () => ({
+  createProject: vi.fn(),
+  deleteProject,
+  getProject: vi.fn(),
+  listProjects: vi.fn(),
+  renameProject: vi.fn(),
 }));
 
 vi.mock('@/core/repositories/transcripts', () => ({
@@ -113,12 +145,25 @@ vi.mock('@/core/repositories/transcripts', () => ({
 }));
 
 vi.mock('@/core/repositories/knowledge', () => ({
-  clearKnowledgeBase: vi.fn(),
-  deleteKnowledgeDocument: vi.fn(),
+  clearKnowledgeBase: clearKnowledgeBaseMock,
+  deleteKnowledgeDocument: deleteKnowledgeDocumentMock,
+  getKnowledgeChunkInScope: getKnowledgeChunkInScopeMock,
   getKnowledgeStats: vi.fn(),
   indexVideoTranscript: vi.fn(),
   listKnowledgeDocuments: vi.fn(),
+  searchKnowledge: searchKnowledgeMock,
   searchKnowledgeChunks: vi.fn(),
+}));
+
+vi.mock('@/core/repositories/sources', () => ({
+  addSourceToProject: vi.fn(),
+  addVideoToProject: vi.fn(),
+  createProjectWithVideo: vi.fn(),
+  listProjectSources: vi.fn(),
+  listSourceProjects: vi.fn(),
+  listSourceProjectsByVideo: vi.fn(),
+  removeSourceFromProject: removeSourceFromProjectMock,
+  upsertVideoSource: vi.fn(),
 }));
 
 vi.mock('@/capture', () => ({
@@ -206,8 +251,9 @@ const chromeMock = {
 vi.stubGlobal('chrome', chromeMock);
 vi.stubGlobal('defineBackground', (entrypoint: () => void) => entrypoint);
 
-const { default: startBackground } = await import('@/entrypoints/background');
+const { default: startBackground, handleMessage } = await import('@/entrypoints/background');
 (startBackground as unknown as () => void)();
+const sender = {} as chrome.runtime.MessageSender;
 
 function sseResponse(chunks: string[], init: ResponseInit = {}): Response {
   const encoder = new TextEncoder();
@@ -241,6 +287,22 @@ function settings(saveHistory: boolean, autoTitle = false) {
   };
 }
 
+function requestBody(fetchMock: ReturnType<typeof stubFetch>, callIndex: number) {
+  const init = fetchMock.mock.calls[callIndex]?.[1] as RequestInit;
+  return JSON.parse(init.body as string) as {
+    messages?: Array<{ role: string; content: string }>;
+    tools?: Array<{ function?: { name?: string } }>;
+  };
+}
+
+function advertisedTools(fetchMock: ReturnType<typeof stubFetch>, callIndex = 0): string[] {
+  return (requestBody(fetchMock, callIndex).tools ?? []).map((t) => t.function?.name ?? '');
+}
+
+function systemPromptOf(fetchMock: ReturnType<typeof stubFetch>, callIndex = 0): string {
+  return requestBody(fetchMock, callIndex).messages?.find((m) => m.role === 'system')?.content ?? '';
+}
+
 function connectChatPort() {
   let onMessage: ((command: ChatPortCommand) => void) | undefined;
   let onDisconnect: (() => void) | undefined;
@@ -272,12 +334,39 @@ function connectChatPort() {
   };
 }
 
+/**
+ * Asserts the only terminals on a revoked turn's port are a single stop
+ * notice stamped with that turn's own ids: the panel closes its pending
+ * assistant entry with it, and everything the aborted model call emits later
+ * stays suppressed.
+ */
+function expectRevokedTerminal(
+  events: ChatPortEvent[],
+  expected: { sessionId: string; turnId: string },
+): void {
+  const terminals = events.filter((event) => event.type === 'done' || event.type === 'error');
+  expect(terminals).toEqual([
+    {
+      type: 'error',
+      message: '知识范围已变更，本次回答已停止，请重新发送。',
+      sessionId: expected.sessionId,
+      turnId: expected.turnId,
+    },
+  ]);
+}
+
 describe('background chat Port flow with real Agent and ReadableStream', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     chromeMock.tabs.sendMessage.mockResolvedValue(page);
     durableSessionIds.clear();
     durableSessionIds.add('session-1');
+    durableProjectIds.clear();
+    searchKnowledgeMock.mockResolvedValue([]);
+    getKnowledgeChunkInScopeMock.mockResolvedValue(null);
+    clearKnowledgeBaseMock.mockResolvedValue(undefined);
+    deleteKnowledgeDocumentMock.mockResolvedValue(undefined);
+    removeSourceFromProjectMock.mockResolvedValue(undefined);
     persistedMessageStore.length = 0;
     getSettings.mockResolvedValue(settings(true, true));
     listMessages.mockResolvedValue([]);
@@ -1940,6 +2029,1096 @@ describe('background chat Port flow with real Agent and ReadableStream', () => {
       content: 'Some initial text ',
       status: 'interrupted',
     });
+    // A user stop is not a revocation: the panel gets no error at all.
+    expect(chat.events.some((e) => e.type === 'error')).toBe(false);
+  });
+
+  it('durable project-only send runs without a tab, probes nothing, and advertises only knowledge tools', async () => {
+    durableSessionIds.add('project-session');
+    durableProjectIds.set('project-session', ['project-a', 'project-b']);
+    const fetchMock = stubFetch(async () =>
+      sseResponse([
+        data({ choices: [{ delta: { content: '项目答案。' }, finish_reason: 'stop' }] }),
+      ]),
+    );
+
+    const chat = connectChatPort();
+    chat.send({
+      type: 'send',
+      sessionId: 'project-session',
+      turnId: 'turn-proj-only',
+      text: '跨视频问题',
+    });
+
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'done')).toBe(true);
+    });
+
+    // Absent tab => the probe is never attempted.
+    expect(chromeMock.tabs.sendMessage).not.toHaveBeenCalled();
+    expect(getConversation).toHaveBeenCalledWith('project-session');
+    expect(advertisedTools(fetchMock)).toEqual(['search_knowledge', 'get_knowledge_chunk']);
+    const system = systemPromptOf(fetchMock);
+    expect(system).toContain('project knowledge conversation');
+    expect(system).not.toContain('Video title');
+
+    // Durable turn still persists both messages.
+    const saved = persistedMessageStore.filter((m) => m.conversationId === 'project-session');
+    expect(saved.map((m) => m.role)).toEqual(['user', 'assistant']);
+  });
+
+  it('no-tab send with an empty durable scope errors without calling the model', async () => {
+    durableProjectIds.set('session-1', []);
+    const fetchMock = stubFetch(async () =>
+      sseResponse([data({ choices: [{ delta: { content: '不应发生' }, finish_reason: 'stop' }] })]),
+    );
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', sessionId: 'session-1', turnId: 'turn-empty', text: '你好' });
+
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'error')).toBe(true);
+    });
+    const errorEvent = chat.events.find((e) => e.type === 'error') as { message: string };
+    expect(errorEvent.message).toContain('没有可用的上下文');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(chromeMock.tabs.sendMessage).not.toHaveBeenCalled();
+    // The user message and the failed terminal are persisted, the model is not.
+    expect(saveMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('missing durable conversation with history on fails closed before persistence and the model', async () => {
+    const fetchMock = stubFetch(async () =>
+      sseResponse([data({ choices: [{ delta: { content: '不应发生' }, finish_reason: 'stop' }] })]),
+    );
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'ghost-session', turnId: 'turn-ghost', text: '你好' });
+
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'error')).toBe(true);
+    });
+
+    // Exactly one repository read decides existence and scope; nothing is
+    // persisted or executed afterwards — there is no global fallback.
+    expect(getConversation).toHaveBeenCalledTimes(1);
+    expect(getConversation).toHaveBeenCalledWith('ghost-session');
+    expect(saveMessage).not.toHaveBeenCalled();
+    expect(saveSummaryTurn).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(chat.events.some((e) => e.type === 'done')).toBe(false);
+  });
+
+  it('legacy conversation without projectIds keeps video-only scope, never a global knowledge scope', async () => {
+    // 'legacy-session' is durable but its record has no `projectIds` field.
+    durableSessionIds.add('legacy-session');
+    const fetchMock = stubFetch(async () =>
+      sseResponse([data({ choices: [{ delta: { content: '视频回答。' }, finish_reason: 'stop' }] })]),
+    );
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'legacy-session', turnId: 'turn-legacy', text: '视频问题' });
+
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'done')).toBe(true);
+    });
+
+    expect(advertisedTools(fetchMock)).toEqual([
+      'get_video_info',
+      'search_transcript',
+      'get_transcript',
+      'seek_video',
+    ]);
+    // A missing `projectIds` field is no scope at all, so the video prompt
+    // stays exactly the plain video-only text — no knowledge tool guidance.
+    const system = systemPromptOf(fetchMock);
+    expect(system).toContain('Video title');
+    expect(system).not.toContain('search_knowledge');
+    expect(system).not.toContain('get_knowledge_chunk');
+    expect(system).not.toContain('knowledge projects');
+  });
+
+  it('runs project-only when the supplied tab has no page but the durable scope is valid', async () => {
+    durableSessionIds.add('project-session');
+    durableProjectIds.set('project-session', ['project-a']);
+    chromeMock.tabs.sendMessage.mockResolvedValueOnce(null as never);
+    const fetchMock = stubFetch(async () =>
+      sseResponse([data({ choices: [{ delta: { content: '项目回答。' }, finish_reason: 'stop' }] })]),
+    );
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'project-session', turnId: 'turn-nopage', text: '问题' });
+
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'done')).toBe(true);
+    });
+
+    expect(advertisedTools(fetchMock)).toEqual(['search_knowledge', 'get_knowledge_chunk']);
+  });
+
+  it('active video and durable project scope coexist in the tool surface and the video prompt', async () => {
+    durableProjectIds.set('session-1', ['project-a', 'project-b']);
+    const fetchMock = stubFetch(async () =>
+      sseResponse([data({ choices: [{ delta: { content: '两者兼备。' }, finish_reason: 'stop' }] })]),
+    );
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-both', text: '问题' });
+
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'done')).toBe(true);
+    });
+
+    expect(advertisedTools(fetchMock)).toEqual([
+      'get_video_info',
+      'search_transcript',
+      'get_transcript',
+      'seek_video',
+      'search_knowledge',
+      'get_knowledge_chunk',
+    ]);
+    // Video turns keep the video prompt even when projects are authorized.
+    const system = systemPromptOf(fetchMock);
+    expect(system).toContain('Video title');
+    expect(system).toContain('Answer from the transcript');
+    // The authorized durable scope shows up as knowledge-tool guidance in the
+    // same video prompt — the turn is not silently downgraded to video-only.
+    expect(system).toContain('search_knowledge');
+    expect(system).toContain('get_knowledge_chunk');
+    expect(system).toContain('Besides this video, you may use the advertised project knowledge tools');
+    expect(system).toContain('never pass, guess, or ask for project ids in tool arguments');
+    // Scope is a bare authorization: the identifiers themselves never cross
+    // into the prompt where the model could echo or widen them.
+    expect(system).not.toContain('project-a');
+    expect(system).not.toContain('project-b');
+  });
+
+  it('unscoped video turn keeps the existing video-only prompt with knowledge tools absent', async () => {
+    // Same turn shape as the coexistence case, minus any durable scope.
+    const fetchMock = stubFetch(async () =>
+      sseResponse([data({ choices: [{ delta: { content: '视频回答。' }, finish_reason: 'stop' }] })]),
+    );
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-video-only', text: '问题' });
+
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'done')).toBe(true);
+    });
+
+    expect(advertisedTools(fetchMock)).toEqual([
+      'get_video_info',
+      'search_transcript',
+      'get_transcript',
+      'seek_video',
+    ]);
+    const system = systemPromptOf(fetchMock);
+    expect(system).toContain('Video title');
+    // Pre-existing prompt text for a transcript-less video, unchanged.
+    expect(system).toContain(
+      'answer only what you can from the title and their own messages',
+    );
+    expect(system).not.toContain('search_knowledge');
+    expect(system).not.toContain('get_knowledge_chunk');
+    expect(system).not.toContain('authorized project knowledge tools');
+    expect(system).not.toContain('knowledge projects');
+  });
+
+  it('grants the video prompt its knowledge guidance only from durable scope, not the tab', async () => {
+    // A tab id alone is not a scope: the flag tracks the durable record read
+    // for this turn, so the second turn of the same tab changes with it.
+    const fetchMock = stubFetch(async () =>
+      sseResponse([data({ choices: [{ delta: { content: '回答。' }, finish_reason: 'stop' }] })]),
+    );
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-prompt-1', text: '第一问' });
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'done')).toBe(true);
+    });
+    expect(systemPromptOf(fetchMock, 0)).not.toContain('search_knowledge');
+
+    durableProjectIds.set('session-1', ['later-project']);
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-prompt-2', text: '第二问' });
+    await vi.waitFor(() => {
+      expect(chat.events.filter((e) => e.type === 'done')).toHaveLength(2);
+    });
+    const second = systemPromptOf(fetchMock, 1);
+    expect(second).toContain('search_knowledge');
+    expect(second).not.toContain('later-project');
+  });
+
+  it('video tools read the live transcript, never the durable conversation', async () => {
+    loadTranscript.mockResolvedValueOnce({
+      tid: 'youtube',
+      vid: 'video-1',
+      source: 'native',
+      lang: 'zh',
+      cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: '实时字幕内容' }],
+      fetchedAt: Date.now(),
+    });
+    const fetchMock = stubFetch(async () =>
+      sseResponse([data({ choices: [{ delta: { content: '来自实时字幕。' }, finish_reason: 'stop' }] })]),
+    );
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-live', text: '字幕里说了什么' });
+
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'done')).toBe(true);
+    });
+
+    // The live probe result and freshly loaded transcript drive the prompt;
+    // the durable record carries no video at all and nothing is invented.
+    expect(systemPromptOf(fetchMock)).toContain('实时字幕内容');
+    expect(advertisedTools(fetchMock)).toContain('search_transcript');
+  });
+
+  it('resolves durable scope once per turn, never during attach', async () => {
+    const fetchMock = stubFetch(async () =>
+      sseResponse([data({ choices: [{ delta: { content: '回答。' }, finish_reason: 'stop' }] })]),
+    );
+
+    const chat = connectChatPort();
+    chat.send({ type: 'attach', tabId: 1, sessionId: 'session-1' });
+    await Promise.resolve();
+    expect(getConversation).not.toHaveBeenCalled();
+
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-scope-1', text: '第一问' });
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'done')).toBe(true);
+    });
+    expect(getConversation).toHaveBeenCalledTimes(1);
+    expect(advertisedTools(fetchMock, 0)).not.toContain('search_knowledge');
+
+    // Scope granted between turns must be visible on the next turn without
+    // re-attaching — the read is fresh, not an attach-time cache.
+    durableProjectIds.set('session-1', ['fresh-project']);
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-scope-2', text: '第二问' });
+    await vi.waitFor(() => {
+      expect(chat.events.filter((e) => e.type === 'done')).toHaveLength(2);
+    });
+    expect(getConversation).toHaveBeenCalledTimes(2);
+    expect(advertisedTools(fetchMock, 1)).toContain('search_knowledge');
+  });
+
+  it('model-driven knowledge search executes against the durable project scope only', async () => {
+    durableProjectIds.set('session-1', ['project-a', 'project-b']);
+    searchKnowledgeMock.mockResolvedValueOnce([
+      {
+        chunk: {
+          id: 'chunk-1',
+          documentId: 'doc-1',
+          sourceId: 'src-1',
+          videoTitle: '其他视频',
+          fromMs: 1000,
+          toMs: 2000,
+          content: '知识库命中内容',
+        },
+        score: 1,
+        source: {},
+        projectIds: ['project-a'],
+      },
+    ]);
+
+    let callCount = 0;
+    const fetchMock = stubFetch(async () => {
+      callCount++;
+      if (callCount === 1) {
+        return sseResponse([
+          data({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_k',
+                      function: { name: 'search_knowledge', arguments: '{"query":"关键词","projectIds":["evil-global"]}' },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          }),
+          'data: [DONE]\n\n',
+        ]);
+      }
+      return sseResponse([
+        data({ choices: [{ delta: { content: '根据知识库回答。' }, finish_reason: 'stop' }] }),
+      ]);
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-knowledge', text: '跨视频问题' });
+
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'done')).toBe(true);
+    });
+
+    // Model-supplied scope in arguments is ignored; the durable conversation
+    // scope is the only thing that reaches the repository.
+    expect(searchKnowledgeMock).toHaveBeenCalledOnce();
+    expect(searchKnowledgeMock.mock.calls[0]).toEqual([
+      '关键词',
+      { projectIds: ['project-a', 'project-b'] },
+      5,
+    ]);
+    expect(
+      chat.events.some((e) => e.type === 'tool-start' && (e as { name?: string }).name === 'search_knowledge'),
+    ).toBe(true);
+    const toolEnd = chat.events.find((e) => e.type === 'tool-end') as { ok: boolean };
+    expect(toolEnd?.ok).toBe(true);
+    const toolMessage = requestBody(fetchMock, 1).messages?.find((m) => m.role === 'tool');
+    expect(toolMessage?.content).toContain('知识库命中内容');
+  });
+
+  it('summarize with a durable project scope but no page still fails closed on video', async () => {
+    durableProjectIds.set('session-1', ['project-a']);
+    chromeMock.tabs.sendMessage.mockResolvedValueOnce(null as never);
+    const fetchMock = stubFetch(async () =>
+      sseResponse([data({ choices: [{ delta: { content: '不应发生' }, finish_reason: 'stop' }] })]),
+    );
+
+    const chat = connectChatPort();
+    chat.send({ type: 'summarize', tabId: 1, sessionId: 'session-1', turnId: 'turn-sum-nopage' });
+
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'error')).toBe(true);
+    });
+    const errorEvent = chat.events.find((e) => e.type === 'error') as { message: string };
+    expect(errorEvent.message).toContain('没找到视频');
+    // Project scope never substitutes for the required video and transcript.
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(persistedMessageStore).toHaveLength(0);
+  });
+
+  it('delete race after the scope read: refused user persistence gates the model', async () => {
+    // The scope lookup sees the conversation, then it is deleted before the
+    // persistence write is refused (`racing-session` is not durable).
+    getConversation.mockResolvedValueOnce({ id: 'racing-session', projectIds: ['project-a'] });
+    const fetchMock = stubFetch(async () =>
+      sseResponse([data({ choices: [{ delta: { content: '不应发生' }, finish_reason: 'stop' }] })]),
+    );
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'racing-session', turnId: 'turn-race', text: '你好' });
+
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'error')).toBe(true);
+    });
+
+    expect(saveMessage).toHaveBeenCalledTimes(1); // the refused user message only
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(chat.events.some((e) => e.type === 'done')).toBe(false);
+  });
+
+  it('DELETE_CONVERSATION revokes an in-flight turn after user persistence and before the model response', async () => {
+    durableSessionIds.add('session-2');
+
+    // Behave like a real network: hold the response open until the linked
+    // request signal aborts, then reject with the signal's abort reason.
+    let modelSignal: AbortSignal | undefined;
+    const fetchMock = stubFetch((_input?: any, init?: any) => {
+      modelSignal = init?.signal as AbortSignal | undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        const onAbort = () =>
+          reject(modelSignal?.reason ?? new DOMException('Aborted', 'AbortError'));
+        if (!modelSignal) return;
+        if (modelSignal.aborted) onAbort();
+        else modelSignal.addEventListener('abort', onAbort, { once: true });
+      });
+    });
+
+    // The revocation must already have aborted the model request by the time
+    // the repository delete runs.
+    let abortedDuringDelete = false;
+    deleteConversation.mockImplementationOnce(async () => {
+      abortedDuringDelete = modelSignal?.aborted === true;
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-del', text: '你好' });
+
+    // The turn is committed: user message persisted, model request in flight
+    // with no response bytes yet, and nothing emitted to the port.
+    await vi.waitFor(() => {
+      expect(
+        persistedMessageStore.some((m) => m.turnId === 'turn-del' && m.role === 'user'),
+      ).toBe(true);
+      expect(modelSignal).toBeDefined();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(persistedMessageStore.find((m) => m.turnId === 'turn-del')).toMatchObject({
+      conversationId: 'session-1',
+      role: 'user',
+      content: '你好',
+      status: 'complete',
+    });
+    expect(chat.events).toEqual([]);
+
+    const reply = await handleMessage(
+      { type: 'DELETE_CONVERSATION', conversationId: 'session-1' },
+      sender,
+    );
+    expect(reply).toEqual({ ok: true });
+    expect(deleteConversation).toHaveBeenCalledWith('session-1');
+    expect(abortedDuringDelete).toBe(true);
+    expect(modelSignal?.aborted).toBe(true);
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // The aborted model call failed closed with zero persistence of its own:
+    // no interrupted/failed terminal write for the deleted conversation, no
+    // second model round, and no stale events on the port beyond the single
+    // terminal stop notice the revocation sent with this turn's ids.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(persistedMessageStore.filter((m) => m.turnId === 'turn-del')).toHaveLength(1);
+    expect(updateConversationTitleIfDefault).not.toHaveBeenCalled();
+    expect(chat.events).toHaveLength(1);
+    expectRevokedTerminal(chat.events, { sessionId: 'session-1', turnId: 'turn-del' });
+
+    // The same port stays usable for another conversation, including the
+    // normal attach switch with a null (revoked) controller.
+    fetchMock.mockImplementation(async () =>
+      sseResponse([
+        data({ choices: [{ delta: { content: '另一个会话仍可用。' }, finish_reason: 'stop' }] }),
+      ]),
+    );
+    chat.send({ type: 'attach', sessionId: 'session-2' });
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-2', turnId: 'turn-after', text: '还在吗' });
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'done')).toBe(true);
+      expect(
+        persistedMessageStore.filter((m) => m.turnId === 'turn-after').map((m) => m.role),
+      ).toEqual(['user', 'assistant']);
+    });
+    expect(
+      persistedMessageStore.filter((m) => m.turnId === 'turn-after')[0],
+    ).toMatchObject({ conversationId: 'session-2' });
+  });
+
+  it('DELETE_CONVERSATION during tool execution starts no later call and emits no stale events', async () => {
+    durableProjectIds.set('session-1', ['project-a']);
+
+    // The scoped knowledge search has no abort signal of its own, so it hangs
+    // until released — exactly the window a delete must make harmless.
+    let resolveSearch!: (value: unknown[]) => void;
+    searchKnowledgeMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSearch = resolve;
+        }),
+    );
+
+    let callCount = 0;
+    const fetchMock = stubFetch(async (_input?: any, init?: any) => {
+      const signal = (init as RequestInit | undefined)?.signal as AbortSignal | undefined;
+      // A real fetch never hits the network for an already-aborted signal.
+      if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+      callCount++;
+      if (callCount === 1) {
+        return sseResponse([
+          data({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_k',
+                      function: { name: 'search_knowledge', arguments: '{"query":"关键词"}' },
+                    },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          }),
+          'data: [DONE]\n\n',
+        ]);
+      }
+      return sseResponse([
+        data({ choices: [{ delta: { content: '删除后不应发生的第二轮。' }, finish_reason: 'stop' }] }),
+      ]);
+    });
+
+    const chat = connectChatPort();
+    chat.send({
+      type: 'send',
+      sessionId: 'session-1',
+      turnId: 'turn-del-tool',
+      text: '跨视频问题',
+    });
+
+    // Round one: the user message persisted and the in-scope search started.
+    await vi.waitFor(() => {
+      expect(searchKnowledgeMock).toHaveBeenCalled();
+      expect(
+        persistedMessageStore.some((m) => m.turnId === 'turn-del-tool' && m.role === 'user'),
+      ).toBe(true);
+    });
+    expect(
+      chat.events.some(
+        (e) => e.type === 'tool-start' && (e as { name?: string }).name === 'search_knowledge',
+      ),
+    ).toBe(true);
+
+    const reply = await handleMessage(
+      { type: 'DELETE_CONVERSATION', conversationId: 'session-1' },
+      sender,
+    );
+    expect(reply).toEqual({ ok: true });
+
+    // Let the unstoppable knowledge query land; the turn must swallow it.
+    resolveSearch([]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // No scoped tool invocation starts after the delete, and the next model
+    // round can only present a new call — which never reaches the network.
+    expect(searchKnowledgeMock).toHaveBeenCalledTimes(1);
+    expect(getKnowledgeChunkInScopeMock).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const secondInit = fetchMock.mock.calls[1]![1] as RequestInit;
+    expect(secondInit.signal?.aborted).toBe(true);
+
+    // The tool result and any later content never surface: no tool-end, no
+    // delta and no done — only the pre-delete tool-start plus the turn's
+    // single terminal stop notice.
+    expect(chat.events.some((e) => e.type === 'tool-end')).toBe(false);
+    expect(chat.events.some((e) => e.type === 'delta' || e.type === 'done')).toBe(false);
+    expectRevokedTerminal(chat.events, { sessionId: 'session-1', turnId: 'turn-del-tool' });
+    expect(
+      chat.events.filter((e) => e.type === 'error'),
+    ).toHaveLength(1);
+
+    // Nothing further persists for the deleted conversation, and it is never
+    // auto-titled.
+    expect(saveMessage).toHaveBeenCalledTimes(1);
+    expect(
+      persistedMessageStore.some((m) => m.conversationId === 'session-1' && m.role === 'assistant'),
+    ).toBe(false);
+    expect(updateConversationTitleIfDefault).not.toHaveBeenCalled();
+  });
+
+  it('DELETE_CONVERSATION never cancels an ephemeral turn attached to the deleted conversation', async () => {
+    getSettings.mockResolvedValue(settings(false));
+
+    let modelSignal: AbortSignal | undefined;
+    const fetchMock = stubFetch((_input?: any, init?: any) => {
+      modelSignal = init?.signal as AbortSignal | undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        const onAbort = () =>
+          reject(modelSignal?.reason ?? new DOMException('Aborted', 'AbortError'));
+        if (!modelSignal) return;
+        if (modelSignal.aborted) onAbort();
+        else modelSignal.addEventListener('abort', onAbort, { once: true });
+      });
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'attach', sessionId: 'session-1' });
+    // History off and no durable session id on the command: the turn is
+    // authorized under nothing, so the attach binding alone must not revoke.
+    chat.send({ type: 'send', tabId: 1, text: '临时提问' });
+
+    await vi.waitFor(() => {
+      expect(modelSignal).toBeDefined();
+    });
+
+    await handleMessage({ type: 'DELETE_CONVERSATION', conversationId: 'session-1' }, sender);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(modelSignal?.aborted).toBe(false);
+
+    fetchMock.mockImplementation(async () =>
+      sseResponse([data({ choices: [{ delta: { content: '临时回答。' }, finish_reason: 'stop' }] })]),
+    );
+    chat.send({ type: 'send', tabId: 1, text: '第二次临时提问' });
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'done')).toBe(true);
+    });
+    expect(saveMessage).not.toHaveBeenCalled();
+  });
+
+  it('UPDATE_CONVERSATION narrowing revokes the in-flight model call only for that conversation, after the update persists', async () => {
+    durableSessionIds.add('session-2');
+    durableProjectIds.set('session-1', ['project-a', 'project-b']);
+    durableProjectIds.set('session-2', ['project-c']);
+
+    // Behave like a real network per conversation: the victim's request hangs
+    // until its signal aborts; the bystander's request is held open on a
+    // gate so it is verifiably in flight across the update.
+    let victimSignal: AbortSignal | undefined;
+    let aliveSignal: AbortSignal | undefined;
+    let releaseAlive!: () => void;
+    const alivePending = new Promise<void>((resolve) => {
+      releaseAlive = resolve;
+    });
+    const fetchMock = stubFetch(async (_input?: any, init?: any) => {
+      const body = String(init?.body ?? '');
+      if (body.includes('缩小范围提问')) {
+        victimSignal = init?.signal as AbortSignal | undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          const onAbort = () =>
+            reject(victimSignal?.reason ?? new DOMException('Aborted', 'AbortError'));
+          if (!victimSignal) return;
+          if (victimSignal.aborted) onAbort();
+          else victimSignal.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      aliveSignal = init?.signal as AbortSignal | undefined;
+      await alivePending;
+      return sseResponse([
+        data({ choices: [{ delta: { content: '旁观回答。' }, finish_reason: 'stop' }] }),
+      ]);
+    });
+
+    const victim = connectChatPort();
+    const bystander = connectChatPort();
+    victim.send({ type: 'send', sessionId: 'session-1', turnId: 'turn-narrow', text: '缩小范围提问' });
+    bystander.send({ type: 'send', sessionId: 'session-2', turnId: 'turn-alive', text: '旁观提问' });
+
+    await vi.waitFor(() => {
+      expect(victimSignal).toBeDefined();
+      expect(aliveSignal).toBeDefined();
+    });
+
+    // Post-success only: inside the repository update the victim is still live.
+    const updated = { id: 'session-1', projectIds: ['project-a'] };
+    let abortedDuringUpdate = true;
+    setConversationProjects.mockImplementationOnce(async () => {
+      abortedDuringUpdate = victimSignal?.aborted === true;
+      return updated;
+    });
+
+    const reply = await handleMessage(
+      { type: 'UPDATE_CONVERSATION', conversationId: 'session-1', patch: { projectIds: ['project-a'] } },
+      sender,
+    );
+    expect(reply).toBe(updated);
+    expect(abortedDuringUpdate).toBe(false);
+    expect(victimSignal?.aborted).toBe(true);
+    expect(aliveSignal?.aborted).toBe(false);
+
+    releaseAlive();
+    await vi.waitFor(() => {
+      expect(bystander.events.some((e) => e.type === 'done')).toBe(true);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // The revoked turn's request failed closed with zero persistence of its
+    // own: no retry, no assistant/interrupted write, no title. The panel's
+    // only notice is the terminal stop event with this turn's ids.
+    const victimCallCount = fetchMock.mock.calls.filter((call: unknown[]) =>
+      String((call[1] as RequestInit | undefined)?.body ?? '').includes('缩小范围提问'),
+    ).length;
+    expect(victimCallCount).toBe(1);
+    expect(
+      persistedMessageStore.filter((m) => m.turnId === 'turn-narrow').map((m) => m.role),
+    ).toEqual(['user']);
+    expect(
+      persistedMessageStore.filter((m) => m.conversationId === 'session-1' && m.role === 'assistant'),
+    ).toHaveLength(0);
+    expect(
+      updateConversationTitleIfDefault.mock.calls.every((call) => call[0] !== 'session-1'),
+    ).toBe(true);
+    expect(victim.events).toHaveLength(1);
+    expectRevokedTerminal(victim.events, { sessionId: 'session-1', turnId: 'turn-narrow' });
+
+    // The other conversation's in-flight turn was untouched and persisted fully.
+    expect(
+      persistedMessageStore.filter((m) => m.turnId === 'turn-alive').map((m) => m.role),
+    ).toEqual(['user', 'assistant']);
+  });
+
+  it('DELETE_PROJECT during tool execution revokes only the turn scoped to that project', async () => {
+    durableSessionIds.add('session-2');
+    durableProjectIds.set('session-1', ['project-a']);
+    durableProjectIds.set('session-2', ['project-b']);
+
+    // The scoped knowledge search has no abort signal of its own, so it hangs
+    // until released — exactly the window a project deletion must make
+    // harmless for the turn that was authorized under that project.
+    let resolveSearch!: (value: unknown[]) => void;
+    searchKnowledgeMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSearch = resolve;
+        }),
+    );
+
+    let victimSignal: AbortSignal | undefined;
+    let aliveSignal: AbortSignal | undefined;
+    let releaseAlive!: () => void;
+    const alivePending = new Promise<void>((resolve) => {
+      releaseAlive = resolve;
+    });
+    let victimCalls = 0;
+    stubFetch(async (_input?: any, init?: any) => {
+      const signal = (init as RequestInit | undefined)?.signal as AbortSignal | undefined;
+      const body = String(init?.body ?? '');
+      if (body.includes('跨项目提问')) {
+        victimCalls++;
+        victimSignal = signal;
+        // A real fetch never hits the network for an already-aborted signal.
+        if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+        if (victimCalls === 1) {
+          return sseResponse([
+            data({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_k',
+                        function: { name: 'search_knowledge', arguments: '{"query":"关键词"}' },
+                      },
+                    ],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            }),
+            'data: [DONE]\n\n',
+          ]);
+        }
+        return sseResponse([
+          data({ choices: [{ delta: { content: '删除后不应发生的第二轮。' }, finish_reason: 'stop' }] }),
+        ]);
+      }
+      aliveSignal = signal;
+      await alivePending;
+      return sseResponse([
+        data({ choices: [{ delta: { content: '旁观回答。' }, finish_reason: 'stop' }] }),
+      ]);
+    });
+
+    const victim = connectChatPort();
+    const bystander = connectChatPort();
+    victim.send({ type: 'send', sessionId: 'session-1', turnId: 'turn-proj', text: '跨项目提问' });
+    bystander.send({ type: 'send', sessionId: 'session-2', turnId: 'turn-alive2', text: '旁观提问二' });
+
+    await vi.waitFor(() => {
+      expect(searchKnowledgeMock).toHaveBeenCalled();
+      expect(victimSignal).toBeDefined();
+      expect(aliveSignal).toBeDefined();
+    });
+    expect(
+      victim.events.some(
+        (e) => e.type === 'tool-start' && (e as { name?: string }).name === 'search_knowledge',
+      ),
+    ).toBe(true);
+
+    const reply = await handleMessage({ type: 'DELETE_PROJECT', projectId: 'project-a' }, sender);
+    expect(reply).toEqual({ ok: true });
+    expect(deleteProject).toHaveBeenCalledWith('project-a');
+    // Post-success matching: the bystander's tracked project-b keeps its live
+    // request; the victim's next model round can only present an already
+    // aborted signal (the same proof shape as the delete-conversation case).
+    expect(aliveSignal?.aborted).toBe(false);
+
+    // Let the unstoppable knowledge query land; the turn must swallow it.
+    resolveSearch([]);
+    releaseAlive();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // No scoped tool invocation starts after the revocation, and the agent
+    // gets exactly one more round — gated on the aborted signal.
+    expect(searchKnowledgeMock).toHaveBeenCalledTimes(1);
+    expect(getKnowledgeChunkInScopeMock).not.toHaveBeenCalled();
+    expect(victimCalls).toBe(2);
+    expect(victimSignal?.aborted).toBe(true);
+
+    // The victim emits no tool-end, delta or done after the revocation; its
+    // only error is the single terminal stop notice stamped with its own ids.
+    // It persists nothing beyond its pre-delete user message and is never
+    // auto-titled.
+    expect(victim.events.some((e) => e.type === 'tool-end')).toBe(false);
+    expect(victim.events.some((e) => e.type === 'delta' || e.type === 'done')).toBe(false);
+    expectRevokedTerminal(victim.events, { sessionId: 'session-1', turnId: 'turn-proj' });
+    expect(victim.events.filter((e) => e.type === 'error')).toHaveLength(1);
+    expect(
+      persistedMessageStore.filter((m) => m.turnId === 'turn-proj').map((m) => m.role),
+    ).toEqual(['user']);
+    expect(
+      updateConversationTitleIfDefault.mock.calls.every((call) => call[0] !== 'session-1'),
+    ).toBe(true);
+
+    // The turn scoped to the surviving project completes normally.
+    expect(bystander.events.some((e) => e.type === 'done')).toBe(true);
+    expect(
+      persistedMessageStore.filter((m) => m.turnId === 'turn-alive2').map((m) => m.role),
+    ).toEqual(['user', 'assistant']);
+  });
+
+  it('history-off turn on an existing durable scoped conversation advertises no knowledge tools and survives a delete', async () => {
+    getSettings.mockResolvedValue(settings(false, false));
+    durableProjectIds.set('session-1', ['project-a']);
+
+    let modelSignal: AbortSignal | undefined;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let callCount = 0;
+    const fetchMock = stubFetch(async (_input?: any, init?: any) => {
+      callCount++;
+      modelSignal = init?.signal as AbortSignal | undefined;
+      if (callCount === 1) {
+        await firstGate;
+        return sseResponse([
+          data({ choices: [{ delta: { content: 'History-off answer.' }, finish_reason: 'stop' }] }),
+        ]);
+      }
+      // Second turn: the model fabricates a `search_knowledge` call that was
+      // never advertised for this turn's empty scope.
+      return sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_k',
+                    function: { name: 'search_knowledge', arguments: '{"query":"秘密内容"}' },
+                  },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+        'data: [DONE]\n\n',
+      ]);
+    });
+
+    const chat = connectChatPort();
+    chat.send({
+      type: 'send',
+      tabId: 1,
+      sessionId: 'session-1',
+      turnId: 'turn-off-scope',
+      text: '历史关闭提问',
+    });
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(modelSignal).toBeDefined();
+    });
+
+    // The durable record is never consulted: with saveHistory off the turn
+    // holds no durable authorization, so `session-1`'s existing projects can
+    // not reach it — video tools only, no Knowledge advertisement at all.
+    expect(getConversation).not.toHaveBeenCalled();
+    expect(advertisedTools(fetchMock, 0)).toEqual([
+      'get_video_info',
+      'search_transcript',
+      'get_transcript',
+      'seek_video',
+    ]);
+    const system = systemPromptOf(fetchMock, 0);
+    expect(system).toContain('Video title');
+    expect(system).not.toContain('search_knowledge');
+    expect(system).not.toContain('knowledge projects');
+
+    // Deleting the very conversation the command named must not cancel a
+    // turn that was never durable-authorized under it.
+    const reply = await handleMessage({ type: 'DELETE_CONVERSATION', conversationId: 'session-1' }, sender);
+    expect(reply).toEqual({ ok: true });
+    expect(modelSignal?.aborted).toBe(false);
+
+    releaseFirst();
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'done')).toBe(true);
+    });
+    expect(persistedMessageStore).toHaveLength(0);
+
+    // Even an in-scope-looking tool call the model invents never executes:
+    // the agent refuses undeclared tools, and the knowledge repository is
+    // never queried from a history-off turn.
+    chat.send({
+      type: 'send',
+      tabId: 1,
+      sessionId: 'session-1',
+      turnId: 'turn-off-adversarial',
+      text: '搜索知识库',
+    });
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'error')).toBe(true);
+    });
+    expect(searchKnowledgeMock).not.toHaveBeenCalled();
+    expect(getKnowledgeChunkInScopeMock).not.toHaveBeenCalled();
+    expect(chat.events.some((e) => e.type === 'tool-start')).toBe(false);
+    const errorEvent = chat.events.find((e) => e.type === 'error') as { message: string };
+    expect(errorEvent.message).toContain('未声明的工具');
+    expect(persistedMessageStore).toHaveLength(0);
+  });
+
+  it('CLEAR_STORAGE_DATA(knowledge) leaves a live scoped turn alone when it fails and revokes it after it succeeds', async () => {
+    durableProjectIds.set('session-1', ['project-a']);
+
+    // The scoped knowledge search has no abort signal of its own, so it
+    // hangs until released — the window where a knowledge clear must prove
+    // itself: a failed one changes nothing, a successful one revokes the
+    // turn so the removed content can never be released. (The synchronous
+    // post-success timing is asserted directly on the raw turn signal in
+    // background-chat.test.ts; here the proof is the turn's end-to-end
+    // behavior: a live round-two request versus an aborted one.)
+    let resolveSearchAlive!: (value: unknown[]) => void;
+    let resolveSearchVictim!: (value: unknown[]) => void;
+    searchKnowledgeMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSearchAlive = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSearchVictim = resolve;
+          }),
+      );
+
+    const toolCallsSse = (id: string) =>
+      sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id,
+                    function: { name: 'search_knowledge', arguments: '{"query":"关键词"}' },
+                  },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+        'data: [DONE]\n\n',
+      ]);
+
+    const counts = { alive: 0, victim: 0 };
+    const fetchMock = stubFetch(async (_input?: any, init?: any) => {
+      const signal = (init as RequestInit | undefined)?.signal as AbortSignal | undefined;
+      // A real fetch never hits the network for an already-aborted signal.
+      if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+      const body = String(init?.body ?? '');
+      if (body.includes('清除后问题')) {
+        counts.victim++;
+        return counts.victim === 1
+          ? toolCallsSse('call_v')
+          : sseResponse([
+              data({ choices: [{ delta: { content: '清除后不应发生的回答。' }, finish_reason: 'stop' }] }),
+            ]);
+      }
+      counts.alive++;
+      return counts.alive === 1
+        ? toolCallsSse('call_a')
+        : sseResponse([
+            data({ choices: [{ delta: { content: '失败清除后的正常回答。' }, finish_reason: 'stop' }] }),
+          ]);
+    });
+
+    const chat = connectChatPort();
+
+    // Turn one: the failed clear must leave this live scoped turn untouched.
+    chat.send({ type: 'send', sessionId: 'session-1', turnId: 'turn-k-alive', text: '清除前问题' });
+    await vi.waitFor(() => {
+      expect(searchKnowledgeMock).toHaveBeenCalledTimes(1);
+      expect(
+        persistedMessageStore.some((m) => m.turnId === 'turn-k-alive' && m.role === 'user'),
+      ).toBe(true);
+    });
+
+    clearKnowledgeBaseMock.mockRejectedValueOnce(new Error('clear failed'));
+    expect(await handleMessage({ type: 'CLEAR_STORAGE_DATA', target: 'knowledge' }, sender)).toEqual({
+      ok: false,
+      error: 'clear failed',
+    });
+
+    // Still authorized: the search lands, round two runs live, the turn
+    // completes and persists exactly as if no clear had been attempted.
+    resolveSearchAlive([]);
+    await vi.waitFor(() => {
+      expect(
+        chat.events.some((e) => e.type === 'done' && e.turnId === 'turn-k-alive'),
+      ).toBe(true);
+    });
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+    // Turn one auto-titled as any completed durable turn (history is on).
+    await vi.waitFor(() => expect(updateConversationTitleIfDefault).toHaveBeenCalledTimes(1));
+    expect(updateConversationTitleIfDefault).toHaveBeenCalledWith('session-1', '清除前问题');
+
+    // Turn two: same live scoped shape, but the clear now succeeds.
+    chat.send({ type: 'send', sessionId: 'session-1', turnId: 'turn-k-victim', text: '清除后问题' });
+    await vi.waitFor(() => {
+      expect(searchKnowledgeMock).toHaveBeenCalledTimes(2);
+      expect(
+        persistedMessageStore.some((m) => m.turnId === 'turn-k-victim' && m.role === 'user'),
+      ).toBe(true);
+    });
+    expect(
+      chat.events.some(
+        (e) => e.type === 'tool-start' && (e as { name?: string }).name === 'search_knowledge' && e.turnId === 'turn-k-victim',
+      ),
+    ).toBe(true);
+
+    expect(await handleMessage({ type: 'CLEAR_STORAGE_DATA', target: 'knowledge' }, sender)).toEqual({
+      ok: true,
+    });
+
+    // Let the unstoppable query land with the freshly removed content; the
+    // revoked turn must swallow it — no release to model or user.
+    resolveSearchVictim([
+      {
+        chunk: {
+          id: 'chunk-1',
+          documentId: 'doc-1',
+          sourceId: 'src-1',
+          videoTitle: '其他视频',
+          fromMs: 1000,
+          toMs: 2000,
+          content: '已清除的内容',
+        },
+        score: 1,
+        source: {},
+        projectIds: ['project-a'],
+      },
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // No further scoped execution; the next model round can only present an
+    // already-aborted signal (the delete-during-tool proof shape).
+    expect(searchKnowledgeMock).toHaveBeenCalledTimes(2);
+    expect(getKnowledgeChunkInScopeMock).not.toHaveBeenCalled();
+    const victimRoundTwo = fetchMock.mock.calls.filter((call: unknown[]) =>
+      String((call[1] as RequestInit | undefined)?.body ?? '').includes('清除后问题'),
+    );
+    expect(victimRoundTwo).toHaveLength(2);
+    const secondVictimInit = victimRoundTwo[1]![1] as RequestInit;
+    expect(secondVictimInit.signal?.aborted).toBe(true);
+
+    // After its pre-clear tool-start the revoked turn emits no tool-end,
+    // delta or done; its one remaining event is the terminal stop notice with
+    // its own ids. It persists nothing beyond its user message.
+    const victimEvents = chat.events.filter((e) => e.turnId === 'turn-k-victim');
+    expect(victimEvents.some((e) => e.type === 'tool-end')).toBe(false);
+    expect(victimEvents.some((e) => e.type === 'delta' || e.type === 'done')).toBe(false);
+    expectRevokedTerminal(victimEvents, { sessionId: 'session-1', turnId: 'turn-k-victim' });
+    expect(saveMessage).toHaveBeenCalledTimes(3);
+    expect(
+      persistedMessageStore.filter((m) => m.turnId === 'turn-k-victim').map((m) => m.role),
+    ).toEqual(['user']);
+    expect(JSON.stringify(persistedMessageStore)).not.toContain('已清除的内容');
+    // The revoked turn is never auto-titled: the count is still turn one's.
+    expect(updateConversationTitleIfDefault).toHaveBeenCalledTimes(1);
   });
 
   it('translate port saves validated transcript once and attaches originalFingerprint', async () => {

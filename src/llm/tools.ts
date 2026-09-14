@@ -3,10 +3,11 @@ import {
   cuesToText,
   formatTimestamp,
   parseTimestamp,
+  type Tid,
   type Transcript,
 } from '@/core/transcript';
 import { sendToTab } from '@/core/messaging';
-import { searchKnowledgeChunks, getKnowledgeChunk } from '@/core/repositories/knowledge';
+import { searchKnowledge, getKnowledgeChunkInScope } from '@/core/repositories/knowledge';
 import type { ToolSchema } from './openai-compat';
 
 /**
@@ -16,18 +17,97 @@ import type { ToolSchema } from './openai-compat';
  * context: it locates what it needs with `search_transcript`, then pulls only
  * the surrounding window. That keeps long videos affordable without relying on
  * any particular gateway's prompt-caching behaviour.
+ *
+ * Scope model (P4-1): the tool context optionally carries an active video and
+ * a set of authorized project ids. Video tools only work when an active video
+ * is present; knowledge tools are authorized strictly against the context's
+ * projectIds. The model never supplies scope — project ids are not in any
+ * schema and raw args carrying them are ignored — and the legacy unscoped
+ * repository entry points are not reachable from this module at all.
  */
 
-export interface ToolContext {
+/** The video the conversation is anchored to; mirrors the resolver's activeVideo shape. */
+export interface ActiveVideoContext {
   tabId: number;
-  transcript: Transcript | null;
   title: string;
-  durationMs: number;
   url: string;
+  durationMs: number;
   currentMs: number;
+  transcript: Transcript | null;
+  /**
+   * Optional video identity from the turn snapshot. Never trusted for scope
+   * or read from model args; `seek_video` forwards it to the content script
+   * as the identity the page is re-checked against before the playhead moves.
+   */
+  tid?: Tid;
+  vid?: string;
 }
 
-export const TOOL_SCHEMAS: ToolSchema[] = [
+/**
+ * Structurally compatible with the resolver's `AgentExecutionContext`
+ * (`{conversationId?, projectIds, activeVideo?}`). The resolver lane owns the
+ * canonical type; this module only consumes the fields it needs.
+ */
+export interface ToolContext {
+  /** Present → video tools are advertised and executable; absent → safely rejected. */
+  activeVideo?: ActiveVideoContext | null;
+  /** Projects the conversation may read; empty/absent → knowledge is not authorized. */
+  projectIds?: string[];
+  /** Accepted for AgentExecutionContext compatibility; unused by tool execution. */
+  conversationId?: string;
+
+  /**
+   * @deprecated Flat single-video fields kept only so pre-migration callers
+   * still resolve an active video. Prefer `activeVideo`. Slated for removal
+   * once the background lane migrates.
+   */
+  tabId?: number;
+  /** @deprecated see `tabId`. */
+  transcript?: Transcript | null;
+  /** @deprecated see `tabId`. */
+  title?: string;
+  /** @deprecated see `tabId`. */
+  durationMs?: number;
+  /** @deprecated see `tabId`. */
+  url?: string;
+  /** @deprecated see `tabId`. */
+  currentMs?: number;
+}
+
+const NO_VIDEO_ERROR = 'Error: no active video is available for this conversation.';
+const NO_KNOWLEDGE_SCOPE_ERROR =
+  'Error: no knowledge base projects are authorized for this conversation.';
+
+function resolveActiveVideo(ctx: ToolContext): ActiveVideoContext | null {
+  if (ctx.activeVideo) return ctx.activeVideo;
+  // Deprecated compatibility path: a fully populated flat context from
+  // pre-migration callers is treated as the active video. A partial flat
+  // context is not — video execution requires every field it reads.
+  if (
+    ctx.tabId !== undefined &&
+    ctx.transcript !== undefined &&
+    ctx.title !== undefined &&
+    ctx.durationMs !== undefined &&
+    ctx.url !== undefined &&
+    ctx.currentMs !== undefined
+  ) {
+    return {
+      tabId: ctx.tabId,
+      transcript: ctx.transcript,
+      title: ctx.title,
+      durationMs: ctx.durationMs,
+      url: ctx.url,
+      currentMs: ctx.currentMs,
+    };
+  }
+  return null;
+}
+
+function resolveProjectIds(ctx: ToolContext): string[] {
+  return Array.isArray(ctx.projectIds) ? ctx.projectIds : [];
+}
+
+export const VIDEO_TOOL_SCHEMAS: ToolSchema[] = [
   {
     type: 'function',
     function: {
@@ -84,16 +164,19 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
       },
     },
   },
+];
+
+export const KNOWLEDGE_TOOL_SCHEMAS: ToolSchema[] = [
   {
     type: 'function',
     function: {
       name: 'search_knowledge',
       description:
-        'Search across all saved video transcripts in the user personal knowledge base. Returns relevant chunks with video title, timestamps and text. Use this for cross-video questions or questions not answered by the current video.',
+        'Search saved video transcripts within the knowledge projects authorized for this conversation. Returns relevant chunks with video title, timestamps and text. Use this for cross-video questions that the current video does not answer.',
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Keywords or concept to search for across videos.' },
+          query: { type: 'string', description: 'Keywords or concept to search for.' },
           limit: { type: 'integer', description: 'Maximum chunks to return (default 5).' },
         },
         required: ['query'],
@@ -105,7 +188,8 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
     type: 'function',
     function: {
       name: 'get_knowledge_chunk',
-      description: 'Get the full content of a specific knowledge chunk by its chunk ID.',
+      description:
+        'Get the full content of a knowledge chunk by its chunk ID. Only chunks inside the authorized projects are readable.',
       parameters: {
         type: 'object',
         properties: {
@@ -117,6 +201,18 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
     },
   },
 ];
+
+/**
+ * Dynamic built-in schema surface for one execution context: video schemas
+ * only with an active video, knowledge schemas only with a non-empty project
+ * scope. Nothing here ever exposes scope identifiers as model parameters.
+ */
+export function selectToolSchemas(ctx: ToolContext): ToolSchema[] {
+  const schemas: ToolSchema[] = [];
+  if (resolveActiveVideo(ctx)) schemas.push(...VIDEO_TOOL_SCHEMAS);
+  if (resolveProjectIds(ctx).length > 0) schemas.push(...KNOWLEDGE_TOOL_SCHEMAS);
+  return schemas;
+}
 
 export async function runTool(
   name: string,
@@ -132,19 +228,27 @@ export async function runTool(
     return `Error: could not parse arguments for ${name}.`;
   }
 
+  // `args` is model-controlled. Only the fields read below ever matter; any
+  // extra key (projectIds included) has no authorization effect because scope
+  // is taken exclusively from the trusted execution context.
   switch (name) {
-    case 'get_video_info':
+    case 'get_video_info': {
+      const video = resolveActiveVideo(ctx);
+      if (!video) return NO_VIDEO_ERROR;
       return JSON.stringify({
-        title: ctx.title,
-        url: ctx.url,
-        duration: formatTimestamp(ctx.durationMs),
-        current_position: formatTimestamp(ctx.currentMs),
-        transcript_available: ctx.transcript != null,
-        transcript_lines: ctx.transcript?.cues.length ?? 0,
+        title: video.title,
+        url: video.url,
+        duration: formatTimestamp(video.durationMs),
+        current_position: formatTimestamp(video.currentMs),
+        transcript_available: video.transcript != null,
+        transcript_lines: video.transcript?.cues.length ?? 0,
       });
+    }
 
     case 'search_transcript': {
-      if (!ctx.transcript) return 'Error: no transcript is loaded for this video.';
+      const video = resolveActiveVideo(ctx);
+      if (!video) return NO_VIDEO_ERROR;
+      if (!video.transcript) return 'Error: no transcript is loaded for this video.';
       const query = String(args['query'] ?? '').trim();
       if (!query) return 'Error: query is required.';
       // A negative limit used to survive as-is and turn `slice(0, limit)`
@@ -154,7 +258,7 @@ export async function runTool(
       const limit = Number.isFinite(asked) && asked > 0 ? Math.min(asked, 30) : 8;
 
       const needle = query.toLowerCase();
-      const hits = ctx.transcript.cues
+      const hits = video.transcript.cues
         .filter((c) => c.content.toLowerCase().includes(needle))
         .slice(0, limit)
         .map((c) => ({ at: formatTimestamp(c.fromMs), text: c.content }));
@@ -166,7 +270,9 @@ export async function runTool(
     }
 
     case 'get_transcript': {
-      if (!ctx.transcript) return 'Error: no transcript is loaded for this video.';
+      const video = resolveActiveVideo(ctx);
+      if (!video) return NO_VIDEO_ERROR;
+      if (!video.transcript) return 'Error: no transcript is loaded for this video.';
       const from = parseTimestamp(String(args['from'] ?? ''));
       const to = parseTimestamp(String(args['to'] ?? ''));
       if (from == null || to == null) {
@@ -175,7 +281,7 @@ export async function runTool(
       // Models do occasionally hand these over backwards. Reading the range
       // they clearly meant beats an empty answer they cannot diagnose.
       const [start, end] = from <= to ? [from, to] : [to, from];
-      const cues = cuesInRange(ctx.transcript.cues, start, end);
+      const cues = cuesInRange(video.transcript.cues, start, end);
       if (cues.length === 0) {
         return `No transcript lines between ${formatTimestamp(start)} and ${formatTimestamp(end)}.`;
       }
@@ -190,27 +296,52 @@ export async function runTool(
     }
 
     case 'seek_video': {
+      const video = resolveActiveVideo(ctx);
+      if (!video) return NO_VIDEO_ERROR;
       const ms = parseTimestamp(String(args['to'] ?? ''));
       if (ms == null) return 'Error: "to" must look like "mm:ss" or "hh:mm:ss".';
-      await sendToTab(ctx.tabId, { type: 'CS_SEEK', ms });
+      // The identity guard is built exclusively from the trusted snapshot —
+      // model-supplied tid/vid keys in `args` are read by nobody. A context
+      // without a recorded identity (the deprecated flat shape) cannot say
+      // *which* video it meant, so it gets an actionable refusal instead of a
+      // jump that would land on whatever the tab shows now.
+      if (!video.tid || !video.vid) {
+        return (
+          'Error: this conversation has no recorded video identity (tid/vid), so the jump was ' +
+          'refused rather than risk scrubbing a different video. Ask the user to send a fresh ' +
+          'message while the intended video tab is open.'
+        );
+      }
+      const seeked = await sendToTab(video.tabId, {
+        type: 'CS_SEEK',
+        ms,
+        expect: { tid: video.tid, vid: video.vid },
+      });
+      if (!seeked.ok) {
+        return seeked.error === 'identity-mismatch'
+          ? 'Error: the video on the tab changed after this turn started, so the jump was refused. Do not retry; answer without scrubbing or wait for a new turn.'
+          : 'Error: no playable video was found on the tab, so nothing was seeked.';
+      }
       return `Jumped to ${formatTimestamp(ms)}.`;
     }
 
     case 'search_knowledge': {
       const query = String(args['query'] ?? '').trim();
       if (!query) return 'Error: query is required.';
+      const projectIds = resolveProjectIds(ctx);
+      if (projectIds.length === 0) return NO_KNOWLEDGE_SCOPE_ERROR;
       const asked = Math.floor(Number(args['limit']));
       const limit = Number.isFinite(asked) && asked > 0 ? Math.min(asked, 15) : 5;
-      const hits = await searchKnowledgeChunks(query, limit);
+      const hits = await searchKnowledge(query, { projectIds }, limit);
       if (hits.length === 0) {
         return `No knowledge base chunks matched "${query}".`;
       }
       return JSON.stringify(
         hits.map((h) => ({
-          chunk_id: h.id,
-          video_title: h.videoTitle,
-          time_range: `${formatTimestamp(h.fromMs)} - ${formatTimestamp(h.toMs)}`,
-          content: h.content,
+          chunk_id: h.chunk.id,
+          video_title: h.chunk.videoTitle,
+          time_range: `${formatTimestamp(h.chunk.fromMs)} - ${formatTimestamp(h.chunk.toMs)}`,
+          content: h.chunk.content,
         })),
       );
     }
@@ -218,7 +349,11 @@ export async function runTool(
     case 'get_knowledge_chunk': {
       const chunkId = String(args['chunk_id'] ?? '').trim();
       if (!chunkId) return 'Error: chunk_id is required.';
-      const chunk = await getKnowledgeChunk(chunkId);
+      const projectIds = resolveProjectIds(ctx);
+      if (projectIds.length === 0) return NO_KNOWLEDGE_SCOPE_ERROR;
+      // Missing and out-of-scope chunk ids resolve to the same null, so a
+      // guessed id from another project leaks nothing.
+      const chunk = await getKnowledgeChunkInScope(chunkId, { projectIds });
       if (!chunk) return `Error: chunk "${chunkId}" not found.`;
       return JSON.stringify({
         chunk_id: chunk.id,

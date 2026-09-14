@@ -6,6 +6,7 @@ import {
   type PageMessage,
   type PageVideo,
   type Request,
+  type SeekResult,
 } from '@/core/messaging';
 import { normalizeCues, type Cue, type Tid } from '@/core/transcript';
 import { SUPPORTED_MATCHES } from '@/core/sites';
@@ -32,9 +33,7 @@ export default defineContentScript({
           return false;
 
         case 'CS_SEEK': {
-          const video = findVideo();
-          if (video) video.currentTime = message.ms / 1000;
-          sendResponse({ ok: video != null });
+          sendResponse(seekVideo(message));
           return false;
         }
 
@@ -127,6 +126,35 @@ function probeVideo(): PageVideo | null {
     currentMs: Math.round(video.currentTime * 1000),
     paused: video.paused,
   };
+}
+
+/**
+ * Seek with a fresh identity check. A turn snapshots the tab's video when it
+ * starts; by the time `CS_SEEK` lands the tab may have navigated. When the
+ * caller supplies `expect`, the playhead only moves after the *current* page's
+ * identity — re-derived here with the same detection the snapshot came from,
+ * so generic pages compare their derived URL id — matches it. A mismatch is
+ * refused rather than guessed at; the wrong-video seek it prevents is exactly
+ * the failure where the model "jumps" a video nobody asked about. An `expect`
+ * without usable fields fails closed the same way, and a missing `expect`
+ * keeps the legacy behaviour: the sidepanel's own SEEK forwarding has no
+ * turn snapshot to honour.
+ */
+export function seekVideo(message: Extract<Request, { type: 'CS_SEEK' }>): SeekResult {
+  const video = findVideo();
+  if (!video) return { ok: false, error: 'no-video' };
+
+  const expect = message.expect;
+  if (expect !== undefined) {
+    const now = probeVideo();
+    if (!now) return { ok: false, error: 'no-video' };
+    if (now.tid !== expect.tid || now.vid !== expect.vid) {
+      return { ok: false, error: 'identity-mismatch' };
+    }
+  }
+
+  video.currentTime = message.ms / 1000;
+  return { ok: true };
 }
 
 function detectTid(): Tid {

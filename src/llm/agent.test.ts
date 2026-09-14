@@ -607,6 +607,175 @@ describe('Agent runTurn with real ReadableStreams', () => {
   });
 });
 
+describe('Agent tool-surface scoping (P4-1)', () => {
+  const agentTranscript: Transcript = {
+    tid: 'bilibili',
+    vid: '1',
+    source: 'native',
+    lang: 'en',
+    fetchedAt: 0,
+    cues: [{ idx: 0, fromMs: 0, toMs: 1_000, content: 'beta rules' }],
+  };
+
+  const activeVideo = {
+    tabId: 1,
+    transcript: agentTranscript,
+    title: 'Video Title',
+    durationMs: 60_000,
+    url: 'https://youtube.com/watch?v=123',
+    currentMs: 0,
+  };
+
+  function advertisedTools(fetchMock: ReturnType<typeof stubFetch>, callIndex = 0): string[] {
+    const init = fetchMock.mock.calls[callIndex]?.[1] as { body?: string } | undefined;
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      tools?: { function?: { name?: string } }[];
+    };
+    return (body.tools ?? []).map((t) => t.function?.name ?? '');
+  }
+
+  function bodyMessages(fetchMock: ReturnType<typeof stubFetch>, callIndex: number): ChatMessage[] {
+    const init = fetchMock.mock.calls[callIndex]?.[1] as { body?: string } | undefined;
+    const body = JSON.parse(String(init?.body ?? '{}')) as { messages?: ChatMessage[] };
+    return body.messages ?? [];
+  }
+
+  function toolCallResponse(name: string, args: string, id = 'call_1'): Response {
+    return sseResponse([
+      data({
+        choices: [
+          {
+            delta: { tool_calls: [{ index: 0, id, function: { name, arguments: args } }] },
+            finish_reason: 'tool_calls',
+          },
+        ],
+      }),
+      'data: [DONE]\n\n',
+    ]);
+  }
+
+  it('advertisements follow the context: knowledge-only omits every video schema', async () => {
+    const fetchMock = stubFetch(toolCallResponse('get_video_info', '{}'));
+    const events: ChatPortEvent[] = [];
+    const deps = makeDeps((e) => events.push(e));
+    deps.tools = { conversationId: 'conv-1', projectIds: ['p1'] };
+
+    const result = await runTurn([], 'answered by saved videos?', deps);
+
+    expect(result.status).toBe('failed');
+    expect(events.some((e) => e.type === 'tool-start')).toBe(false);
+    expect(events.some((e) => e.type === 'tool-end')).toBe(false);
+    const err = events.find((e) => e.type === 'error') as { type: 'error'; message: string };
+    expect(err.message).toContain('未声明的工具');
+    expect(advertisedTools(fetchMock)).toEqual(['search_knowledge', 'get_knowledge_chunk']);
+  });
+
+  it('advertisements follow the context: video-only omits knowledge schemas', async () => {
+    const fetchMock = stubFetch(
+      sseResponse([data({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] })]),
+    );
+    const events: ChatPortEvent[] = [];
+    const deps = makeDeps((e) => events.push(e));
+    deps.tools = { activeVideo, conversationId: 'conv-1', projectIds: [] };
+
+    const result = await runTurn([], 'about this video', deps);
+
+    expect(result.status).toBe('complete');
+    expect(advertisedTools(fetchMock)).toEqual([
+      'get_video_info',
+      'search_transcript',
+      'get_transcript',
+      'seek_video',
+    ]);
+  });
+
+  it('with no active video and no scope nothing is advertised and video calls are rejected', async () => {
+    const fetchMock = stubFetch(toolCallResponse('search_transcript', '{"query":"beta"}'));
+    const events: ChatPortEvent[] = [];
+    const deps = makeDeps((e) => events.push(e));
+    deps.tools = { conversationId: 'conv-loose' };
+
+    const result = await runTurn([], 'search it', deps);
+
+    expect(result.status).toBe('failed');
+    expect(events.some((e) => e.type === 'tool-start')).toBe(false);
+    expect(advertisedTools(fetchMock)).toEqual([]);
+  });
+
+  it('video tools execute when an active video and project scope coexist', async () => {
+    let callCount = 0;
+    const fetchMock = stubFetch(async () => {
+      callCount++;
+      if (callCount === 1) return toolCallResponse('search_transcript', '{"query":"beta"}');
+      return sseResponse([
+        data({ choices: [{ delta: { content: 'Found it.' }, finish_reason: 'stop' }] }),
+      ]);
+    });
+
+    const events: ChatPortEvent[] = [];
+    const deps = makeDeps((e) => events.push(e));
+    deps.tools = { activeVideo, projectIds: ['p1', 'p2'] };
+
+    const result = await runTurn([], 'beta what?', deps);
+
+    expect(result.status).toBe('complete');
+    const start = events.find((e) => e.type === 'tool-start') as { type: 'tool-start'; name: string };
+    expect(start.name).toBe('search_transcript');
+    const end = events.find((e) => e.type === 'tool-end') as { type: 'tool-end'; ok: boolean };
+    expect(end.ok).toBe(true);
+    // Knowledge is advertised alongside video, and the tool result round-trips.
+    expect(advertisedTools(fetchMock, 0)).toEqual([
+      'get_video_info',
+      'search_transcript',
+      'get_transcript',
+      'seek_video',
+      'search_knowledge',
+      'get_knowledge_chunk',
+    ]);
+    const toolMessage = bodyMessages(fetchMock, 1).find((m) => m.role === 'tool');
+    expect(JSON.stringify(toolMessage)).toContain('beta rules');
+  });
+
+  it('merges MCP schemas after the context-selected built-ins and routes MCP calls to the bridge', async () => {
+    let callCount = 0;
+    const mcpCall = vi.fn().mockResolvedValue('mcp ok');
+    const fetchMock = stubFetch(async () => {
+      callCount++;
+      if (callCount === 1) return toolCallResponse('ext_tool', '{"a":1}', 'call_ext');
+      return sseResponse([
+        data({ choices: [{ delta: { content: 'MCP done.' }, finish_reason: 'stop' }] }),
+      ]);
+    });
+
+    const events: ChatPortEvent[] = [];
+    const deps = makeDeps((e) => events.push(e));
+    deps.tools = { activeVideo };
+    deps.mcp = {
+      schemas: [
+        { type: 'function', function: { name: 'ext_tool', description: 'ext', parameters: {} } },
+      ],
+      owns: (name) => name === 'ext_tool',
+      needsConfirm: () => false,
+      describe: (name) => ({ display: name, write: false }),
+      call: mcpCall,
+    };
+
+    const result = await runTurn([], 'use ext tool', deps);
+
+    expect(result.status).toBe('complete');
+    expect(advertisedTools(fetchMock, 0)).toEqual([
+      'get_video_info',
+      'search_transcript',
+      'get_transcript',
+      'seek_video',
+      'ext_tool',
+    ]);
+    expect(mcpCall).toHaveBeenCalledWith('ext_tool', '{"a":1}', expect.anything());
+    const end = events.find((e) => e.type === 'tool-end') as { type: 'tool-end'; ok: boolean };
+    expect(end.ok).toBe(true);
+  });
+});
+
 describe('Agent summarize with real ReadableStreams', () => {
   const dummyTranscript: Transcript = {
     tid: 'youtube',

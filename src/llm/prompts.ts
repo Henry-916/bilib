@@ -7,19 +7,58 @@ import { cuesToText, estimateTokens, formatTimestamp, type Transcript } from '@/
  */
 export const INLINE_TOKEN_BUDGET = 12_000;
 
-export interface PromptContext {
+/** Context for a turn anchored to the video open in the active tab. */
+export interface VideoPromptContext {
+  /**
+   * Optional so pre-migration callers keep compiling: a context without a
+   * discriminator is treated as video mode, exactly as before.
+   */
+  kind?: 'video';
   title: string;
   url: string;
   durationMs: number;
   transcript: Transcript | null;
+  /**
+   * True when the conversation also authorizes knowledge projects alongside
+   * the active video. Non-sensitive: a bare flag, never project names or ids.
+   * Omitted or false keeps the prompt text byte-identical for current callers.
+   */
+  hasKnowledgeScope?: boolean;
 }
+
+/**
+ * Context for a project-only execution with no active video. The caller
+ * resolves whether the conversation has authorized knowledge projects; this
+ * module never derives scope and never carries project ids into the prompt.
+ */
+export interface ProjectPromptContext {
+  kind: 'project';
+  /** True when the conversation grants at least one authorized knowledge project. */
+  hasKnowledgeScope: boolean;
+}
+
+export type PromptContext = VideoPromptContext | ProjectPromptContext;
 
 export function shouldInline(transcript: Transcript | null): boolean {
   if (!transcript) return false;
   return estimateTokens(cuesToText(transcript.cues)) <= INLINE_TOKEN_BUDGET;
 }
 
+/**
+ * Appended to the video guidelines only when the conversation also has
+ * authorized knowledge projects. Scope is resolved by the caller from durable
+ * state; the model is told ids are never its argument to make.
+ */
+const VIDEO_KNOWLEDGE_GUIDE = [
+  '- Besides this video, you may use the advertised project knowledge tools: search_knowledge to find chunks in the knowledge projects authorized for this conversation, and get_knowledge_chunk to read one in full.',
+  '- Reach for them on cross-video questions this video does not answer. Keep the two evidence kinds distinct: [mm:ss] timestamps cite the current video, while knowledge hits are saved material from the authorized projects, not something this video said.',
+  '- Project scope is enforced by the system; never pass, guess, or ask for project ids in tool arguments.',
+  '- Do not claim knowledge beyond this video transcript and the authorized projects.',
+];
+
 export function buildSystemPrompt(ctx: PromptContext): string {
+  if (ctx.kind === 'project') return buildProjectSystemPrompt(ctx);
+
   const header = [
     'You are an assistant embedded in a browser extension, helping the user with the video they are watching.',
     '',
@@ -35,10 +74,16 @@ export function buildSystemPrompt(ctx: PromptContext): string {
     '- Cite moments as bare timestamps in square brackets, e.g. [12:34]. The UI turns those into buttons that jump the player, so use the exact [mm:ss] or [hh:mm:ss] form and nothing else inside the brackets.',
     '- Match the language the user writes in.',
     '- Be concise. Prefer a short answer with two or three timestamps over an exhaustive one.',
+    ...(ctx.hasKnowledgeScope ? VIDEO_KNOWLEDGE_GUIDE : []),
   ].join('\n');
 
   if (!ctx.transcript) {
-    return `${header}\n\nNo transcript could be loaded for this video. Tell the user that, and answer only what you can from the title and their own messages.${rules}`;
+    // With an authorized project scope, "title and messages only" would
+    // contradict the tool guidance appended below, so name the third source.
+    const note = ctx.hasKnowledgeScope
+      ? 'No transcript could be loaded for this video. Tell the user that, and answer from the title, their own messages, and the authorized project knowledge tools.'
+      : 'No transcript could be loaded for this video. Tell the user that, and answer only what you can from the title and their own messages.';
+    return `${header}\n\n${note}${rules}`;
   }
 
   if (shouldInline(ctx.transcript)) {
@@ -57,6 +102,40 @@ export function buildSystemPrompt(ctx: PromptContext): string {
     'Use search_transcript to locate topics and get_transcript to read a time range. Look things up before answering; do not rely on the title alone.',
     rules,
   ].join('\n');
+}
+
+/**
+ * System prompt for a project-only execution: no active video exists, so
+ * nothing here may claim or imply one. Tool guidance follows the resolved
+ * conversation scope — project ids are never taken from the model.
+ */
+export function buildProjectSystemPrompt(ctx: ProjectPromptContext): string {
+  const header = [
+    'You are an assistant embedded in a browser extension, answering inside a project knowledge conversation.',
+    '',
+    'There is no active video in this conversation. Never claim, summarize, or answer as if a current video existed, and do not invent a title, URL, or duration.',
+  ].join('\n');
+
+  const rules = ctx.hasKnowledgeScope
+    ? [
+        '',
+        'Guidelines:',
+        '- Answer from this conversation plus the knowledge projects the user authorized for it. Use search_knowledge to locate relevant chunks and get_knowledge_chunk to read one in full.',
+        '- Those tools are already scoped by the system to the authorized projects. Never pass, guess, or ask for project ids in tool arguments; the model cannot widen or change the scope that way.',
+        '- Do not claim knowledge beyond the conversation and those authorized projects. If they do not cover something, say so rather than guessing.',
+        '- Match the language the user writes in.',
+        '- Be concise.',
+      ].join('\n')
+    : [
+        '',
+        'Guidelines:',
+        '- No knowledge projects are authorized for this conversation, so no project tools are available. Answer only from the conversation itself and what the user provides in their messages.',
+        '- Do not claim knowledge beyond this conversation. If it does not cover something, say so rather than guessing.',
+        '- Match the language the user writes in.',
+        '- Be concise.',
+      ].join('\n');
+
+  return `${header}\n${rules}`;
 }
 
 /** Map step: ask for the key points of one window. */

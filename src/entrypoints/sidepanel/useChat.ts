@@ -311,10 +311,12 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
       // Re-bind the session on the new port, or the worker has no idea which
       // conversation this panel is looking at and cannot restore its history.
       const sessionToAttach = activeSessionRef.current;
-      const tab = tabIdRef.current;
-      if (sessionToAttach && tab != null) {
+      if (sessionToAttach) {
+        const tab = tabIdRef.current;
+        const command: ChatPortCommand =
+          tab != null ? { type: 'attach', sessionId: sessionToAttach, tabId: tab } : { type: 'attach', sessionId: sessionToAttach };
         try {
-          port.postMessage({ type: 'attach', sessionId: sessionToAttach, tabId: tab });
+          port.postMessage(command);
         } catch {
           // The command that follows will report the failure.
         }
@@ -367,11 +369,15 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
     void loadMessages(sessionId, generation);
   }, [sessionId, beginRestoration, loadMessages, setStreamingBoth]);
 
-  // Telling the worker which session and tab to work against is cheap and
-  // idempotent, so it can track `tabId` on its own without touching state.
+  // Telling the worker which session to work against is cheap and idempotent,
+  // so it can track `sessionId`/`tabId` on its own without touching state. The
+  // tab is a hint, not a requirement: a session with no live video tab still
+  // needs binding, so we attach either way and simply omit `tabId` when absent.
   useEffect(() => {
-    if (!sessionId || tabId == null) return;
-    post({ type: 'attach', sessionId, tabId });
+    if (!sessionId) return;
+    const command: ChatPortCommand =
+      tabId != null ? { type: 'attach', sessionId, tabId } : { type: 'attach', sessionId };
+    post(command);
   }, [sessionId, tabId, post]);
 
   const start = useCallback(
@@ -420,19 +426,16 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
   );
 
   const send = useCallback(
-    (targetTabId: number, text: string, attachments?: ChatAttachment[]) => {
-      start(
+    (targetTabId: number | null | undefined, text: string, attachments?: ChatAttachment[]) => {
+      const command: ChatPortCommand = {
+        type: 'send',
+        ...(targetTabId != null ? { tabId: targetTabId } : {}),
         text,
-        {
-          type: 'send',
-          tabId: targetTabId,
-          text,
-          sessionId: activeSessionRef.current ?? undefined,
-          turnId: crypto.randomUUID(),
-          attachments,
-        },
+        sessionId: activeSessionRef.current ?? undefined,
+        turnId: crypto.randomUUID(),
         attachments,
-      );
+      };
+      start(text, command, attachments);
     },
     [start],
   );

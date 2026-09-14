@@ -271,4 +271,163 @@ describe('useChat Port reconnect and disconnect lifecycle', () => {
     expect(current!.streaming).toBe(true);
     expect(current!.error).toBeNull();
   });
+
+  function commandsOn<T extends ChatPortCommand['type']>(port: FakePort, type: T): Extract<ChatPortCommand, { type: T }>[] {
+    return port.postMessage.mock.calls
+      .map(([cmd]) => cmd as ChatPortCommand)
+      .filter((cmd): cmd is Extract<ChatPortCommand, { type: T }> => cmd.type === type);
+  }
+
+  it('attaches a selected session without a tab, omitting the tabId property', async () => {
+    await render('session-1', null);
+    const port = ports[0]!;
+    const attaches = commandsOn(port, 'attach');
+    expect(attaches.length).toBeGreaterThan(0);
+    for (const attach of attaches) {
+      expect(attach).toEqual({ type: 'attach', sessionId: 'session-1' });
+      expect('tabId' in attach).toBe(false);
+    }
+  });
+
+  it('still includes tabId on attach and send when a tab exists', async () => {
+    await render('session-1', 5);
+    const port = ports[0]!;
+    for (const attach of commandsOn(port, 'attach')) {
+      expect(attach).toEqual({ type: 'attach', sessionId: 'session-1', tabId: 5 });
+    }
+
+    await act(async () => {
+      current!.send(5, '有标签页');
+    });
+    const sends = commandsOn(port, 'send');
+    expect(sends).toHaveLength(1);
+    expect(sends[0]!.tabId).toBe(5);
+  });
+
+  it('omits tabId on send for a nullish target tab', async () => {
+    await render('session-1', null);
+    const port = ports[0]!;
+
+    await act(async () => {
+      current!.send(null, '无标签页');
+    });
+    const nullSends = commandsOn(port, 'send');
+    expect(nullSends).toHaveLength(1);
+    expect('tabId' in nullSends[0]!).toBe(false);
+    expect(nullSends[0]!.text).toBe('无标签页');
+
+    await act(async () => {
+      current!.send(undefined, '也不带');
+    });
+    const allSends = commandsOn(port, 'send');
+    expect(allSends).toHaveLength(2);
+    expect('tabId' in allSends[1]!).toBe(false);
+  });
+
+  it('reconnects a tab-less session and attaches before send on the new port', async () => {
+    await render('session-1', null);
+    const portA = ports[0]!;
+
+    await act(async () => {
+      portA.emitDisconnect();
+    });
+
+    await act(async () => {
+      current!.send(null, '重连后发送');
+    });
+
+    expect(ports).toHaveLength(2);
+    const portB = ports[1]!;
+    const posted = portB.postMessage.mock.calls.map(([cmd]) => cmd as ChatPortCommand);
+    const attachIndex = posted.findIndex((cmd) => cmd.type === 'attach');
+    const sendIndex = posted.findIndex((cmd) => cmd.type === 'send');
+    expect(attachIndex).toBeGreaterThanOrEqual(0);
+    expect(sendIndex).toBeGreaterThan(attachIndex);
+    expect(posted[attachIndex]).toEqual({ type: 'attach', sessionId: 'session-1' });
+    expect('tabId' in posted[attachIndex]!).toBe(false);
+    expect('tabId' in posted[sendIndex]!).toBe(false);
+  });
+
+  it('ends streaming and un-pends the assistant entry on the turn\'s own revocation terminal', async () => {
+    await render('session-1', null);
+    const port = ports[0]!;
+
+    await act(async () => {
+      current!.send(null, '跨知识库提问');
+    });
+    const turnId = commandsOn(port, 'send')[0]!.turnId!;
+    expect(current!.streaming).toBe(true);
+    expect(current!.entries[1]!.pending).toBe(true);
+
+    await act(async () => {
+      port.emitMessage({ type: 'delta', text: '前半段', sessionId: 'session-1', turnId });
+    });
+    expect(current!.entries[1]!.text).toBe('前半段');
+
+    // The worker revoked this turn's authorization and closed it with the
+    // turn's real ids, so the stale guards accept the terminal.
+    await act(async () => {
+      port.emitMessage({
+        type: 'error',
+        message: '知识范围已变更，本次回答已停止，请重新发送。',
+        sessionId: 'session-1',
+        turnId,
+      });
+    });
+
+    expect(current!.streaming).toBe(false);
+    expect(current!.entries[1]!.pending).toBe(false);
+    expect(current!.error).toBe('知识范围已变更，本次回答已停止，请重新发送。');
+
+    // Everything the aborted model call emits afterwards is stale: no extra
+    // text, no tool step, and the entry stays closed.
+    await act(async () => {
+      port.emitMessage({ type: 'delta', text: '迟到的内容', sessionId: 'session-1', turnId });
+      port.emitMessage({
+        type: 'tool-start',
+        id: 'late-call',
+        name: 'search_knowledge',
+        args: '{}',
+        sessionId: 'session-1',
+        turnId,
+      });
+      port.emitMessage({ type: 'done', sessionId: 'session-1', turnId });
+    });
+
+    expect(current!.entries[1]!.text).toBe('前半段');
+    expect(current!.entries[1]!.tools).toHaveLength(0);
+    expect(current!.entries[1]!.pending).toBe(false);
+    expect(current!.streaming).toBe(false);
+    expect(current!.error).toBe('知识范围已变更，本次回答已停止，请重新发送。');
+  });
+
+  it('keeps streaming when the terminal belongs to another turn or session', async () => {
+    await render('session-1', null);
+    const port = ports[0]!;
+
+    await act(async () => {
+      current!.send(null, '当前提问');
+    });
+
+    // A revocation notice for some other turn of some other conversation must
+    // not end this one.
+    await act(async () => {
+      port.emitMessage({
+        type: 'error',
+        message: '知识范围已变更，本次回答已停止，请重新发送。',
+        sessionId: 'session-1',
+        turnId: 'some-other-turn',
+      });
+      port.emitMessage({
+        type: 'error',
+        message: '知识范围已变更，本次回答已停止，请重新发送。',
+        sessionId: 'session-2',
+        turnId: commandsOn(port, 'send')[0]!.turnId,
+      });
+    });
+
+    expect(current!.streaming).toBe(true);
+    expect(current!.entries[1]!.pending).toBe(true);
+    expect(current!.error).toBeNull();
+  });
 });

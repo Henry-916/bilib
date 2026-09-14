@@ -16,7 +16,7 @@ import {
   buildSystemPrompt,
   type PromptContext,
 } from './prompts';
-import { TOOL_SCHEMAS, runTool, type ToolContext } from './tools';
+import { runTool, selectToolSchemas, type ToolContext } from './tools';
 
 /** Stops a runaway loop from burning the user's credits on a stuck model. */
 const MAX_TOOL_ROUNDS = 6;
@@ -61,7 +61,10 @@ export async function runTurn(
   attachments?: ChatAttachment[],
 ): Promise<RunTurnResult> {
   const { provider, prompt, tools, emit, signal, mcp } = deps;
-  const schemas = deps.schemas ?? (mcp ? [...TOOL_SCHEMAS, ...mcp.schemas] : TOOL_SCHEMAS);
+  // Built-in schemas are derived from the execution context: an undeclared
+  // tool never reaches runTool, so scope gating happens at advertisement too.
+  const builtinSchemas = selectToolSchemas(tools);
+  const schemas = deps.schemas ?? (mcp ? [...builtinSchemas, ...mcp.schemas] : builtinSchemas);
 
   if (attachments && attachments.length > 0) {
     const parts: ChatMessageContentPart[] = [{ type: 'text', text: userText }];
