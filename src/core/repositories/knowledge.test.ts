@@ -470,6 +470,248 @@ describe('knowledge repository', () => {
     await expect(getKnowledgeChunkInScope(42 as unknown as string, { projectIds: [projectA.id] })).resolves.toBeNull();
   });
 
+  it('attaches a complete MessageReference when the scope resolves to one project', async () => {
+    await dbClear(STORES.projectSources);
+    await dbClear(STORES.projects);
+    await dbClear(STORES.sources);
+    await clearKnowledgeBase();
+
+    const project = { id: 'reference-project-a', name: 'Reference A', createdAt: 1, updatedAt: 1 };
+    const source: Source = {
+      id: 'reference-source',
+      type: 'video',
+      canonicalKey: 'video:youtube:reference-video',
+      title: 'Trusted persisted title',
+      url: 'https://example.test/trusted-url',
+      video: { tid: 'youtube', vid: 'reference-video' },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    await dbPut(STORES.projects, project);
+    await dbPut(STORES.sources, source);
+    await dbPut(STORES.projectSources, {
+      id: `${project.id}:${source.id}`,
+      projectId: project.id,
+      sourceId: source.id,
+      addedAt: 1,
+    });
+    const documentId = 'doc_youtube:reference-video';
+    await dbPut(STORES.knowledgeDocuments, {
+      id: documentId,
+      sourceId: source.id,
+      videoKey: 'youtube:reference-video',
+      title: source.title,
+      cuesCount: 1,
+      chunksCount: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'indexed' as const,
+    });
+    const chunkId = `${documentId}_chunk_0`;
+    await dbPut(STORES.knowledgeChunks, {
+      id: chunkId,
+      documentId,
+      sourceId: source.id,
+      videoKey: 'youtube:reference-video',
+      videoTitle: source.title,
+      chunkIndex: 0,
+      content: 'reference alpha marker',
+      fromMs: 1500,
+      toMs: 2600,
+      cueIndices: [0],
+    });
+
+    const hits = await searchKnowledge('reference alpha marker', { projectIds: [project.id] }, 10);
+    expect(hits).toHaveLength(1);
+    const hit = hits[0]!;
+    expect(hit.reference).toStrictEqual({
+      id: `knowledge:${chunkId}`,
+      kind: 'video',
+      sourceId: source.id,
+      documentId,
+      chunkId,
+      projectId: project.id,
+      title: 'Trusted persisted title',
+      url: 'https://example.test/trusted-url',
+      fromMs: 1500,
+      toMs: 2600,
+    });
+    expect('projectId' in hit.reference).toBe(true);
+    expect(hit.projectIds).toEqual([project.id]);
+  });
+
+  it('omits projectId in references when a Source is shared across the requested scope', async () => {
+    await dbClear(STORES.projectSources);
+    await dbClear(STORES.projects);
+    await dbClear(STORES.sources);
+    await clearKnowledgeBase();
+
+    const projectA = { id: 'shared-ref-project-a', name: 'Shared A', createdAt: 1, updatedAt: 1 };
+    const projectB = { id: 'shared-ref-project-b', name: 'Shared B', createdAt: 1, updatedAt: 1 };
+    const shared: Source = {
+      id: 'shared-ref-source',
+      type: 'video',
+      canonicalKey: 'video:youtube:shared-ref',
+      title: 'Shared trusted title',
+      url: 'https://example.test/shared-trusted',
+      video: { tid: 'youtube', vid: 'shared-ref' },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    await dbPut(STORES.projects, projectA);
+    await dbPut(STORES.projects, projectB);
+    await dbPut(STORES.sources, shared);
+    await dbPut(STORES.projectSources, {
+      id: `${projectA.id}:${shared.id}`,
+      projectId: projectA.id,
+      sourceId: shared.id,
+      addedAt: 1,
+    });
+    await dbPut(STORES.projectSources, {
+      id: `${projectB.id}:${shared.id}`,
+      projectId: projectB.id,
+      sourceId: shared.id,
+      addedAt: 1,
+    });
+    const documentId = 'doc_youtube:shared-ref';
+    await dbPut(STORES.knowledgeDocuments, {
+      id: documentId,
+      sourceId: shared.id,
+      videoKey: 'youtube:shared-ref',
+      title: shared.title,
+      cuesCount: 2,
+      chunksCount: 2,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'indexed' as const,
+    });
+    await dbPut(STORES.knowledgeChunks, {
+      id: `${documentId}_chunk_0`,
+      documentId,
+      sourceId: shared.id,
+      videoKey: 'youtube:shared-ref',
+      videoTitle: shared.title,
+      chunkIndex: 0,
+      content: 'shared reference marker one',
+      fromMs: 0,
+      toMs: 1000,
+      cueIndices: [0],
+    });
+    await dbPut(STORES.knowledgeChunks, {
+      id: `${documentId}_chunk_1`,
+      documentId,
+      sourceId: shared.id,
+      videoKey: 'youtube:shared-ref',
+      videoTitle: shared.title,
+      chunkIndex: 1,
+      content: 'shared reference marker two',
+      fromMs: 1000,
+      toMs: 2000,
+      cueIndices: [1],
+    });
+
+    const dual = await searchKnowledge('shared reference marker', { projectIds: [projectA.id, projectB.id] }, 10);
+    expect(dual).toHaveLength(2);
+    for (const hit of dual) {
+      expect('projectId' in hit.reference).toBe(false);
+      expect(hit.reference.id).toBe(`knowledge:${hit.chunk.id}`);
+      expect(hit.reference.sourceId).toBe(shared.id);
+      expect(hit.reference.documentId).toBe(documentId);
+      expect(hit.reference.chunkId).toBe(hit.chunk.id);
+      expect(hit.reference.title).toBe('Shared trusted title');
+      expect(hit.reference.url).toBe('https://example.test/shared-trusted');
+      expect(hit.projectIds).toEqual([projectA.id, projectB.id]);
+    }
+    // Each hit carries independent, safely cloned values.
+    expect(dual[0]!.reference).not.toBe(dual[1]!.reference);
+    expect(dual[0]!.reference.id).not.toBe(dual[1]!.reference.id);
+    expect(dual[1]!.projectIds).not.toBe(dual[0]!.projectIds);
+    dual[0]!.reference.title = 'mutated';
+    expect(dual[1]!.reference.title).toBe('Shared trusted title');
+
+    // The same Source requested through exactly one project regains a projectId.
+    const singleSide = await searchKnowledge('shared reference marker', { projectIds: [projectB.id] }, 10);
+    expect(singleSide).toHaveLength(2);
+    for (const hit of singleSide) {
+      expect(hit.reference.projectId).toBe(projectB.id);
+    }
+  });
+
+  it('never lets tampered chunk or document metadata reach the MessageReference', async () => {
+    await dbClear(STORES.projectSources);
+    await dbClear(STORES.projects);
+    await dbClear(STORES.sources);
+    await clearKnowledgeBase();
+
+    const project = { id: 'tamper-ref-project', name: 'Tamper ref', createdAt: 1, updatedAt: 1 };
+    const source: Source = {
+      id: 'tamper-ref-source',
+      type: 'video',
+      canonicalKey: 'video:youtube:tamper-ref',
+      title: 'Persisted source title',
+      url: 'https://example.test/persisted-url',
+      video: { tid: 'youtube', vid: 'tamper-ref' },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    await dbPut(STORES.projects, project);
+    await dbPut(STORES.sources, source);
+    await dbPut(STORES.projectSources, {
+      id: `${project.id}:${source.id}`,
+      projectId: project.id,
+      sourceId: source.id,
+      addedAt: 1,
+    });
+    const documentId = 'doc_youtube:tamper-ref';
+    await dbPut(STORES.knowledgeDocuments, {
+      id: documentId,
+      sourceId: source.id,
+      videoKey: 'youtube:tamper-ref',
+      title: 'Tampered document title',
+      url: 'https://tampered.test/document-url',
+      cuesCount: 1,
+      chunksCount: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'indexed' as const,
+    });
+    await dbPut(STORES.knowledgeChunks, {
+      id: `${documentId}_chunk_0`,
+      documentId,
+      sourceId: source.id,
+      videoKey: 'youtube:tamper-ref',
+      videoTitle: 'Tampered chunk videoTitle',
+      chunkIndex: 0,
+      content: 'tamper reference marker',
+      fromMs: 4200,
+      toMs: 9750,
+      cueIndices: [0],
+    });
+
+    const hits = await searchKnowledge('tamper reference marker', { projectIds: [project.id] }, 10);
+    expect(hits).toHaveLength(1);
+    const hit = hits[0]!;
+    // The tampered metadata still flows through in its own payloads, but the
+    // reference stays anchored to the verified persisted Source.
+    expect(hit.chunk.videoTitle).toBe('Tampered chunk videoTitle');
+    expect(hit.reference.title).toBe('Persisted source title');
+    expect(hit.reference.url).toBe('https://example.test/persisted-url');
+    expect(hit.reference.fromMs).toBe(4200);
+    expect(hit.reference.toMs).toBe(9750);
+    expect(hit.reference).toStrictEqual({
+      id: `knowledge:${documentId}_chunk_0`,
+      kind: 'video',
+      sourceId: source.id,
+      documentId,
+      chunkId: `${documentId}_chunk_0`,
+      projectId: project.id,
+      title: 'Persisted source title',
+      url: 'https://example.test/persisted-url',
+      fromMs: 4200,
+      toMs: 9750,
+    });
+  });
+
   it('keeps a valid chunk searchable through the global search', async () => {
     await indexVideoTranscript(video, 'Rust & WASM 指南', transcript);
 

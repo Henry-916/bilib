@@ -50,11 +50,44 @@ export interface KnowledgeSearchScope {
   projectIds: string[];
 }
 
+/**
+ * Minimal repository-boundary provenance record following the documented
+ * `MessageReference` contract (docs/architecture.md §4.8). It is intentionally
+ * not wired to ConversationMessage, the agent runtime, or UI yet. Values must
+ * come only from records that passed scoped integrity validation.
+ */
+export interface MessageReference {
+  /** Stable citation id; for knowledge chunks this is `knowledge:${chunk.id}`. */
+  id: string;
+  /** Source kind the citation points at; knowledge citations come from video Sources. */
+  kind: 'video';
+  /** Id of the verified persisted Source backing this citation. */
+  sourceId: string;
+  /** Id of the verified Knowledge document backing this citation. */
+  documentId?: string;
+  /** Id of the verified Knowledge chunk backing this citation. */
+  chunkId?: string;
+  /**
+   * Present only when the effective search scope attributes the Source to
+   * exactly one project; omitted entirely for shared or ambiguous scope.
+   */
+  projectId?: string;
+  /** Trusted persisted Source title, never chunk or caller metadata. */
+  title: string;
+  /** Trusted persisted Source url, never chunk or caller metadata. */
+  url: string;
+  /** Verified chunk time range start in milliseconds. */
+  fromMs: number;
+  /** Verified chunk time range end in milliseconds. */
+  toMs: number;
+}
+
 export interface KnowledgeHit {
   chunk: KnowledgeChunk;
   score: number;
   source: Source;
   projectIds: string[];
+  reference: MessageReference;
 }
 
 let knowledgeMutationTail: Promise<void> = Promise.resolve();
@@ -586,11 +619,44 @@ export async function searchKnowledge(
     if (!sourceProjectIds || sourceProjectIds.length === 0) continue;
     const score = scoreChunk(chunk, tokens);
     if (score > 0) {
-      scored.push({ chunk, score, source, projectIds: [...sourceProjectIds] });
+      // The reference is only created after the candidate's persisted Source,
+      // Document, and Chunk have passed the scoped integrity checks above.
+      scored.push({
+        chunk,
+        score,
+        source,
+        projectIds: [...sourceProjectIds],
+        reference: createKnowledgeReference(chunk, source, sourceProjectIds),
+      });
     }
   }
   scored.sort((a, b) => b.score - a.score);
   return scored.slice(0, Math.max(1, limit));
+}
+
+function createKnowledgeReference(
+  chunk: KnowledgeChunk,
+  source: Source,
+  scopedProjectIds: readonly string[],
+): MessageReference {
+  const reference: MessageReference = {
+    id: `knowledge:${chunk.id}`,
+    kind: 'video',
+    sourceId: source.id,
+    documentId: chunk.documentId,
+    chunkId: chunk.id,
+    title: source.title,
+    url: source.url,
+    fromMs: chunk.fromMs,
+    toMs: chunk.toMs,
+  };
+  // Attribute a project only when the effective scope resolves to exactly one
+  // membership; with zero or several, omit the property entirely.
+  const onlyProjectId = scopedProjectIds.length === 1 ? scopedProjectIds[0] : undefined;
+  if (isNonEmptyString(onlyProjectId)) {
+    reference.projectId = onlyProjectId;
+  }
+  return reference;
 }
 
 export async function getKnowledgeChunkInScope(
