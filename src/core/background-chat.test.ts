@@ -3,6 +3,7 @@ import { DEFAULT_SETTINGS, CHAT_PORT, type ChatPortCommand, type ChatPortEvent, 
 import { dbClear, STORES } from '@/core/db';
 import type { ChatMessage } from '@/llm/openai-compat';
 import type { RunTurnResult } from '@/llm/agent';
+import type { MessageReference } from '@/core/references';
 
 const getSettings = vi.fn();
 const loadTranscript = vi.fn(async () => null);
@@ -281,6 +282,30 @@ async function waitForRunTurnCount(count: number): Promise<void> {
 
 function persistedMessages(): Array<{ role: string; content: string; status: string }> {
   return saveMessage.mock.calls.map(([message]) => message as { role: string; content: string; status: string });
+}
+
+/** The raw persisted assistant message object (with whatever fields exist). */
+function lastAssistantMessage(): Record<string, unknown> {
+  const assistants = saveMessage.mock.calls
+    .map(([message]) => message as Record<string, unknown>)
+    .filter((message) => message.role === 'assistant');
+  const last = assistants[assistants.length - 1];
+  if (!last) throw new Error('no assistant message was persisted');
+  return last;
+}
+
+function trustedRef(overrides: Partial<MessageReference> & { id: string }): MessageReference {
+  return {
+    kind: 'video',
+    sourceId: 'src-trusted',
+    documentId: 'doc-trusted',
+    chunkId: overrides.id.replace(/^knowledge:/, ''),
+    title: 'Trusted title',
+    url: 'https://example.test/trusted',
+    fromMs: 1000,
+    toMs: 2000,
+    ...overrides,
+  };
 }
 
 describe('background chat port', () => {
@@ -1365,6 +1390,103 @@ describe('background chat port', () => {
     expect(emittedEvents(ephemeral.port).some((event) => event.type === 'done')).toBe(true);
   });
 
+  it('a revocation landing while the assistant terminal write is open still wins before commit', async () => {
+    durableProjectIds.set('session-1', ['p1']);
+
+    const writeEntered = deferred<void>();
+    const releaseWrite = deferred<void>();
+    let modelSignal: AbortSignal | undefined;
+    let guardSignal: AbortSignal | undefined;
+    let attemptedAssistant: Record<string, unknown> | undefined;
+
+    // A model turn that completes normally and hands an assistant terminal
+    // carrying a trusted reference to persistence.
+    runTurn.mockImplementationOnce(
+      async (_history: ChatMessage[], _text: string, deps: { emit: (event: ChatPortEvent) => void }) => {
+        const { emit, signal, onTrustedReferences } = deps as unknown as {
+          emit: (event: ChatPortEvent) => void;
+          signal: AbortSignal;
+          onTrustedReferences?: (references: MessageReference[]) => void;
+        };
+        modelSignal = signal;
+        onTrustedReferences?.([trustedRef({ id: 'knowledge:guarded', title: 'Revoked citation' })]);
+        emit({ type: 'delta', text: 'answer' });
+        emit({ type: 'done' });
+        return { status: 'complete' as const };
+      },
+    );
+
+    // Emulates the durable transaction boundary: the assistant write parks
+    // with its (emulated) IndexedDB transaction open until released, and a
+    // guard aborted while parked makes the commit refuse — exactly the
+    // contract the repository unit tests prove against real IndexedDB.
+    const gatedSave = async (
+      message: unknown,
+      options?: { signal?: AbortSignal },
+    ): Promise<boolean> => {
+      const candidate = message as {
+        conversationId?: string;
+        role?: string;
+        content?: string;
+        status?: string;
+      };
+      if (candidate.role === 'assistant') {
+        attemptedAssistant = message as Record<string, unknown>;
+        guardSignal = options?.signal;
+        writeEntered.resolve();
+        await releaseWrite.promise;
+        if (options?.signal?.aborted) return false;
+      }
+      if (!candidate.conversationId || !durableSessionIds.has(candidate.conversationId)) return false;
+      persistedMessageStore.push({
+        conversationId: candidate.conversationId,
+        role: candidate.role ?? '',
+        content: candidate.content ?? '',
+        status: candidate.status ?? '',
+      });
+      return true;
+    };
+    saveMessage.mockImplementationOnce(gatedSave).mockImplementationOnce(gatedSave);
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-midflight', text: 'hello' });
+
+    await waitForRunTurnCount(1);
+    // The user message persisted normally, and the assistant terminal is now
+    // open inside its write, past every synchronous revocation preflight.
+    await writeEntered.promise;
+    expect(persistedMessageStore.map((entry) => entry.role)).toEqual(['user']);
+
+    await handleMessage(
+      { type: 'REMOVE_SOURCE_FROM_PROJECT', projectId: 'p1', sourceId: 'src-1' },
+      sender,
+    );
+
+    // The terminal carries the revocation's own guard — never the model/user
+    // abort signal — and that guard latched while the write was open.
+    expect(guardSignal).toBeDefined();
+    expect(guardSignal).not.toBe(modelSignal);
+    expect(guardSignal!.aborted).toBe(true);
+
+    releaseWrite.resolve();
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // The attempt really was a references-carrying terminal ...
+    expect((attemptedAssistant?.references as MessageReference[] | undefined)?.map((r) => r.id)).toEqual([
+      'knowledge:guarded',
+    ]);
+    // ... and none of it, message or reference, survived the lost race: only
+    // the prior user message remains durable.
+    expect(persistedMessageStore.filter((entry) => entry.conversationId === 'session-1').map((entry) => entry.role)).toEqual(['user']);
+
+    // The panel's revocation notice is the turn's single error terminal.
+    const errors = emittedEvents(chat.port).filter((event) => event.type === 'error');
+    expect(errors).toEqual([
+      { ...REVOKED_TERMINAL, sessionId: 'session-1', turnId: 'turn-midflight' },
+    ]);
+  });
+
   it('DELETE_KNOWLEDGE_DOCUMENT conservatively revokes every project-scoped durable turn after success', async () => {
     durableSessionIds.add('session-2');
     durableSessionIds.add('session-3');
@@ -1492,6 +1614,16 @@ describe('background chat port', () => {
     await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
     await new Promise((resolve) => setTimeout(resolve, 20));
 
+    // The 'interrupted' terminal still went through this turn's live
+    // revocation guard — and an ordinary user stop never aborts that signal,
+    // so plain-interruption persistence behavior is unchanged.
+    const terminalCall = saveMessage.mock.calls[1] as unknown as [
+      unknown,
+      { signal?: AbortSignal } | undefined,
+    ];
+    expect(terminalCall[1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(terminalCall[1]?.signal?.aborted).toBe(false);
+
     // The revocation terminal belongs to authorization changes only: the user
     // pressed stop, so the turn ends with its persisted 'interrupted' write and
     // no error event at all.
@@ -1500,5 +1632,92 @@ describe('background chat port', () => {
     expect(events.some((event) => event.type === 'error')).toBe(false);
     expect(events.some((event) => event.type === 'delta' || event.type === 'done')).toBe(false);
     expect(persistedMessages().map((message) => message.status)).toEqual(['complete', 'interrupted']);
+  });
+
+  /* --------------------------------------- P4-2B trusted message references */
+
+  it('clones trusted references on append so a later-mutating producer cannot alter persistence', async () => {
+    const first = trustedRef({ id: 'knowledge:c1', title: 'First' });
+    const second = trustedRef({ id: 'knowledge:c2', title: 'Second' });
+    // Snapshot the values as they are at report time, before the producer
+    // mutates them, to prove the accumulator stored independent copies.
+    const expected = [{ ...first }, { ...second }];
+    const injectedLater = trustedRef({ id: 'knowledge:c3', title: 'Injected-after-call' });
+
+    runTurn.mockImplementationOnce(async (_history, _text, deps) => {
+      const collector = (
+        deps as unknown as { onTrustedReferences?: (r: MessageReference[]) => void }
+      ).onTrustedReferences;
+      expect(collector).toBeTypeOf('function');
+      const batch = [first, second];
+      collector!(batch);
+      // Mutate the very array and objects after the callback has returned.
+      batch.push(injectedLater);
+      first.title = 'MUTATED-first-title';
+      second.url = 'https://mutated.example/c2';
+      (deps as unknown as { emit: (e: ChatPortEvent) => void }).emit({ type: 'delta', text: 'answer' });
+      (deps as unknown as { emit: (e: ChatPortEvent) => void }).emit({ type: 'done' });
+      return { status: 'complete' as const };
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-clone', text: 'hi' });
+    await waitForRunTurnCount(1);
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+
+    const assistant = lastAssistantMessage();
+    const refs = assistant.references as MessageReference[];
+    expect(refs).toEqual(expected);
+    expect(refs.map((r) => r.id)).toEqual(['knowledge:c1', 'knowledge:c2']);
+  });
+
+  it('dedupes trusted references by id and keeps the first reported value and order', async () => {
+    const a = trustedRef({ id: 'knowledge:a', title: 'A-first' });
+    const aDup = { ...a, title: 'A-second-must-drop' };
+    const b = trustedRef({ id: 'knowledge:b', title: 'B-first' });
+    const c = trustedRef({ id: 'knowledge:c', title: 'C' });
+
+    runTurn.mockImplementationOnce(async (_history, _text, deps) => {
+      const { emit, onTrustedReferences } = deps as unknown as {
+        emit: (e: ChatPortEvent) => void;
+        onTrustedReferences?: (r: MessageReference[]) => void;
+      };
+      // First report [a, b]; a second report re-reports a (retitled) and b
+      // plus a fresh c. Dedupe keeps the first a/b and appends c once.
+      onTrustedReferences!([a, b]);
+      onTrustedReferences!([aDup, c, b]);
+      emit({ type: 'delta', text: 'answer' });
+      emit({ type: 'done' });
+      return { status: 'complete' as const };
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-dedupe', text: 'hi' });
+    await waitForRunTurnCount(1);
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+
+    const refs = lastAssistantMessage().references as MessageReference[];
+    expect(refs.map((r) => r.id)).toEqual(['knowledge:a', 'knowledge:b', 'knowledge:c']);
+    expect(refs[0]!.title).toBe('A-first');
+    expect(refs.some((r) => r.title === 'A-second-must-drop')).toBe(false);
+  });
+
+  it('stores no references field at all when a turn collects none', async () => {
+    runTurn.mockImplementationOnce(async (_history, _text, deps) => {
+      const { emit } = deps as unknown as { emit: (e: ChatPortEvent) => void };
+      // A video / non-knowledge turn: onTrustedReferences is never invoked.
+      emit({ type: 'delta', text: 'plain answer' });
+      emit({ type: 'done' });
+      return { status: 'complete' as const };
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-noref', text: 'hi' });
+    await waitForRunTurnCount(1);
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+
+    const assistant = lastAssistantMessage();
+    expect('references' in assistant).toBe(false);
+    expect(assistant.references).toBeUndefined();
   });
 });

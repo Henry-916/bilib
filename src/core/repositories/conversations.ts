@@ -346,33 +346,118 @@ export async function listMessages(conversationId: string): Promise<Conversation
   return messages.sort((a, b) => a.createdAt - b.createdAt);
 }
 
-export async function saveMessage(msg: ConversationMessage): Promise<boolean> {
-  return dbTransaction<boolean>(
-    [STORES.conversations, STORES.messages],
-    'readwrite',
-    (transaction, complete) => {
-      const messages = transaction.objectStore(STORES.messages);
-      const conversations = transaction.objectStore(STORES.conversations);
+/**
+ * Persist a single message and bump its conversation, in one transaction so a
+ * concurrently deleted conversation can never pass a separate preflight. The
+ * optional `signal` is a *transaction guard* — analogous to the
+ * {@link saveSummaryTurn} guard — and must not be the ordinary model/user
+ * abort signal: only an authorization revocation aborts it. The guard stays
+ * armed until the write physically settles: a revocation at any point from
+ * before the transaction opens through the window where both puts are
+ * queued but the commit has not completed aborts the transaction and rolls
+ * the writes back, and the result is `false` — never a falsely reported
+ * success. Only after the commit wins can the write stand. An un-aborted (or
+ * absent) guard leaves the normal persistence behavior untouched, including
+ * terminals for ordinary user interruptions.
+ */
+export async function saveMessage(
+  msg: ConversationMessage,
+  options?: { signal?: AbortSignal },
+): Promise<boolean> {
+  const signal = options?.signal;
+  // Preflight: a revoked guard never opens a transaction at all.
+  if (signal?.aborted) return false;
 
-      const request = conversations.get(msg.conversationId);
-      request.onsuccess = () => {
-        const conversation = request.result as StoredConversation | undefined;
-        // Chat ports can legitimately use an in-memory temporary id when
-        // history saving is disabled. Never turn such an id (or a stale id)
-        // into an orphan message. The lookup and the message write share one
-        // transaction so a conversation deleted concurrently cannot pass a
-        // separate preflight check.
-        if (!conversation || conversation.status === 'deleted') {
-          complete(false);
-          return;
+  let detachGuard: (() => void) | null = null;
+  const clearGuard = (): void => {
+    detachGuard?.();
+    detachGuard = null;
+  };
+  try {
+    return await dbTransaction<boolean>(
+      [STORES.conversations, STORES.messages],
+      'readwrite',
+      (transaction, complete) => {
+        // Logical callback completion — deliberately distinct from the
+        // transaction's physical settlement. It only ever latches the single
+        // `complete()` hand-off; it must NOT disarm the guard, because after
+        // `complete(true)` the queued puts still have to reach commit, and a
+        // revocation in that window aborts the commit. Listener teardown is
+        // finally-based, once the dbTransaction promise genuinely settles.
+        let callbackDone = false;
+        const finish = (result: boolean) => {
+          if (callbackDone) return;
+          callbackDone = true;
+          complete(result);
+        };
+
+        const abortTx = () => {
+          try {
+            transaction.abort();
+          } catch {
+            // The transaction already finished (the commit won) or already
+            // aborted; there is nothing left for the guard to revoke.
+          }
+          // Before callback completion the refusal is `false`; afterwards,
+          // the abort itself is what matters — it turns the pending commit
+          // into a rejection, which the catch below converts to the same
+          // guarded `false` (including through the runner's single retry).
+          if (!callbackDone) {
+            finish(false);
+          }
+        };
+
+        if (signal) {
+          // A retry attempt re-arms the guard; drop any prior attempt's
+          // listener first so exactly one listener is ever live per attempt.
+          clearGuard();
+          signal.addEventListener('abort', abortTx, { once: true });
+          detachGuard = () => signal.removeEventListener('abort', abortTx);
+          // Close the preflight/creation gap: the guard may have aborted
+          // after the preflight above but before this transaction existed.
+          if (signal.aborted) {
+            abortTx();
+            return;
+          }
         }
 
-        messages.put(msg);
-        conversations.put({ ...normalizeConversation(conversation), updatedAt: Date.now() });
-        complete(true);
-      };
-    },
-  );
+        const messages = transaction.objectStore(STORES.messages);
+        const conversations = transaction.objectStore(STORES.conversations);
+
+        const request = conversations.get(msg.conversationId);
+        request.onsuccess = () => {
+          // Re-check right before the writes: a revocation that landed while
+          // this read was in flight must still win.
+          if (signal?.aborted) {
+            abortTx();
+            return;
+          }
+          const conversation = request.result as StoredConversation | undefined;
+          // Chat ports can legitimately use an in-memory temporary id when
+          // history saving is disabled. Never turn such an id (or a stale id)
+          // into an orphan message. The lookup and the message write share
+          // one transaction so a conversation deleted concurrently cannot
+          // pass a separate preflight check.
+          if (!conversation || conversation.status === 'deleted') {
+            finish(false);
+            return;
+          }
+
+          messages.put(msg);
+          conversations.put({ ...normalizeConversation(conversation), updatedAt: Date.now() });
+          finish(true);
+        };
+      },
+    );
+  } catch (error: unknown) {
+    // A guard abort rejects the transaction it aborted; that is the intended
+    // guarded refusal, not a storage error. Anything else keeps its old
+    // rejection behavior.
+    if (signal?.aborted) return false;
+    throw error;
+  } finally {
+    clearGuard();
+  }
 }
 
 /**

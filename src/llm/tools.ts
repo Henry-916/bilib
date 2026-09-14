@@ -7,7 +7,8 @@ import {
   type Transcript,
 } from '@/core/transcript';
 import { sendToTab } from '@/core/messaging';
-import { searchKnowledge, getKnowledgeChunkInScope } from '@/core/repositories/knowledge';
+import { searchKnowledge, getKnowledgeChunkWithReferenceInScope } from '@/core/repositories/knowledge';
+import type { MessageReference } from '@/core/references';
 import type { ToolSchema } from './openai-compat';
 
 /**
@@ -214,18 +215,43 @@ export function selectToolSchemas(ctx: ToolContext): ToolSchema[] {
   return schemas;
 }
 
+/**
+ * Internal structured built-in tool result for the agent runtime: the exact
+ * model-facing text plus any trusted `MessageReference`s collected from the
+ * repository. References are never accepted from model args or tool output
+ * text, and `output` itself must never embed them — the citation flow keeps
+ * them on the structured channel only.
+ */
+export interface BuiltInToolResult {
+  output: string;
+  references: MessageReference[];
+}
+
+/**
+ * Behavior-compatible string wrapper for existing direct callers: returns only
+ * the model-facing output, dropping the internal structured references.
+ */
 export async function runTool(
   name: string,
   rawArgs: string,
   ctx: ToolContext,
 ): Promise<string> {
+  const result = await runToolWithReferences(name, rawArgs, ctx);
+  return result.output;
+}
+
+export async function runToolWithReferences(
+  name: string,
+  rawArgs: string,
+  ctx: ToolContext,
+): Promise<BuiltInToolResult> {
   let args: Record<string, unknown>;
   try {
     // Never string-match the raw arguments — providers differ in how they
     // escape unicode and slashes.
     args = rawArgs.trim() === '' ? {} : (JSON.parse(rawArgs) as Record<string, unknown>);
   } catch {
-    return `Error: could not parse arguments for ${name}.`;
+    return { output: `Error: could not parse arguments for ${name}.`, references: [] };
   }
 
   // `args` is model-controlled. Only the fields read below ever matter; any
@@ -234,23 +260,26 @@ export async function runTool(
   switch (name) {
     case 'get_video_info': {
       const video = resolveActiveVideo(ctx);
-      if (!video) return NO_VIDEO_ERROR;
-      return JSON.stringify({
-        title: video.title,
-        url: video.url,
-        duration: formatTimestamp(video.durationMs),
-        current_position: formatTimestamp(video.currentMs),
-        transcript_available: video.transcript != null,
-        transcript_lines: video.transcript?.cues.length ?? 0,
-      });
+      if (!video) return { output: NO_VIDEO_ERROR, references: [] };
+      return {
+        output: JSON.stringify({
+          title: video.title,
+          url: video.url,
+          duration: formatTimestamp(video.durationMs),
+          current_position: formatTimestamp(video.currentMs),
+          transcript_available: video.transcript != null,
+          transcript_lines: video.transcript?.cues.length ?? 0,
+        }),
+        references: [],
+      };
     }
 
     case 'search_transcript': {
       const video = resolveActiveVideo(ctx);
-      if (!video) return NO_VIDEO_ERROR;
-      if (!video.transcript) return 'Error: no transcript is loaded for this video.';
+      if (!video) return { output: NO_VIDEO_ERROR, references: [] };
+      if (!video.transcript) return { output: 'Error: no transcript is loaded for this video.', references: [] };
       const query = String(args['query'] ?? '').trim();
-      if (!query) return 'Error: query is required.';
+      if (!query) return { output: 'Error: query is required.', references: [] };
       // A negative limit used to survive as-is and turn `slice(0, limit)`
       // into "drop the last N matches" — the opposite of what was asked.
       // Anything not a positive integer falls back to the default.
@@ -264,53 +293,64 @@ export async function runTool(
         .map((c) => ({ at: formatTimestamp(c.fromMs), text: c.content }));
 
       if (hits.length === 0) {
-        return `No lines matched "${query}". Try a shorter or more general phrase.`;
+        return {
+          output: `No lines matched "${query}". Try a shorter or more general phrase.`,
+          references: [],
+        };
       }
-      return JSON.stringify(hits);
+      return { output: JSON.stringify(hits), references: [] };
     }
 
     case 'get_transcript': {
       const video = resolveActiveVideo(ctx);
-      if (!video) return NO_VIDEO_ERROR;
-      if (!video.transcript) return 'Error: no transcript is loaded for this video.';
+      if (!video) return { output: NO_VIDEO_ERROR, references: [] };
+      if (!video.transcript) return { output: 'Error: no transcript is loaded for this video.', references: [] };
       const from = parseTimestamp(String(args['from'] ?? ''));
       const to = parseTimestamp(String(args['to'] ?? ''));
       if (from == null || to == null) {
-        return 'Error: from and to must look like "mm:ss" or "hh:mm:ss".';
+        return { output: 'Error: from and to must look like "mm:ss" or "hh:mm:ss".', references: [] };
       }
       // Models do occasionally hand these over backwards. Reading the range
       // they clearly meant beats an empty answer they cannot diagnose.
       const [start, end] = from <= to ? [from, to] : [to, from];
       const cues = cuesInRange(video.transcript.cues, start, end);
       if (cues.length === 0) {
-        return `No transcript lines between ${formatTimestamp(start)} and ${formatTimestamp(end)}.`;
+        return {
+          output: `No transcript lines between ${formatTimestamp(start)} and ${formatTimestamp(end)}.`,
+          references: [],
+        };
       }
 
       const text = cuesToText(cues);
       // Guard the context window: a model asking for a huge range gets a
       // truncated answer plus an explicit nudge, not a silently clipped one.
       const LIMIT = 12_000;
-      return text.length > LIMIT
-        ? `${text.slice(0, LIMIT)}\n\n[truncated — request a narrower time range]`
-        : text;
+      return {
+        output: text.length > LIMIT
+          ? `${text.slice(0, LIMIT)}\n\n[truncated — request a narrower time range]`
+          : text,
+        references: [],
+      };
     }
 
     case 'seek_video': {
       const video = resolveActiveVideo(ctx);
-      if (!video) return NO_VIDEO_ERROR;
+      if (!video) return { output: NO_VIDEO_ERROR, references: [] };
       const ms = parseTimestamp(String(args['to'] ?? ''));
-      if (ms == null) return 'Error: "to" must look like "mm:ss" or "hh:mm:ss".';
+      if (ms == null) return { output: 'Error: "to" must look like "mm:ss" or "hh:mm:ss".', references: [] };
       // The identity guard is built exclusively from the trusted snapshot —
       // model-supplied tid/vid keys in `args` are read by nobody. A context
       // without a recorded identity (the deprecated flat shape) cannot say
       // *which* video it meant, so it gets an actionable refusal instead of a
       // jump that would land on whatever the tab shows now.
       if (!video.tid || !video.vid) {
-        return (
-          'Error: this conversation has no recorded video identity (tid/vid), so the jump was ' +
-          'refused rather than risk scrubbing a different video. Ask the user to send a fresh ' +
-          'message while the intended video tab is open.'
-        );
+        return {
+          output:
+            'Error: this conversation has no recorded video identity (tid/vid), so the jump was ' +
+            'refused rather than risk scrubbing a different video. Ask the user to send a fresh ' +
+            'message while the intended video tab is open.',
+          references: [],
+        };
       }
       const seeked = await sendToTab(video.tabId, {
         type: 'CS_SEEK',
@@ -318,52 +358,66 @@ export async function runTool(
         expect: { tid: video.tid, vid: video.vid },
       });
       if (!seeked.ok) {
-        return seeked.error === 'identity-mismatch'
-          ? 'Error: the video on the tab changed after this turn started, so the jump was refused. Do not retry; answer without scrubbing or wait for a new turn.'
-          : 'Error: no playable video was found on the tab, so nothing was seeked.';
+        return {
+          output: seeked.error === 'identity-mismatch'
+            ? 'Error: the video on the tab changed after this turn started, so the jump was refused. Do not retry; answer without scrubbing or wait for a new turn.'
+            : 'Error: no playable video was found on the tab, so nothing was seeked.',
+          references: [],
+        };
       }
-      return `Jumped to ${formatTimestamp(ms)}.`;
+      return { output: `Jumped to ${formatTimestamp(ms)}.`, references: [] };
     }
 
     case 'search_knowledge': {
       const query = String(args['query'] ?? '').trim();
-      if (!query) return 'Error: query is required.';
+      if (!query) return { output: 'Error: query is required.', references: [] };
       const projectIds = resolveProjectIds(ctx);
-      if (projectIds.length === 0) return NO_KNOWLEDGE_SCOPE_ERROR;
+      if (projectIds.length === 0) return { output: NO_KNOWLEDGE_SCOPE_ERROR, references: [] };
       const asked = Math.floor(Number(args['limit']));
       const limit = Number.isFinite(asked) && asked > 0 ? Math.min(asked, 15) : 5;
       const hits = await searchKnowledge(query, { projectIds }, limit);
       if (hits.length === 0) {
-        return `No knowledge base chunks matched "${query}".`;
+        return { output: `No knowledge base chunks matched "${query}".`, references: [] };
       }
-      return JSON.stringify(
-        hits.map((h) => ({
-          chunk_id: h.chunk.id,
-          video_title: h.chunk.videoTitle,
-          time_range: `${formatTimestamp(h.chunk.fromMs)} - ${formatTimestamp(h.chunk.toMs)}`,
-          content: h.chunk.content,
-        })),
-      );
+      return {
+        // Model-facing payload stays exactly the chunk fields it always was;
+        // no project ids or reference/provenance data may leak into it.
+        output: JSON.stringify(
+          hits.map((h) => ({
+            chunk_id: h.chunk.id,
+            video_title: h.chunk.videoTitle,
+            time_range: `${formatTimestamp(h.chunk.fromMs)} - ${formatTimestamp(h.chunk.toMs)}`,
+            content: h.chunk.content,
+          })),
+        ),
+        // Trusted repository references in repository result order, shallow-
+        // copied so callers cannot mutate the hits' own reference objects.
+        references: hits.map((h) => ({ ...h.reference })),
+      };
     }
 
     case 'get_knowledge_chunk': {
       const chunkId = String(args['chunk_id'] ?? '').trim();
-      if (!chunkId) return 'Error: chunk_id is required.';
+      if (!chunkId) return { output: 'Error: chunk_id is required.', references: [] };
       const projectIds = resolveProjectIds(ctx);
-      if (projectIds.length === 0) return NO_KNOWLEDGE_SCOPE_ERROR;
+      if (projectIds.length === 0) return { output: NO_KNOWLEDGE_SCOPE_ERROR, references: [] };
       // Missing and out-of-scope chunk ids resolve to the same null, so a
-      // guessed id from another project leaks nothing.
-      const chunk = await getKnowledgeChunkInScope(chunkId, { projectIds });
-      if (!chunk) return `Error: chunk "${chunkId}" not found.`;
-      return JSON.stringify({
-        chunk_id: chunk.id,
-        video_title: chunk.videoTitle,
-        time_range: `${formatTimestamp(chunk.fromMs)} - ${formatTimestamp(chunk.toMs)}`,
-        content: chunk.content,
-      });
+      // guessed id from another project leaks nothing. The reference comes
+      // from the repository's scoped validation, never synthesized here.
+      const found = await getKnowledgeChunkWithReferenceInScope(chunkId, { projectIds });
+      if (!found) return { output: `Error: chunk "${chunkId}" not found.`, references: [] };
+      return {
+        output: JSON.stringify({
+          chunk_id: found.chunk.id,
+          video_title: found.chunk.videoTitle,
+          time_range: `${formatTimestamp(found.chunk.fromMs)} - ${formatTimestamp(found.chunk.toMs)}`,
+          content: found.chunk.content,
+        }),
+        references: [{ ...found.reference }],
+      };
     }
 
     default:
-      return `Error: unknown tool ${name}.`;
+      return { output: `Error: unknown tool ${name}.`, references: [] };
   }
 }

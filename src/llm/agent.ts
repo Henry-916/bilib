@@ -1,4 +1,5 @@
 import { TOOL_PREVIEW_CHARS, type ChatAttachment, type ChatPortEvent, type Provider } from '@/core/messaging';
+import type { MessageReference } from '@/core/references';
 import { cuesToText, type Transcript, windowCues } from '@/core/transcript';
 import {
   streamChat,
@@ -16,10 +17,26 @@ import {
   buildSystemPrompt,
   type PromptContext,
 } from './prompts';
-import { runTool, selectToolSchemas, type ToolContext } from './tools';
+import {
+  runToolWithReferences,
+  selectToolSchemas,
+  type BuiltInToolResult,
+  type ToolContext,
+} from './tools';
 
 /** Stops a runaway loop from burning the user's credits on a stuck model. */
 const MAX_TOOL_ROUNDS = 6;
+
+/**
+ * Built-in knowledge tools whose successful results may carry trusted
+ * references. Only these names are ever allowed to feed the collector, so a
+ * non-knowledge built-in, an MCP tool, or a model-invented tool name cannot
+ * report references even if their execution result somehow carries some.
+ */
+const TRUSTED_REFERENCE_TOOLS: ReadonlySet<string> = new Set([
+  'search_knowledge',
+  'get_knowledge_chunk',
+]);
 
 export interface McpBridge {
   schemas: ToolSchema[];
@@ -45,6 +62,17 @@ export interface AgentDeps {
     args: string;
     write: boolean;
   }) => Promise<boolean>;
+  /**
+   * Receives trusted `MessageReference`s produced only by successful built-in
+   * knowledge tool calls, reported once per such call, in provider tool-call
+   * order, after all parallel calls in the round settle. References reach the
+   * agent exclusively through `runToolWithReferences`' structured channel —
+   * never from model text, tool arguments, or MCP output — and each report is
+   * a fresh copy, so neither the collector nor a tool can mutate references
+   * owned elsewhere. The same reference may be reported by several calls; the
+   * receiver owns dedupe (e.g. by `id`).
+   */
+  onTrustedReferences?: (references: MessageReference[]) => void;
 }
 
 export type RunTurnResult = { status: 'complete' } | { status: 'failed' };
@@ -164,30 +192,44 @@ export async function runTurn(
           });
 
           try {
-            const output = await execute(call, deps);
+            const executed = await execute(call, deps);
             emit({
               type: 'tool-end',
               id: call.id,
-              ok: !output.startsWith('Error:'),
-              preview: preview(output),
+              ok: !executed.output.startsWith('Error:'),
+              preview: preview(executed.output),
             });
-            return { call, output };
+            return { call, ...executed };
           } catch (error: unknown) {
             const message = error instanceof Error ? error.message : String(error);
             const output = `Error: ${message}`;
             emit({ type: 'tool-end', id: call.id, ok: false, preview: output });
-            return { call, output };
+            return { call, output, references: [] as MessageReference[] };
           }
         }),
       );
 
-      for (const { call, output } of results) {
+      for (const { call, output, references } of results) {
         history.push({
           role: 'tool',
           tool_call_id: call.id,
           name: call.function.name,
           content: output,
         });
+        // Trusted references ride the structured channel only: the model gets
+        // the output text above and can never add to, or alter, what is
+        // reported here. Success is gated exactly like the tool-end event,
+        // the tool name must be one of the built-in knowledge tools, and
+        // every reported value is a copy so the collector cannot mutate
+        // references owned by the tools or repositories behind them.
+        if (
+          deps.onTrustedReferences &&
+          references.length > 0 &&
+          TRUSTED_REFERENCE_TOOLS.has(call.function.name) &&
+          !output.startsWith('Error:')
+        ) {
+          deps.onTrustedReferences(references.map((reference) => ({ ...reference })));
+        }
       }
       continue;
     }
@@ -271,11 +313,16 @@ export async function summarize(
   return { raw: completion.content };
 }
 
-/** Route built-in tools directly and MCP tools through confirmation when needed. */
-async function execute(call: ToolCall, deps: AgentDeps): Promise<string> {
+/**
+ * Route built-in tools directly and MCP tools through confirmation when
+ * needed. Built-ins return the repository-trusted references alongside their
+ * model-facing output; MCP is a string-only transport and always yields an
+ * empty reference list.
+ */
+async function execute(call: ToolCall, deps: AgentDeps): Promise<BuiltInToolResult> {
   const { mcp, confirm, tools, signal } = deps;
   const { name, arguments: args } = call.function;
-  if (!mcp?.owns(name)) return runTool(name, args, tools);
+  if (!mcp?.owns(name)) return runToolWithReferences(name, args, tools);
 
   const description = mcp.describe(name);
   if (mcp.needsConfirm(name)) {
@@ -283,16 +330,19 @@ async function execute(call: ToolCall, deps: AgentDeps): Promise<string> {
       ? await confirm({ id: call.id, name, args, ...description })
       : false;
     if (!approved) {
-      return (
-        `Error: 用户拒绝了这次「${description.display}」调用。` +
-        '不要重试，也不要换个写法再来一次；把你打算做的事说给用户听，等他明确同意后再调用。'
-      );
+      return {
+        output:
+          `Error: 用户拒绝了这次「${description.display}」调用。` +
+          '不要重试，也不要换个写法再来一次；把你打算做的事说给用户听，等他明确同意后再调用。',
+        references: [],
+      };
     }
   }
 
   // Pass the turn's signal along: without it, pressing Stop left an
   // already-approved write running to completion against the server.
-  return mcp.call(name, args, signal);
+  const output = await mcp.call(name, args, signal);
+  return { output, references: [] };
 }
 
 function preview(output: string): string {

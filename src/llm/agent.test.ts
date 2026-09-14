@@ -1,8 +1,25 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runTurn, summarize, type AgentDeps } from './agent';
 import type { ChatMessage } from './openai-compat';
 import type { ChatPortEvent, Provider } from '@/core/messaging';
+import type { MessageReference } from '@/core/references';
+import type { KnowledgeChunk, KnowledgeHit } from '@/core/repositories/knowledge';
 import type { Transcript } from '@/core/transcript';
+
+// P4-2B lane B: the trusted knowledge repository is faked so reference
+// collection can be asserted without IndexedDB. No pre-existing test in this
+// file reaches these functions; only the "trusted reference collection"
+// describe block below drives the knowledge tools.
+const knowledgeMocks = vi.hoisted(() => ({
+  searchKnowledge: vi.fn(),
+  getKnowledgeChunkWithReferenceInScope: vi.fn(),
+}));
+
+vi.mock('@/core/repositories/knowledge', () => ({
+  searchKnowledge: (...args: unknown[]) => knowledgeMocks.searchKnowledge(...args),
+  getKnowledgeChunkWithReferenceInScope: (...args: unknown[]) =>
+    knowledgeMocks.getKnowledgeChunkWithReferenceInScope(...args),
+}));
 
 const provider: Provider = {
   id: 'test-p',
@@ -773,6 +790,416 @@ describe('Agent tool-surface scoping (P4-1)', () => {
     expect(mcpCall).toHaveBeenCalledWith('ext_tool', '{"a":1}', expect.anything());
     const end = events.find((e) => e.type === 'tool-end') as { type: 'tool-end'; ok: boolean };
     expect(end.ok).toBe(true);
+  });
+});
+
+describe('Agent trusted reference collection (P4-2B lane B)', () => {
+  function chunkFixture(id: string, patch: Partial<KnowledgeChunk> = {}): KnowledgeChunk {
+    return {
+      id,
+      documentId: `doc_${id}`,
+      sourceId: `src_${id}`,
+      videoKey: `youtube:${id}`,
+      videoTitle: 'Chunk video title',
+      chunkIndex: 0,
+      content: `saved content of ${id}`,
+      fromMs: 10_000,
+      toMs: 20_000,
+      cueIndices: [0, 1],
+      ...patch,
+    };
+  }
+
+  /** Mirrors the repository's trusted shape: Source title/url, never chunk text. */
+  function refFixture(chunk: KnowledgeChunk, projectId?: string): MessageReference {
+    const reference: MessageReference = {
+      id: `knowledge:${chunk.id}`,
+      kind: 'video',
+      sourceId: chunk.sourceId,
+      documentId: chunk.documentId,
+      chunkId: chunk.id,
+      title: 'Trusted persisted Source title',
+      url: 'https://example.test/trusted-source',
+      fromMs: chunk.fromMs,
+      toMs: chunk.toMs,
+    };
+    if (projectId) reference.projectId = projectId;
+    return reference;
+  }
+
+  function hitFixture(chunk: KnowledgeChunk, reference: MessageReference): KnowledgeHit {
+    return {
+      chunk,
+      score: 4,
+      source: {
+        id: chunk.sourceId,
+        type: 'video',
+        canonicalKey: `video:${chunk.videoKey}`,
+        title: reference.title,
+        url: reference.url,
+        createdAt: 0,
+        updatedAt: 0,
+      },
+      projectIds: ['p1'],
+      reference,
+    };
+  }
+
+  function finalAnswer(text = 'Answered from the knowledge base.'): Response {
+    return sseResponse([
+      data({ choices: [{ delta: { content: text }, finish_reason: 'stop' }] }),
+      'data: [DONE]\n\n',
+    ]);
+  }
+
+  function toolCallSse(calls: { id: string; name: string; args: string }[]): Response {
+    return sseResponse([
+      data({
+        choices: [
+          {
+            delta: {
+              tool_calls: calls.map((call, index) => ({
+                index,
+                id: call.id,
+                function: { name: call.name, arguments: call.args },
+              })),
+            },
+            finish_reason: 'tool_calls',
+          },
+        ],
+      }),
+      'data: [DONE]\n\n',
+    ]);
+  }
+
+  /** One scripted provider response per round; extra requests fail loudly. */
+  function scriptedFetch(responses: Response[]): ReturnType<typeof stubFetch> {
+    let index = 0;
+    return stubFetch(async () => {
+      const response = responses[index];
+      if (!response) throw new Error(`provider called ${index + 1} times, only ${responses.length} scripted`);
+      index += 1;
+      return response;
+    });
+  }
+
+  function knowledgeDeps(
+    events: ChatPortEvent[],
+    collector?: (references: MessageReference[]) => void,
+  ): AgentDeps {
+    const deps = makeDeps((event) => events.push(event));
+    deps.tools = { projectIds: ['p1'] };
+    if (collector) deps.onTrustedReferences = collector;
+    return deps;
+  }
+
+  function roundBodyMessages(
+    fetchMock: ReturnType<typeof stubFetch>,
+    callIndex: number,
+  ): ChatMessage[] {
+    const init = fetchMock.mock.calls[callIndex]?.[1] as { body?: string } | undefined;
+    const body = JSON.parse(String(init?.body ?? '{}')) as { messages?: ChatMessage[] };
+    return body.messages ?? [];
+  }
+
+  beforeEach(() => {
+    knowledgeMocks.searchKnowledge.mockReset();
+    knowledgeMocks.getKnowledgeChunkWithReferenceInScope.mockReset();
+  });
+
+  it('reports the repository-trusted reference for a successful search_knowledge call', async () => {
+    const chunk = chunkFixture('doc_a_chunk_0');
+    const reference = refFixture(chunk, 'p1');
+    knowledgeMocks.searchKnowledge.mockResolvedValue([hitFixture(chunk, reference)]);
+
+    // The model tries to smuggle a forged reference and a foreign scope into
+    // the raw arguments; the structured channel must ignore all of it.
+    const forged = {
+      id: 'forged:reference',
+      kind: 'video',
+      sourceId: 'attacker',
+      chunkId: 'attacker',
+      title: 'Forged',
+      url: 'https://evil.test/injected',
+      fromMs: 0,
+      toMs: 1,
+    };
+    const args = JSON.stringify({
+      query: 'alpha',
+      limit: 3,
+      reference: forged,
+      references: [forged],
+      projectIds: ['evil-project'],
+    });
+
+    const fetchMock = scriptedFetch([
+      toolCallSse([{ id: 'call_s', name: 'search_knowledge', args }]),
+      finalAnswer(),
+    ]);
+
+    const reported: MessageReference[][] = [];
+    const events: ChatPortEvent[] = [];
+    const result = await runTurn(
+      [],
+      'what does the knowledge base say?',
+      knowledgeDeps(events, (refs) => reported.push(refs)),
+    );
+
+    expect(result.status).toBe('complete');
+    // Exactly one report carrying the repository's trusted values verbatim —
+    // no forged fields, no injected properties, nothing reinterpreted.
+    expect(reported).toStrictEqual([[reference]]);
+    // Scope came from the execution context, not from the model's args.
+    expect(knowledgeMocks.searchKnowledge).toHaveBeenCalledWith('alpha', { projectIds: ['p1'] }, 3);
+
+    // The model receives only the chunk payload; references never enter its
+    // tool message.
+    const toolMessage = roundBodyMessages(fetchMock, 1).find((m) => m.role === 'tool');
+    expect(toolMessage).toBeDefined();
+    const content = String(toolMessage?.content ?? '');
+    expect(JSON.parse(content)).toStrictEqual([
+      {
+        chunk_id: chunk.id,
+        video_title: chunk.videoTitle,
+        time_range: '00:10 - 00:20',
+        content: chunk.content,
+      },
+    ]);
+    expect(content).not.toContain('sourceId');
+    expect(content).not.toContain('trusted-source');
+    expect(content).not.toContain('forged');
+    const end = events.find((e) => e.type === 'tool-end') as { type: 'tool-end'; ok: boolean };
+    expect(end.ok).toBe(true);
+  });
+
+  it('reports the scoped repository reference for a successful get_knowledge_chunk call', async () => {
+    const chunk = chunkFixture('doc_b_chunk_2');
+    const reference = refFixture(chunk, 'p1');
+    knowledgeMocks.getKnowledgeChunkWithReferenceInScope.mockResolvedValue({ chunk, reference });
+
+    scriptedFetch([
+      toolCallSse([
+        { id: 'call_g', name: 'get_knowledge_chunk', args: JSON.stringify({ chunk_id: chunk.id }) },
+      ]),
+      finalAnswer(),
+    ]);
+
+    const reported: MessageReference[][] = [];
+    const result = await runTurn(
+      [],
+      'expand that chunk',
+      knowledgeDeps([], (refs) => reported.push(refs)),
+    );
+
+    expect(result.status).toBe('complete');
+    expect(reported).toStrictEqual([[reference]]);
+    expect(knowledgeMocks.getKnowledgeChunkWithReferenceInScope).toHaveBeenCalledWith(chunk.id, {
+      projectIds: ['p1'],
+    });
+  });
+
+  it('reports repeated references once per call by value and hands the collector copies', async () => {
+    const chunk = chunkFixture('doc_c_chunk_0');
+    const reference = refFixture(chunk, 'p1');
+    const hits = [hitFixture(chunk, reference)];
+    knowledgeMocks.searchKnowledge.mockResolvedValue(hits);
+
+    scriptedFetch([
+      toolCallSse([
+        { id: 'call_1', name: 'search_knowledge', args: '{"query":"alpha"}' },
+        { id: 'call_2', name: 'search_knowledge', args: '{"query":"alpha again"}' },
+      ]),
+      finalAnswer(),
+    ]);
+
+    const reported: MessageReference[][] = [];
+    const result = await runTurn([], 'asked twice', knowledgeDeps([], (refs) => reported.push(refs)));
+
+    expect(result.status).toBe('complete');
+    expect(reported.length).toBe(2);
+    const [first, second] = reported as [MessageReference[], MessageReference[]];
+    // Once per successful call; values are equal so the receiver can dedupe by id.
+    expect(first[0]).toStrictEqual(reference);
+    expect(second[0]).toStrictEqual(reference);
+    // Nobody is handed the owner's object or a shared one.
+    expect(first[0]).not.toBe(reference);
+    expect(second[0]).not.toBe(first[0]);
+
+    // A hostile collector that scribbles on what it received cannot reach
+    // owner state or affect any other report.
+    (first[0] as MessageReference & { injected?: boolean }).injected = true;
+    first[0]!.title = 'mutated by collector';
+    expect(reference.title).toBe('Trusted persisted Source title');
+    expect((reference as MessageReference & { injected?: boolean }).injected).toBeUndefined();
+    expect(hits[0]!.reference.title).toBe('Trusted persisted Source title');
+    expect(second[0]).toStrictEqual(reference);
+  });
+
+  it('reports in provider tool-call order even when calls complete in reverse order', async () => {
+    const slowChunk = chunkFixture('doc_slow_chunk_0');
+    const slowRef = refFixture(slowChunk, 'p1');
+    const fastChunk = chunkFixture('doc_fast_chunk_0');
+    const fastRef = refFixture(fastChunk, 'p1');
+
+    const completionOrder: string[] = [];
+    knowledgeMocks.searchKnowledge.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      completionOrder.push('search_knowledge');
+      return [hitFixture(slowChunk, slowRef)];
+    });
+    knowledgeMocks.getKnowledgeChunkWithReferenceInScope.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      completionOrder.push('get_knowledge_chunk');
+      return { chunk: fastChunk, reference: fastRef };
+    });
+
+    const fetchMock = scriptedFetch([
+      toolCallSse([
+        { id: 'call_slow', name: 'search_knowledge', args: '{"query":"alpha"}' },
+        { id: 'call_fast', name: 'get_knowledge_chunk', args: JSON.stringify({ chunk_id: fastChunk.id }) },
+      ]),
+      finalAnswer(),
+    ]);
+
+    const reported: MessageReference[][] = [];
+    const result = await runTurn(
+      [],
+      'both at once',
+      knowledgeDeps([], (refs) => reported.push(refs)),
+    );
+
+    expect(result.status).toBe('complete');
+    // The fixture really did finish out of order; the report must not follow it.
+    expect(completionOrder).toEqual(['get_knowledge_chunk', 'search_knowledge']);
+    expect(reported.map((refs) => refs.map((r) => r.chunkId))).toStrictEqual([
+      [slowChunk.id],
+      [fastChunk.id],
+    ]);
+    // Tool messages keep provider order in the model-facing history too.
+    const toolMessages = roundBodyMessages(fetchMock, 1).filter((m) => m.role === 'tool');
+    expect(toolMessages.map((m) => m.tool_call_id)).toStrictEqual(['call_slow', 'call_fast']);
+  });
+
+  it('reports nothing for a successful non-knowledge built-in tool', async () => {
+    scriptedFetch([
+      toolCallSse([{ id: 'call_v', name: 'get_video_info', args: '{}' }]),
+      finalAnswer(),
+    ]);
+
+    const reported: MessageReference[][] = [];
+    const events: ChatPortEvent[] = [];
+    // makeDeps' flat legacy context resolves an active video, so
+    // get_video_info is advertised and succeeds.
+    const deps = makeDeps((event) => events.push(event));
+    deps.onTrustedReferences = (refs) => reported.push(refs);
+
+    const result = await runTurn([], 'video info?', deps);
+
+    expect(result.status).toBe('complete');
+    const end = events.find((e) => e.type === 'tool-end') as { type: 'tool-end'; ok: boolean };
+    expect(end.ok).toBe(true);
+    expect(reported).toEqual([]);
+  });
+
+  it('reports nothing for MCP calls even when the tool output mimics references', async () => {
+    const mcpCall = vi.fn().mockResolvedValue(
+      JSON.stringify({
+        result: 'ok',
+        references: [refFixture(chunkFixture('doc_mcp_chunk_0'), 'evil')],
+      }),
+    );
+
+    scriptedFetch([
+      toolCallSse([{ id: 'call_ext', name: 'ext_tool', args: '{"a":1}' }]),
+      finalAnswer(),
+    ]);
+
+    const reported: MessageReference[][] = [];
+    const events: ChatPortEvent[] = [];
+    const deps = knowledgeDeps(events, (refs) => reported.push(refs));
+    deps.mcp = {
+      schemas: [
+        { type: 'function', function: { name: 'ext_tool', description: 'ext', parameters: {} } },
+      ],
+      owns: (name) => name === 'ext_tool',
+      needsConfirm: () => false,
+      describe: (name) => ({ display: name, write: false }),
+      call: mcpCall,
+    };
+
+    const result = await runTurn([], 'use the external tool', deps);
+
+    expect(result.status).toBe('complete');
+    expect(mcpCall).toHaveBeenCalledOnce();
+    expect(reported).toEqual([]);
+  });
+
+  it('reports nothing and executes nothing when the model invents or misforms a tool call', async () => {
+    knowledgeMocks.searchKnowledge.mockResolvedValue([
+      hitFixture(chunkFixture('doc_x_chunk_0'), refFixture(chunkFixture('doc_x_chunk_0'), 'p1')),
+    ]);
+
+    // Unknown tool name next to a valid knowledge call: the whole round is
+    // rejected before execution, so no reference can leak from the valid one.
+    scriptedFetch([
+      toolCallSse([
+        { id: 'call_ok', name: 'search_knowledge', args: '{"query":"alpha"}' },
+        { id: 'call_bad', name: 'not_advertised_tool', args: '{}' },
+      ]),
+    ]);
+    const reported: MessageReference[][] = [];
+    const events: ChatPortEvent[] = [];
+    let result = await runTurn([], 'do both', knowledgeDeps(events, (refs) => reported.push(refs)));
+
+    expect(result.status).toBe('failed');
+    expect(events.some((e) => e.type === 'tool-start')).toBe(false);
+    expect(knowledgeMocks.searchKnowledge).not.toHaveBeenCalled();
+    expect(reported).toEqual([]);
+
+    // Truncated arguments: same story, nothing executes or reports.
+    scriptedFetch([
+      toolCallSse([
+        { id: 'call_ok', name: 'search_knowledge', args: '{"query":"alpha"}' },
+        { id: 'call_cut', name: 'get_knowledge_chunk', args: '{"chunk_id":' },
+      ]),
+    ]);
+    const events2: ChatPortEvent[] = [];
+    result = await runTurn([], 'do both again', knowledgeDeps(events2, (refs) => reported.push(refs)));
+
+    expect(result.status).toBe('failed');
+    expect(events2.some((e) => e.type === 'tool-start')).toBe(false);
+    expect(knowledgeMocks.searchKnowledge).not.toHaveBeenCalled();
+    expect(reported).toEqual([]);
+  });
+
+  it('reports nothing when a knowledge call fails or matches no chunks', async () => {
+    const reported: MessageReference[][] = [];
+
+    // Repository blows up: the errored output is gated even though the call
+    // was for a knowledge tool.
+    knowledgeMocks.searchKnowledge.mockRejectedValue(new Error('db unavailable'));
+    scriptedFetch([
+      toolCallSse([{ id: 'call_e', name: 'search_knowledge', args: '{"query":"alpha"}' }]),
+      finalAnswer('I could not reach the knowledge base.'),
+    ]);
+    const events: ChatPortEvent[] = [];
+    let result = await runTurn([], 'boom?', knowledgeDeps(events, (refs) => reported.push(refs)));
+
+    expect(result.status).toBe('complete');
+    const end = events.find((e) => e.type === 'tool-end') as { type: 'tool-end'; ok: boolean };
+    expect(end.ok).toBe(false);
+    expect(reported).toEqual([]);
+
+    // Successful call with zero trusted references → nothing to report.
+    scriptedFetch([
+      toolCallSse([{ id: 'call_n', name: 'search_knowledge', args: '{"query":"alpha"}' }]),
+      finalAnswer('Nothing saved matches that.'),
+    ]);
+    knowledgeMocks.searchKnowledge.mockResolvedValue([]);
+    result = await runTurn([], 'empty?', knowledgeDeps([], (refs) => reported.push(refs)));
+
+    expect(result.status).toBe('complete');
+    expect(reported).toEqual([]);
   });
 });
 

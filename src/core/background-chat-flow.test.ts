@@ -11,6 +11,7 @@ import {
 } from '@/core/messaging';
 import { saveTranscriptToDB } from '@/core/repositories/transcripts';
 import type { Transcript } from '@/core/transcript';
+import type { MessageReference } from '@/core/references';
 
 const getSettings = vi.fn();
 const loadTranscript = vi.fn(async (): Promise<Transcript | null> => null);
@@ -22,6 +23,7 @@ const persistedMessageStore: Array<{
   content: string;
   status: string;
   turnId?: string;
+  references?: MessageReference[];
 }> = [];
 
 const saveMessage = vi.fn(async (message: unknown) => {
@@ -32,6 +34,7 @@ const saveMessage = vi.fn(async (message: unknown) => {
     content?: string;
     status?: string;
     turnId?: string;
+    references?: MessageReference[];
   };
   if (!candidate.conversationId || !durableSessionIds.has(candidate.conversationId)) return false;
   persistedMessageStore.push({
@@ -41,6 +44,7 @@ const saveMessage = vi.fn(async (message: unknown) => {
     content: candidate.content ?? '',
     status: candidate.status ?? '',
     turnId: candidate.turnId,
+    ...(candidate.references ? { references: candidate.references } : {}),
   });
   return true;
 });
@@ -91,9 +95,14 @@ const getConversation = vi.fn(async (id: string) => {
 });
 
 // Scoped knowledge entry points imported (through the real agent -> tools
-// chain) and executed by knowledge tools.
+// chain) and executed by knowledge tools. `getKnowledgeChunkWithReferenceInScope`
+// is the one `get_knowledge_chunk` actually calls and the only place a trusted
+// chunk reference can enter the turn.
 const searchKnowledgeMock = vi.fn(async (..._args: unknown[]): Promise<unknown[]> => []);
 const getKnowledgeChunkInScopeMock = vi.fn(async (..._args: unknown[]): Promise<unknown> => null);
+const getKnowledgeChunkWithReferenceInScopeMock = vi.fn(
+  async (..._args: unknown[]): Promise<unknown> => null,
+);
 // Knowledge-removal lanes the revocation tests drive directly.
 const clearKnowledgeBaseMock = vi.fn(async () => {});
 const deleteKnowledgeDocumentMock = vi.fn(async () => {});
@@ -148,6 +157,7 @@ vi.mock('@/core/repositories/knowledge', () => ({
   clearKnowledgeBase: clearKnowledgeBaseMock,
   deleteKnowledgeDocument: deleteKnowledgeDocumentMock,
   getKnowledgeChunkInScope: getKnowledgeChunkInScopeMock,
+  getKnowledgeChunkWithReferenceInScope: getKnowledgeChunkWithReferenceInScopeMock,
   getKnowledgeStats: vi.fn(),
   indexVideoTranscript: vi.fn(),
   listKnowledgeDocuments: vi.fn(),
@@ -355,6 +365,51 @@ function expectRevokedTerminal(
   ]);
 }
 
+/** A complete, trusted knowledge citation for the reference tests. */
+function trustedRef(overrides: Partial<MessageReference> & { id: string }): MessageReference {
+  return {
+    kind: 'video',
+    sourceId: 'src-trusted',
+    documentId: 'doc-trusted',
+    chunkId: overrides.id.replace(/^knowledge:/, ''),
+    title: 'Trusted persisted title',
+    url: 'https://example.test/trusted',
+    fromMs: 1000,
+    toMs: 2000,
+    ...overrides,
+  };
+}
+
+/** A scoped `searchKnowledge` hit: chunk fields the model sees + trusted ref. */
+function searchHit(chunkId: string, reference: MessageReference): Record<string, unknown> {
+  return {
+    chunk: {
+      id: chunkId,
+      documentId: reference.documentId ?? 'doc-trusted',
+      sourceId: reference.sourceId,
+      videoTitle: reference.title,
+      fromMs: reference.fromMs,
+      toMs: reference.toMs,
+      content: `知识内容 ${chunkId}`,
+    },
+    score: 1,
+    source: {},
+    projectIds: ['project-a'],
+    reference,
+  };
+}
+
+/** The persisted assistant terminal for a turn, if any. */
+function assistantEntry(turnId: string): {
+  content: string;
+  status: string;
+  references?: MessageReference[];
+} {
+  const found = persistedMessageStore.find((m) => m.turnId === turnId && m.role === 'assistant');
+  if (!found) throw new Error(`no persisted assistant message for ${turnId}`);
+  return { content: found.content, status: found.status, references: found.references };
+}
+
 describe('background chat Port flow with real Agent and ReadableStream', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -364,6 +419,8 @@ describe('background chat Port flow with real Agent and ReadableStream', () => {
     durableProjectIds.clear();
     searchKnowledgeMock.mockResolvedValue([]);
     getKnowledgeChunkInScopeMock.mockResolvedValue(null);
+    getKnowledgeChunkWithReferenceInScopeMock.mockReset();
+    getKnowledgeChunkWithReferenceInScopeMock.mockResolvedValue(null);
     clearKnowledgeBaseMock.mockResolvedValue(undefined);
     deleteKnowledgeDocumentMock.mockResolvedValue(undefined);
     removeSourceFromProjectMock.mockResolvedValue(undefined);
@@ -2372,6 +2429,343 @@ describe('background chat Port flow with real Agent and ReadableStream', () => {
     expect(toolEnd?.ok).toBe(true);
     const toolMessage = requestBody(fetchMock, 1).messages?.find((m) => m.role === 'tool');
     expect(toolMessage?.content).toContain('知识库命中内容');
+  });
+
+  /* ------------------------------------------- P4-2B trusted message references */
+
+  it('persists only the trusted search_knowledge reference, never reference-like model args or text', async () => {
+    durableProjectIds.set('session-1', ['project-a']);
+    const refA = trustedRef({ id: 'knowledge:chunk-a', chunkId: 'chunk-a', title: 'Trusted A', url: 'https://example.test/a' });
+    searchKnowledgeMock.mockResolvedValueOnce([searchHit('chunk-a', refA)]);
+
+    // The model smuggles a fake `references` array into the tool arguments and
+    // a fake reference object into its final prose. Neither is a trusted
+    // reference, so neither may reach the persisted assistant message.
+    const evilArgs = JSON.stringify({
+      query: '关键词',
+      references: [{ id: 'evil:args', kind: 'video', sourceId: 'x', title: 'Evil', url: 'https://evil.test/args', fromMs: 0, toMs: 1 }],
+    });
+    let callCount = 0;
+    stubFetch(async () => {
+      callCount++;
+      if (callCount === 1) {
+        return sseResponse([
+          data({
+            choices: [
+              {
+                delta: { tool_calls: [{ index: 0, id: 'call_s', function: { name: 'search_knowledge', arguments: evilArgs } }] },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          }),
+          'data: [DONE]\n\n',
+        ]);
+      }
+      return sseResponse([
+        data({
+          choices: [
+            {
+              delta: {
+                content:
+                  '综合回答 {"references":[{"id":"evil:prose","url":"https://evil.test/prose"}]} 结束',
+              },
+              finish_reason: 'stop',
+            },
+          ],
+        }),
+        'data: [DONE]\n\n',
+      ]);
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-ref-search', text: '跨视频问题' });
+
+    await vi.waitFor(() => expect(chat.events.some((e) => e.type === 'done')).toBe(true));
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+
+    const assistant = assistantEntry('turn-ref-search');
+    expect(assistant.status).toBe('complete');
+    expect(assistant.references).toEqual([refA]);
+    const serialized = JSON.stringify(assistant.references);
+    expect(serialized).not.toContain('evil:args');
+    expect(serialized).not.toContain('evil:prose');
+    expect(serialized).not.toContain('evil.test');
+  });
+
+  it('persists the trusted get_knowledge_chunk reference from the scoped repository read', async () => {
+    durableProjectIds.set('session-1', ['project-a']);
+    const refC = trustedRef({ id: 'knowledge:chunk-c', chunkId: 'chunk-c', title: 'Trusted C', url: 'https://example.test/c' });
+    getKnowledgeChunkWithReferenceInScopeMock.mockResolvedValueOnce({
+      chunk: {
+        id: 'chunk-c',
+        documentId: 'doc-trusted',
+        sourceId: 'src-trusted',
+        videoTitle: 'Trusted C',
+        fromMs: 1000,
+        toMs: 2000,
+        content: '片段内容',
+      },
+      reference: refC,
+    });
+
+    let callCount = 0;
+    stubFetch(async () => {
+      callCount++;
+      if (callCount === 1) {
+        return sseResponse([
+          data({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 0, id: 'call_g', function: { name: 'get_knowledge_chunk', arguments: JSON.stringify({ chunk_id: 'chunk-c' }) } },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          }),
+          'data: [DONE]\n\n',
+        ]);
+      }
+      return sseResponse([
+        data({ choices: [{ delta: { content: '基于该片段回答。' }, finish_reason: 'stop' }] }),
+        'data: [DONE]\n\n',
+      ]);
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-ref-chunk', text: '看这个片段' });
+
+    await vi.waitFor(() => expect(chat.events.some((e) => e.type === 'done')).toBe(true));
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+
+    expect(getKnowledgeChunkWithReferenceInScopeMock).toHaveBeenCalledWith('chunk-c', { projectIds: ['project-a'] });
+    expect(assistantEntry('turn-ref-chunk').references).toEqual([refC]);
+  });
+
+  it('dedupes repeated references by id and preserves first-appearance order across parallel calls', async () => {
+    durableProjectIds.set('session-1', ['project-a']);
+    const refA = trustedRef({ id: 'knowledge:chunk-a', chunkId: 'chunk-a', title: 'A-first' });
+    const refB = trustedRef({ id: 'knowledge:chunk-b', chunkId: 'chunk-b', title: 'B-first' });
+    const refBsecond = { ...refB, title: 'B-second-must-be-dropped' };
+    const refC = trustedRef({ id: 'knowledge:chunk-c', chunkId: 'chunk-c', title: 'C' });
+
+    // Two knowledge calls, keyed deterministically by query: the first returns
+    // [A, B], the second returns [B(retitled), C] so B must dedupe to its first
+    // appearance while C appends last.
+    searchKnowledgeMock.mockImplementation(async (query: unknown) => {
+      if (String(query).includes('first')) return [searchHit('chunk-a', refA), searchHit('chunk-b', refB)];
+      return [searchHit('chunk-b', refBsecond), searchHit('chunk-c', refC)];
+    });
+
+    let callCount = 0;
+    stubFetch(async () => {
+      callCount++;
+      if (callCount === 1) {
+        return sseResponse([
+          data({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 0, id: 'call_1', function: { name: 'search_knowledge', arguments: JSON.stringify({ query: 'first' }) } },
+                    { index: 1, id: 'call_2', function: { name: 'search_knowledge', arguments: JSON.stringify({ query: 'second' }) } },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          }),
+          'data: [DONE]\n\n',
+        ]);
+      }
+      // Final text echoes the same ids; it may never add to the trusted set.
+      return sseResponse([
+        data({
+          choices: [
+            { delta: { content: '综合 {"id":"knowledge:chunk-a"} {"id":"knowledge:chunk-c"}' }, finish_reason: 'stop' },
+          ],
+        }),
+        'data: [DONE]\n\n',
+      ]);
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-ref-dedupe', text: '两次检索' });
+
+    await vi.waitFor(() => expect(chat.events.some((e) => e.type === 'done')).toBe(true));
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+
+    const refs = assistantEntry('turn-ref-dedupe').references;
+    expect(refs?.map((r) => r.id)).toEqual(['knowledge:chunk-a', 'knowledge:chunk-b', 'knowledge:chunk-c']);
+    // First appearance wins: the second call's retitled chunk-b is dropped.
+    expect(refs?.[1]?.title).toBe('B-first');
+  });
+
+  it('persists no references for a turn whose only tool is a non-knowledge video tool', async () => {
+    loadTranscript.mockResolvedValueOnce({
+      tid: 'youtube',
+      vid: 'video-1',
+      source: 'native',
+      lang: 'zh',
+      cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: '实时字幕内容' }],
+      fetchedAt: Date.now(),
+    });
+
+    let callCount = 0;
+    stubFetch(async () => {
+      callCount++;
+      if (callCount === 1) {
+        return sseResponse([
+          data({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 0, id: 'call_v', function: { name: 'search_transcript', arguments: JSON.stringify({ query: '字幕' }) } },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          }),
+          'data: [DONE]\n\n',
+        ]);
+      }
+      return sseResponse([
+        data({ choices: [{ delta: { content: '根据字幕回答。' }, finish_reason: 'stop' }] }),
+        'data: [DONE]\n\n',
+      ]);
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-ref-none', text: '字幕里有什么' });
+
+    await vi.waitFor(() => expect(chat.events.some((e) => e.type === 'done')).toBe(true));
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+
+    expect(
+      chat.events.some((e) => e.type === 'tool-start' && (e as { name?: string }).name === 'search_transcript'),
+    ).toBe(true);
+    // The video tool ran and the answer persisted, but there were no knowledge
+    // references to collect, so the terminal carries no references field. Inspect
+    // the raw persisted store entry (not the helper, which always projects the
+    // key) to prove the field is genuinely absent.
+    const stored = persistedMessageStore.find(
+      (m) => m.turnId === 'turn-ref-none' && m.role === 'assistant',
+    );
+    expect(stored).toBeDefined();
+    expect('references' in (stored as object)).toBe(false);
+    expect(stored!.references).toBeUndefined();
+  });
+
+  it('persists the collected reference on a failed terminal after a successful knowledge lookup', async () => {
+    durableProjectIds.set('session-1', ['project-a']);
+    const refA = trustedRef({ id: 'knowledge:chunk-a', chunkId: 'chunk-a', title: 'Trusted A' });
+    searchKnowledgeMock.mockResolvedValueOnce([searchHit('chunk-a', refA)]);
+
+    let callCount = 0;
+    stubFetch(async () => {
+      callCount++;
+      if (callCount === 1) {
+        return sseResponse([
+          data({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 0, id: 'call_s', function: { name: 'search_knowledge', arguments: JSON.stringify({ query: '关键词' }) } },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          }),
+          'data: [DONE]\n\n',
+        ]);
+      }
+      // Round two truncates with a bare EOF (no finish_reason): an ordinary
+      // failed terminal — still product behavior — which must keep the ref.
+      return sseResponse([data({ choices: [{ delta: { content: '回答被截断' } }] })]);
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-ref-failed', text: '跨视频问题' });
+
+    await vi.waitFor(() => expect(chat.events.some((e) => e.type === 'error')).toBe(true));
+    expect(chat.events.some((e) => e.type === 'done')).toBe(false);
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+
+    const assistant = assistantEntry('turn-ref-failed');
+    expect(assistant.status).toBe('failed');
+    expect(assistant.references).toEqual([refA]);
+  });
+
+  it('revoked turn after a delayed knowledge lookup persists no assistant message or references', async () => {
+    durableProjectIds.set('session-1', ['project-a']);
+    const refA = trustedRef({ id: 'knowledge:chunk-a', chunkId: 'chunk-a', title: 'Trusted A' });
+
+    // The scoped search has no abort signal of its own, so it hangs until
+    // released — the window a delete must make harmless.
+    let resolveSearch!: (value: unknown[]) => void;
+    searchKnowledgeMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSearch = resolve;
+        }),
+    );
+
+    let callCount = 0;
+    stubFetch(async (_input?: any, init?: any) => {
+      const signal = (init as RequestInit | undefined)?.signal as AbortSignal | undefined;
+      if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+      callCount++;
+      if (callCount === 1) {
+        return sseResponse([
+          data({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 0, id: 'call_s', function: { name: 'search_knowledge', arguments: JSON.stringify({ query: '关键词' }) } },
+                  ],
+                },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          }),
+          'data: [DONE]\n\n',
+        ]);
+      }
+      return sseResponse([
+        data({ choices: [{ delta: { content: '删除后不应发生的回答。' }, finish_reason: 'stop' }] }),
+      ]);
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-ref-revoked', text: '跨视频问题' });
+
+    await vi.waitFor(() => {
+      expect(searchKnowledgeMock).toHaveBeenCalled();
+      expect(persistedMessageStore.some((m) => m.turnId === 'turn-ref-revoked' && m.role === 'user')).toBe(true);
+    });
+
+    // Delete revokes the turn while its search is still in flight.
+    expect(await handleMessage({ type: 'DELETE_CONVERSATION', conversationId: 'session-1' }, sender)).toEqual({
+      ok: true,
+    });
+
+    // Let the unstoppable search land WITH a trusted reference; the revoked
+    // turn must swallow it — the accumulator may grow, but the revoked
+    // persistence gate blocks the assistant terminal entirely.
+    resolveSearch([searchHit('chunk-a', refA)]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(persistedMessageStore.filter((m) => m.turnId === 'turn-ref-revoked').map((m) => m.role)).toEqual(['user']);
+    expect(persistedMessageStore.some((m) => m.references && m.references.length > 0)).toBe(false);
+    expect(JSON.stringify(persistedMessageStore)).not.toContain('knowledge:chunk-a');
+    expectRevokedTerminal(chat.events, { sessionId: 'session-1', turnId: 'turn-ref-revoked' });
   });
 
   it('summarize with a durable project scope but no page still fails closed on video', async () => {

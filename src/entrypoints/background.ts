@@ -67,6 +67,7 @@ import type { AsrMediaEventMessage, AsrSliceMessage } from '@/asr/protocol';
 import * as mcp from '@/mcp/client';
 import { CALLBACK_PATH, completeAuthorize } from '@/mcp/oauth';
 import type { ChatMessage, ToolSchema } from '@/llm/openai-compat';
+import type { MessageReference } from '@/core/references';
 import type { Tid, VideoInfo } from '@/core/transcript';
 
 /**
@@ -1207,6 +1208,13 @@ const CHAT_TURN_REVOKED_MESSAGE = '知识范围已变更，本次回答已停止
  * (`turnId` from the accepted command, `durableSessionId` from its durable
  * read), so the panel's stale-turn guards accept it while every later event
  * of the aborted turn stays suppressed.
+ *
+ * `revocationController` extends the revocation latch into the durable
+ * write itself: the assistant terminal's `saveMessage` transaction is
+ * guarded by this signal, so a revocation that lands after persistence has
+ * begun still wins before the commit. It is aborted only by `revokeTurn`,
+ * never by an ordinary user stop, so interrupted/failed terminals from a
+ * plain interruption keep persisting exactly as before.
  */
 interface ChatTurnState {
   revoked: boolean;
@@ -1232,6 +1240,13 @@ interface ChatTurnState {
    * had any project authorization revoked.
    */
   durableProjectIds: string[] | null;
+  /**
+   * Turn-scoped persistence guard, aborted only by `revokeTurn`. Deliberately
+   * separate from the model/abort `controller`: an ordinary user interruption
+   * must keep persisting its terminal, while a revocation that lands after a
+   * durable write has begun must still win before that write's commit.
+   */
+  revocationController: AbortController;
 }
 
 /**
@@ -1513,6 +1528,10 @@ function attachChatPort(port: chrome.runtime.Port): void {
       turnId,
       durableSessionId: null,
       durableProjectIds: null,
+      // The persistence guard is born with the turn and belongs to it alone:
+      // it is aborted only through `revokeTurn`, never by `abort` commands,
+      // supersession, or the model controller.
+      revocationController: new AbortController(),
     };
     activeTurn = turn;
 
@@ -1542,6 +1561,7 @@ function attachChatPort(port: chrome.runtime.Port): void {
             attachedSessionId === null ||
             command.sessionId === attachedSessionId),
         () => turn.revoked,
+        turn.revocationController.signal,
         (conversationId, projectIds) => {
           // Durable authorization is granted atomically: identity and the
           // effective scope come from the same repository read, so every
@@ -1581,6 +1601,10 @@ function attachChatPort(port: chrome.runtime.Port): void {
       turnId: turn.turnId,
     });
     turn.revoked = true;
+    // Latch the durable-write guard before anything else: an assistant
+    // terminal whose saveMessage transaction is already open aborts through
+    // this signal instead of committing a revoked answer.
+    turn.revocationController.abort();
     settleAll();
     controller?.abort();
     controller = null;
@@ -1695,6 +1719,15 @@ async function runCommand(
   /** True once a revocation lane has cancelled this turn's durable session. */
   revoked: () => boolean,
   /**
+   * The turn's revocation-only persistence guard (never the model/user abort
+   * signal). Threaded into the assistant terminal's `saveMessage` so a
+   * knowledge/source/project/conversation revocation that lands after
+   * persistence has begun still wins before the IndexedDB commit; ordinary
+   * user aborts never touch it, so their 'interrupted'/'failed' terminals
+   * keep persisting as before.
+   */
+  revocationSignal: AbortSignal,
+  /**
    * Grants this turn its durable authorization — the conversation id and
    * the resolved effective project scope — right after the single per-turn
    * durable read, so a later scope narrowing, project deletion, source
@@ -1724,6 +1757,23 @@ async function runCommand(
   let saveHistory = false;
   let autoTitle = false;
 
+  // Turn-local accumulator for trusted `MessageReference`s. The only thing that
+  // ever enters this list is what the agent's structured knowledge-tool channel
+  // hands to `onTrustedReferences` — never model text, tool arguments, tool
+  // output, ChatMessage history or the command input. Each report is cloned on
+  // append (and again on persist) so neither the producer's array nor its
+  // objects can mutate what we later store, and dedupe by the stable reference
+  // id keeps the first appearance order the agent reported.
+  const turnReferences: MessageReference[] = [];
+  const seenReferenceIds = new Set<string>();
+  const onTrustedReferences = (references: MessageReference[]): void => {
+    for (const reference of references) {
+      if (seenReferenceIds.has(reference.id)) continue;
+      seenReferenceIds.add(reference.id);
+      turnReferences.push({ ...reference });
+    }
+  };
+
   const wrappedEmit = (event: ChatPortEvent) => {
     if (!owns()) return;
     if (event.type === 'delta') assistantText += event.text;
@@ -1733,6 +1783,7 @@ async function runCommand(
 
   const persistMessage = async (
     message: Parameters<typeof conversationRepository.saveMessage>[0],
+    guard?: Parameters<typeof conversationRepository.saveMessage>[1],
   ): Promise<boolean> => {
     if (!saveHistory || !command.sessionId) return true;
     // A deletion revocation blocks every remaining durable write for this
@@ -1741,7 +1792,11 @@ async function runCommand(
     if (revoked()) return false;
     if (message.status === 'complete' && !owns()) return false;
     try {
-      const persisted = await conversationRepository.saveMessage(message);
+      // The guard (when given) closes the window between the `revoked()`
+      // preflight and the transaction commit: a revocation landing while the
+      // write is open aborts it, and a guard-lost write reports failure —
+      // never a false storage success.
+      const persisted = await conversationRepository.saveMessage(message, guard);
       // Older repository test doubles return void. Only an explicit false
       // means that the session was not a valid durable conversation.
       if (persisted === false) {
@@ -1766,17 +1821,33 @@ async function runCommand(
     if (revoked()) return;
     terminalPersistenceAttempted = true;
 
-    await persistMessage({
-      id: crypto.randomUUID(),
-      conversationId: command.sessionId ?? '',
-      turnId,
-      role: 'assistant',
-      kind: 'chat',
-      content: assistantText,
-      reasoning: reasoningText || undefined,
-      status,
-      createdAt: Date.now(),
-    });
+    await persistMessage(
+      {
+        id: crypto.randomUUID(),
+        conversationId: command.sessionId ?? '',
+        turnId,
+        role: 'assistant',
+        kind: 'chat',
+        content: assistantText,
+        reasoning: reasoningText || undefined,
+        status,
+        createdAt: Date.now(),
+        // Trusted references persist on the normal assistant terminal only when
+        // this turn actually collected some — complete, or an ordinary failed or
+        // interrupted turn alike. The revoked gate above already blocks this
+        // write entirely, so a revoked turn never reaches here with references.
+        // Re-clone on the way out so the repository receives a snapshot that is
+        // independent of the accumulator.
+        ...(turnReferences.length > 0
+          ? { references: turnReferences.map((reference): MessageReference => ({ ...reference })) }
+          : {}),
+      },
+      // The revocation guard covers this terminal — the one write a revoked
+      // turn must never complete, with its references, even when the
+      // revocation wins after the transaction opened. Ordinary user
+      // interruption leaves the guard un-aborted and persists as before.
+      { signal: revocationSignal },
+    );
 
     if (
       status === 'complete' &&
@@ -2098,6 +2169,7 @@ async function runCommand(
         tools,
         emit: wrappedEmit,
         signal,
+        onTrustedReferences,
       },
       attachments,
     );

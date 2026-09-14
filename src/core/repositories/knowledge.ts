@@ -14,7 +14,12 @@ import {
   type VideoRef,
 } from '../transcript';
 import type { Source } from '../domain';
+import type { MessageReference } from '../references';
 import { inspectEffectiveSourceMembershipsInTransaction, isEffectiveMembership } from './memberships';
+
+// Re-exported for import compatibility; the canonical definition lives in
+// the neutral `@/core/references` data model.
+export type { MessageReference };
 
 export interface KnowledgeDocument {
   id: string; // `doc_${videoKey}`
@@ -48,38 +53,6 @@ export interface KnowledgeChunk {
 
 export interface KnowledgeSearchScope {
   projectIds: string[];
-}
-
-/**
- * Minimal repository-boundary provenance record following the documented
- * `MessageReference` contract (docs/architecture.md §4.8). It is intentionally
- * not wired to ConversationMessage, the agent runtime, or UI yet. Values must
- * come only from records that passed scoped integrity validation.
- */
-export interface MessageReference {
-  /** Stable citation id; for knowledge chunks this is `knowledge:${chunk.id}`. */
-  id: string;
-  /** Source kind the citation points at; knowledge citations come from video Sources. */
-  kind: 'video';
-  /** Id of the verified persisted Source backing this citation. */
-  sourceId: string;
-  /** Id of the verified Knowledge document backing this citation. */
-  documentId?: string;
-  /** Id of the verified Knowledge chunk backing this citation. */
-  chunkId?: string;
-  /**
-   * Present only when the effective search scope attributes the Source to
-   * exactly one project; omitted entirely for shared or ambiguous scope.
-   */
-  projectId?: string;
-  /** Trusted persisted Source title, never chunk or caller metadata. */
-  title: string;
-  /** Trusted persisted Source url, never chunk or caller metadata. */
-  url: string;
-  /** Verified chunk time range start in milliseconds. */
-  fromMs: number;
-  /** Verified chunk time range end in milliseconds. */
-  toMs: number;
 }
 
 export interface KnowledgeHit {
@@ -659,14 +632,45 @@ function createKnowledgeReference(
   return reference;
 }
 
+/** A scoped chunk paired with its trusted reference, safe for agent citation. */
+export interface KnowledgeChunkWithReference {
+  chunk: KnowledgeChunk;
+  reference: MessageReference;
+}
+
 export async function getKnowledgeChunkInScope(
   chunkId: string,
   scope: KnowledgeSearchScope,
 ): Promise<KnowledgeChunk | null> {
-  if (!isNonEmptyString(chunkId)) return null;
+  const record = await readScopedKnowledgeChunkRecord(chunkId, scope);
+  return record ? record.chunk : null;
+}
+
+/**
+ * Same scoped Source/Document/Chunk/membership integrity validation as
+ * `getKnowledgeChunkInScope`, but additionally builds the trusted
+ * `MessageReference` only after that validation has accepted the candidate.
+ */
+export async function getKnowledgeChunkWithReferenceInScope(
+  chunkId: string,
+  scope: KnowledgeSearchScope,
+): Promise<KnowledgeChunkWithReference | null> {
+  const record = await readScopedKnowledgeChunkRecord(chunkId, scope);
+  if (!record) return null;
+  return {
+    chunk: record.chunk,
+    reference: createKnowledgeReference(record.chunk, record.source, record.sourceProjectIds),
+  };
+}
+
+function readScopedKnowledgeChunkRecord(
+  chunkId: string,
+  scope: KnowledgeSearchScope,
+): Promise<{ chunk: KnowledgeChunk; source: Source; sourceProjectIds: string[] } | null> {
+  if (!isNonEmptyString(chunkId)) return Promise.resolve(null);
   const projectIds = normalizeScopeProjectIds(scope);
-  if (projectIds.length === 0) return null;
-  return dbTransaction<KnowledgeChunk | null>(
+  if (projectIds.length === 0) return Promise.resolve(null);
+  return dbTransaction<{ chunk: KnowledgeChunk; source: Source; sourceProjectIds: string[] } | null>(
     [STORES.knowledgeChunks, STORES.knowledgeDocuments, STORES.sources, STORES.projectSources, STORES.projects],
     'readonly',
     (transaction, complete) => {
@@ -706,7 +710,8 @@ export async function getKnowledgeChunkInScope(
               source,
               projectIds,
               source.id,
-              (sourceProjectIds: string[]) => complete(sourceProjectIds.length > 0 ? chunk : null),
+              (sourceProjectIds: string[]) =>
+                complete(sourceProjectIds.length > 0 ? { chunk, source, sourceProjectIds } : null),
               () => complete(null),
             );
           };
@@ -800,6 +805,7 @@ function isScopedKnowledgeCandidate(
   if (!isWellFormedKnowledgeChunk(chunkValue)) return false;
   if (!isWellFormedKnowledgeDocument(documentValue) || documentValue.status !== 'indexed') return false;
   if (!isUsableKnowledgeSource(sourceValue)) return false;
+  if (!isTrustedSourceUrl(sourceValue.url)) return false;
   const sourceKey = getSafeSourceVideoKey(sourceValue);
   if (!sourceKey || sourceValue.canonicalKey !== `video:${sourceKey}`) return false;
   return (
@@ -1233,4 +1239,21 @@ function isUsableKnowledgeSource(value: unknown): value is Source {
     typeof source.createdAt === 'number' && Number.isFinite(source.createdAt) &&
     typeof source.updatedAt === 'number' && Number.isFinite(source.updatedAt)
   );
+}
+
+/**
+ * A Source url may only enter a MessageReference when it is a parseable
+ * http(s) URL. Legacy Sources indexed before url capture legitimately hold an
+ * empty string, and that compatibility behavior is preserved; missing,
+ * non-string, or malformed urls are rejected so no scoped read can cite them.
+ */
+function isTrustedSourceUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  if (value.length === 0) return true;
+  try {
+    const protocol = new URL(value).protocol;
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
 }

@@ -4,12 +4,14 @@ import {
   KNOWLEDGE_TOOL_SCHEMAS,
   VIDEO_TOOL_SCHEMAS,
   runTool,
+  runToolWithReferences,
   selectToolSchemas,
   type ActiveVideoContext,
   type ToolContext,
 } from './tools';
 import type { Cue, Transcript } from '@/core/transcript';
 import type { KnowledgeChunk, KnowledgeHit } from '@/core/repositories/knowledge';
+import type { MessageReference } from '@/core/references';
 
 const sendToTab = vi.fn();
 vi.mock('@/core/messaging', () => ({
@@ -18,11 +20,13 @@ vi.mock('@/core/messaging', () => ({
 
 const scopedSearch = vi.fn();
 const scopedGetChunk = vi.fn();
+const scopedGetChunkWithRef = vi.fn();
 const legacySearchChunks = vi.fn();
 const legacyGetChunk = vi.fn();
 vi.mock('@/core/repositories/knowledge', () => ({
   searchKnowledge: (...args: unknown[]) => scopedSearch(...args),
   getKnowledgeChunkInScope: (...args: unknown[]) => scopedGetChunk(...args),
+  getKnowledgeChunkWithReferenceInScope: (...args: unknown[]) => scopedGetChunkWithRef(...args),
   // Legacy unscoped entry points: tests assert they are never reached.
   searchKnowledgeChunks: (...args: unknown[]) => legacySearchChunks(...args),
   getKnowledgeChunk: (...args: unknown[]) => legacyGetChunk(...args),
@@ -95,13 +99,38 @@ const chunkFixture = (patch: Partial<KnowledgeChunk> = {}): KnowledgeChunk => ({
   ...patch,
 });
 
+/** Mirrors the repository's reference shape: Source title/url only, projectId
+ *  only for a single-project scope (omitted entirely when shared). */
+const trustedReference = (chunk: KnowledgeChunk, projectIds: string[]): MessageReference => {
+  const reference: MessageReference = {
+    id: `knowledge:${chunk.id}`,
+    kind: 'video',
+    sourceId: chunk.sourceId,
+    documentId: chunk.documentId,
+    chunkId: chunk.id,
+    title: 'Trusted persisted title',
+    url: 'https://example.test/trusted',
+    fromMs: chunk.fromMs,
+    toMs: chunk.toMs,
+  };
+  if (projectIds.length === 1 && projectIds[0]) reference.projectId = projectIds[0];
+  return reference;
+};
+
 const hit = (chunk: KnowledgeChunk, projectIds: string[]): KnowledgeHit =>
-  ({ chunk, score: 9, source: { id: chunk.sourceId }, projectIds }) as unknown as KnowledgeHit;
+  ({
+    chunk,
+    score: 9,
+    source: { id: chunk.sourceId },
+    projectIds,
+    reference: trustedReference(chunk, projectIds),
+  }) as unknown as KnowledgeHit;
 
 beforeEach(() => {
   sendToTab.mockReset().mockResolvedValue({ ok: true });
   scopedSearch.mockReset().mockResolvedValue([]);
   scopedGetChunk.mockReset().mockResolvedValue(null);
+  scopedGetChunkWithRef.mockReset().mockResolvedValue(null);
   legacySearchChunks.mockReset();
   legacyGetChunk.mockReset();
 });
@@ -398,10 +427,13 @@ describe('search_knowledge scoping', () => {
 });
 
 describe('get_knowledge_chunk authorization', () => {
-  it('reads through the scoped repository call with the context projects', async () => {
-    scopedGetChunk.mockResolvedValue(chunkFixture());
+  it('reads through the reference-bearing scoped repository call with the context projects', async () => {
+    const chunk = chunkFixture();
+    scopedGetChunkWithRef.mockResolvedValue({ chunk, reference: trustedReference(chunk, ['p1']) });
     const out = await runTool('get_knowledge_chunk', '{"chunk_id":"doc_scope_chunk_0"}', ctx({ projectIds: ['p1'] }));
-    expect(scopedGetChunk).toHaveBeenCalledWith('doc_scope_chunk_0', { projectIds: ['p1'] });
+    expect(scopedGetChunkWithRef).toHaveBeenCalledWith('doc_scope_chunk_0', { projectIds: ['p1'] });
+    // The plain chunk read is no longer the tool path; provenance must come from the repository.
+    expect(scopedGetChunk).not.toHaveBeenCalled();
     expect(JSON.parse(out)).toEqual({
       chunk_id: 'doc_scope_chunk_0',
       video_title: 'Saved video',
@@ -411,35 +443,150 @@ describe('get_knowledge_chunk authorization', () => {
   });
 
   it('cross-project guessed ids land on not-found with no global read', async () => {
-    scopedGetChunk.mockResolvedValue(null);
+    scopedGetChunkWithRef.mockResolvedValue(null);
     const out = await runTool('get_knowledge_chunk', '{"chunk_id":"doc_other_chunk_7"}', ctx({ projectIds: ['p1'] }));
     expect(out).toMatch(/^Error: chunk "doc_other_chunk_7" not found\.$/);
-    expect(scopedGetChunk).toHaveBeenCalledWith('doc_other_chunk_7', { projectIds: ['p1'] });
+    expect(scopedGetChunkWithRef).toHaveBeenCalledWith('doc_other_chunk_7', { projectIds: ['p1'] });
     expect(legacyGetChunk).not.toHaveBeenCalled();
   });
 
   it('empty scope returns not-authorized and never reads the repository', async () => {
     expect(await runTool('get_knowledge_chunk', '{"chunk_id":"c1"}', { conversationId: 'c' })).toMatch(/^Error:/);
     expect(await runTool('get_knowledge_chunk', '{"chunk_id":"c1"}', { projectIds: [] })).toMatch(/^Error:/);
+    expect(scopedGetChunkWithRef).not.toHaveBeenCalled();
     expect(scopedGetChunk).not.toHaveBeenCalled();
     expect(legacyGetChunk).not.toHaveBeenCalled();
     expect(legacySearchChunks).not.toHaveBeenCalled();
   });
 
   it('raw model args cannot widen the chunk read scope', async () => {
-    scopedGetChunk.mockResolvedValue(chunkFixture());
+    const chunk = chunkFixture();
+    scopedGetChunkWithRef.mockResolvedValue({ chunk, reference: trustedReference(chunk, ['p1']) });
     await runTool(
       'get_knowledge_chunk',
       '{"chunk_id":"doc_scope_chunk_0","projectIds":["project_of_the_stolen_chunk"]}',
       ctx({ projectIds: ['p1'] }),
     );
-    expect(scopedGetChunk).toHaveBeenCalledWith('doc_scope_chunk_0', { projectIds: ['p1'] });
+    expect(scopedGetChunkWithRef).toHaveBeenCalledWith('doc_scope_chunk_0', { projectIds: ['p1'] });
   });
 
   it('requires chunk_id', async () => {
     const out = await runTool('get_knowledge_chunk', '{}', ctx({ projectIds: ['p1'] }));
     expect(out).toContain('Error: chunk_id is required');
-    expect(scopedGetChunk).not.toHaveBeenCalled();
+    expect(scopedGetChunkWithRef).not.toHaveBeenCalled();
+  });
+});
+
+describe('runToolWithReferences structured results (P4-2B)', () => {
+  it('keeps runTool behavior-compatible as the exact .output projection', async () => {
+    scopedSearch.mockResolvedValue([hit(chunkFixture(), ['p1'])]);
+    const context = ctx({ projectIds: ['p1'] });
+    const structured = await runToolWithReferences('search_knowledge', '{"query":"graph"}', context);
+    expect(structured.output).toBe(await runTool('search_knowledge', '{"query":"graph"}', context));
+    expect(structured.references.length).toBeGreaterThan(0);
+  });
+
+  it('search_knowledge collects trusted references in repository order while output exposes no provenance', async () => {
+    const chunkOne = chunkFixture({ id: 'doc_scope_chunk_0' });
+    const chunkTwo = chunkFixture({ id: 'doc_scope_chunk_1', videoTitle: 'Tampered chunk title', fromMs: 120_000, toMs: 180_000 });
+    scopedSearch.mockResolvedValue([hit(chunkOne, ['p1']), hit(chunkTwo, ['p1', 'p2'])]);
+    const result = await runToolWithReferences('search_knowledge', '{"query":"graph"}', ctx({ projectIds: ['p1', 'p2'] }));
+    expect(scopedSearch).toHaveBeenCalledWith('graph', { projectIds: ['p1', 'p2'] }, 5);
+
+    expect(result.references).toHaveLength(2);
+    expect(result.references[0]).toEqual(trustedReference(chunkOne, ['p1']));
+    expect(result.references[0]!.projectId).toBe('p1');
+    // Shared scope keeps the repository's rule: projectId omitted, trusted Source values.
+    expect('projectId' in result.references[1]!).toBe(false);
+    expect(result.references[1]!.id).toBe('knowledge:doc_scope_chunk_1');
+    expect(result.references[1]!.sourceId).toBe('src_scope');
+    expect(result.references[1]!.title).toBe('Trusted persisted title');
+    expect(result.references[1]!.url).toBe('https://example.test/trusted');
+
+    // Output is exactly the legacy JSON chunk payload with no reference data.
+    expect(JSON.parse(result.output)).toEqual([
+      {
+        chunk_id: 'doc_scope_chunk_0',
+        video_title: 'Saved video',
+        time_range: '01:00 - 02:00',
+        content: 'depth first search walkthrough',
+      },
+      {
+        chunk_id: 'doc_scope_chunk_1',
+        video_title: 'Tampered chunk title',
+        time_range: '02:00 - 03:00',
+        content: 'depth first search walkthrough',
+      },
+    ]);
+    expect(result.output).not.toContain('Trusted persisted title');
+    expect(result.output).not.toContain('https://example.test/trusted');
+    expect(result.output.toLowerCase()).not.toContain('projectid');
+    expect(result.output.toLowerCase()).not.toContain('reference');
+  });
+
+  it('copies collected references so callers cannot mutate the repository hits', async () => {
+    const stored = hit(chunkFixture(), ['p1']);
+    scopedSearch.mockResolvedValue([stored]);
+    const result = await runToolWithReferences('search_knowledge', '{"query":"dfs"}', ctx({ projectIds: ['p1'] }));
+    expect(result.references[0]).not.toBe(stored.reference);
+    result.references[0]!.title = 'mutated';
+    expect(stored.reference.title).toBe('Trusted persisted title');
+  });
+
+  it('get_knowledge_chunk collects the repository-trusted reference for an in-scope read', async () => {
+    const chunk = chunkFixture();
+    scopedGetChunkWithRef.mockResolvedValue({ chunk, reference: trustedReference(chunk, ['p1']) });
+    const result = await runToolWithReferences(
+      'get_knowledge_chunk',
+      '{"chunk_id":"doc_scope_chunk_0"}',
+      ctx({ projectIds: ['p1'] }),
+    );
+    expect(scopedGetChunkWithRef).toHaveBeenCalledWith('doc_scope_chunk_0', { projectIds: ['p1'] });
+    expect(result.references).toEqual([trustedReference(chunk, ['p1'])]);
+    expect(result.references[0]).not.toBe(undefined);
+    expect(JSON.parse(result.output)).toEqual({
+      chunk_id: 'doc_scope_chunk_0',
+      video_title: 'Saved video',
+      time_range: '01:00 - 02:00',
+      content: 'depth first search walkthrough',
+    });
+    expect(result.output).not.toContain('Trusted persisted title');
+    expect(result.output).not.toContain('https://example.test/trusted');
+  });
+
+  it('never accepts references from model args', async () => {
+    scopedGetChunkWithRef.mockResolvedValue(null);
+    const result = await runToolWithReferences(
+      'get_knowledge_chunk',
+      '{"chunk_id":"doc_scope_chunk_0","reference":{"id":"knowledge:forged","title":"forged","url":"https://forged.test"}}',
+      ctx({ projectIds: ['p1'] }),
+    );
+    expect(result.references).toEqual([]);
+    expect(result.output).toContain('not found');
+  });
+
+  it('non-knowledge tools, malformed args, misses, and errors return empty references, repeatedly', async () => {
+    const cases: Array<[string, string, ToolContext]> = [
+      ['get_video_info', '', ctx()],
+      ['search_transcript', '{"query":"beta"}', ctx()],
+      ['get_transcript', '{"from":"00:00","to":"00:10"}', ctx()],
+      ['seek_video', '{"to":"00:30"}', ctx()],
+      ['search_transcript', '{oops', ctx()],
+      ['no_such_tool', '{}', ctx()],
+      ['search_knowledge', '{"query":"graph"}', { conversationId: 'c' }],
+      ['search_knowledge', '{"query":"graph"}', ctx({ projectIds: ['p1'] })], // repository miss ([])
+      ['search_knowledge', 'not json', ctx({ projectIds: ['p1'] })],
+      ['get_knowledge_chunk', '{"chunk_id":"missing"}', ctx({ projectIds: ['p1'] })], // repository null
+      ['get_knowledge_chunk', '', ctx({ projectIds: ['p1'] })],
+    ];
+    for (const [name, rawArgs, context] of cases) {
+      for (const attempt of [1, 2]) {
+        const result = await runToolWithReferences(name, rawArgs, context);
+        expect(result.references, `${name} attempt ${attempt}`).toEqual([]);
+      }
+    }
+    expect(legacySearchChunks).not.toHaveBeenCalled();
+    expect(legacyGetChunk).not.toHaveBeenCalled();
   });
 });
 

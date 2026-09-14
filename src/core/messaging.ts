@@ -1,11 +1,5 @@
-import type {
-  Cue,
-  CueRef,
-  Tid,
-  Transcript,
-  VideoInfo,
-  VideoRef,
-} from './transcript';
+import type { Cue, Tid, Transcript, VideoInfo, VideoRef } from './transcript';
+import type { MessageReference } from './references';
 import type { KnowledgeChunk, KnowledgeDocument } from './repositories/knowledge';
 import type { Project, ProjectSource, Source } from './domain';
 import type { McpStatus } from '@/mcp/client';
@@ -510,7 +504,7 @@ export interface ConversationMessage {
   toolPreview?: string;
   status: 'complete' | 'interrupted' | 'failed';
   createdAt: number;
-  references?: CueRef[];
+  references?: MessageReference[];
 }
 
 /* --------------------------------------------------------- project / source */

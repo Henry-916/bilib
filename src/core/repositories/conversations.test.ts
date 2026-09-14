@@ -24,7 +24,7 @@ import {
   getTranscriptsStats,
   purgeLegacyTranscriptRecords,
 } from './transcripts';
-import { dbGet, dbPut, STORES } from '../db';
+import { dbGet, dbPut, dbTransaction, STORES } from '../db';
 import type { ConversationMessage } from '../messaging';
 import { computeTranscriptFingerprint, type Transcript } from '../transcript';
 
@@ -514,6 +514,202 @@ describe('IndexedDB repositories', () => {
 
       await expect(saveMessage(message)).resolves.toBe(false);
       expect(await listMessages(conversation.id)).toEqual([]);
+    });
+
+    it('saveMessage with an already-aborted guard never opens a write', async () => {
+      const conversation = await createConversation({ title: '守卫预检会话' });
+      const controller = new AbortController();
+      controller.abort();
+
+      const message: ConversationMessage = {
+        id: 'guarded-preflight-assistant',
+        conversationId: conversation.id,
+        turnId: 'turn-guarded-preflight',
+        role: 'assistant',
+        content: '撤销已生效，不应保存',
+        status: 'complete',
+        createdAt: 1000,
+      };
+
+      await expect(saveMessage(message, { signal: controller.signal })).resolves.toBe(false);
+      expect(await listMessages(conversation.id)).toEqual([]);
+    });
+
+    it('saveMessage with a never-aborted guard persists normally', async () => {
+      const conversation = await createConversation({ title: '守卫在握会话' });
+      const controller = new AbortController();
+
+      const message: ConversationMessage = {
+        id: 'guarded-live-assistant',
+        conversationId: conversation.id,
+        turnId: 'turn-guarded-live',
+        role: 'assistant',
+        content: '普通中断后的 terminal，照常保存',
+        status: 'interrupted',
+        createdAt: 1000,
+      };
+
+      await expect(saveMessage(message, { signal: controller.signal })).resolves.toBe(true);
+      expect((await listMessages(conversation.id)).map((m) => m.id)).toEqual([
+        'guarded-live-assistant',
+      ]);
+    });
+
+    it('saveMessage whose guard aborts while its transaction is open persists nothing', async () => {
+      // A conversation with an old `updatedAt` so a suppressed write is
+      // detectable independently of clock resolution.
+      const stale = {
+        id: 'guard-race-conversation',
+        title: '守卫竞态会话',
+        scope: 'global' as const,
+        video: null,
+        videoKey: null,
+        createdAt: 1,
+        updatedAt: 1,
+        status: 'active' as const,
+        projectIds: [],
+      };
+      await dbPut(STORES.conversations, stale);
+
+      const message: ConversationMessage = {
+        id: 'guard-race-assistant',
+        conversationId: stale.id,
+        turnId: 'turn-guard-race',
+        role: 'assistant',
+        content: '撤销在提交前赢得事务',
+        status: 'complete',
+        createdAt: 1000,
+      };
+
+      // The deliberately delayed transaction: this never-idle cursor scan
+      // holds the conversations store lock, so the guarded saveMessage parks
+      // with a real IndexedDB transaction open and its lookup request
+      // un-fired. Release is flag-controlled, never sleep-timed.
+      let hold = true;
+      let acquired: () => void = () => {};
+      const lockHeld = new Promise<void>((resolve) => {
+        acquired = resolve;
+      });
+      const gate = dbTransaction<undefined>(
+        [STORES.conversations],
+        'readonly',
+        (transaction, complete, fail) => {
+          const store = transaction.objectStore(STORES.conversations);
+          const scan = (): void => {
+            const request = store.openCursor();
+            request.onsuccess = () => {
+              // Any cursor success means the gate transaction is active and
+              // holds the store lock.
+              acquired();
+              const cursor = request.result;
+              if (cursor) {
+                if (hold) cursor.continue();
+                else complete(undefined);
+                return;
+              }
+              // End of store: keep re-opening so the transaction never goes
+              // idle — and never commits its lock — while held.
+              if (hold) scan();
+              else complete(undefined);
+            };
+            request.onerror = () => fail(request.error ?? new Error('guard gate scan failed'));
+          };
+          scan();
+        },
+      );
+
+      const controller = new AbortController();
+      await lockHeld;
+      const writing = saveMessage(message, { signal: controller.signal });
+      // The revocation lands while the write is open but uncommitted — the
+      // gate is still holding the lock, so the stalled lookup can never
+      // complete first, and settling `writing` here proves the guard aborted
+      // the blocked transaction itself, not some post-release path.
+      controller.abort();
+      await expect(writing).resolves.toBe(false);
+      // Drain the gate only now that the guarded write has settled.
+      hold = false;
+      await gate;
+
+      // Neither the message nor the conversation touch survives the abort.
+      expect(await listMessages(stale.id)).toEqual([]);
+      const stored = await dbGet<{ updatedAt?: number }>(STORES.conversations, stale.id);
+      expect(stored?.updatedAt).toBe(1);
+    });
+
+    it('saveMessage whose guard aborts after the writes queue but before the commit persists nothing', async () => {
+      // Same old-`updatedAt` probe shape: a rolled-back bump is detectable
+      // independently of clock resolution.
+      const stale = {
+        id: 'guard-commit-window',
+        title: '提交窗口会话',
+        scope: 'global' as const,
+        video: null,
+        videoKey: null,
+        createdAt: 1,
+        updatedAt: 1,
+        status: 'active' as const,
+        projectIds: [],
+      };
+      await dbPut(STORES.conversations, stale);
+
+      const message: ConversationMessage = {
+        id: 'guard-window-assistant',
+        conversationId: stale.id,
+        turnId: 'turn-guard-window',
+        role: 'assistant',
+        content: '写入已排队，提交前被撤销',
+        status: 'complete',
+        createdAt: 1000,
+      };
+
+      const controller = new AbortController();
+      let windowHits = 0;
+      // Minimal test-only hook over the real IndexedDB objects: observe the
+      // transaction's *last* queued write (the conversation bump). When that
+      // request succeeds, `complete(true)` has already run and both puts are
+      // in flight, but the physical commit has not happened yet — exactly
+      // the window where a revocation must still win. saveMessage never
+      // assigns onsuccess to its puts, so this observer owns a free request
+      // slot without altering any production behavior.
+      const originalPut = IDBObjectStore.prototype.put;
+      const putSpy = vi
+        .spyOn(IDBObjectStore.prototype, 'put')
+        .mockImplementation(function (
+          this: IDBObjectStore,
+          value: unknown,
+          key?: IDBValidKey,
+        ) {
+          const request = originalPut.call(this, value, key);
+          if (
+            this.name === STORES.conversations &&
+            value !== null &&
+            typeof value === 'object' &&
+            (value as { id?: unknown }).id === stale.id
+          ) {
+            windowHits += 1;
+            request.onsuccess = () => {
+              controller.abort();
+            };
+          }
+          return request;
+        });
+
+      let persisted: boolean;
+      try {
+        persisted = await saveMessage(message, { signal: controller.signal });
+      } finally {
+        putSpy.mockRestore();
+      }
+
+      // The hook fired exactly once (the writes were genuinely queued), the
+      // guard stayed armed past the callback's complete(true), and the
+      // revocation won the commit window: nothing persisted.
+      expect(windowHits).toBe(1);
+      expect(persisted).toBe(false);
+      expect(await listMessages(stale.id)).toEqual([]);
+      const stored = await dbGet<{ updatedAt?: number }>(STORES.conversations, stale.id);
+      expect(stored?.updatedAt).toBe(1);
     });
   });
 

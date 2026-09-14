@@ -15,6 +15,7 @@ import {
   recordSourceKnowledgeFailure,
   searchKnowledge,
   getKnowledgeChunkInScope,
+  getKnowledgeChunkWithReferenceInScope,
 } from './knowledge';
 import type { Cue, Transcript, VideoRef } from '../transcript';
 import type { Source } from '../domain';
@@ -712,6 +713,249 @@ describe('knowledge repository', () => {
     });
   });
 
+  it('builds a trusted reference in getKnowledgeChunkWithReferenceInScope for single and shared scopes', async () => {
+    await dbClear(STORES.projectSources);
+    await dbClear(STORES.projects);
+    await dbClear(STORES.sources);
+    await clearKnowledgeBase();
+
+    const projectA = { id: 'chunkref-project-a', name: 'Chunkref A', createdAt: 1, updatedAt: 1 };
+    const projectB = { id: 'chunkref-project-b', name: 'Chunkref B', createdAt: 1, updatedAt: 1 };
+    const source: Source = {
+      id: 'chunkref-source',
+      type: 'video',
+      canonicalKey: 'video:youtube:chunkref-video',
+      title: 'Chunkref trusted title',
+      url: 'https://example.test/chunkref-trusted',
+      video: { tid: 'youtube', vid: 'chunkref-video' },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    await dbPut(STORES.projects, projectA);
+    await dbPut(STORES.projects, projectB);
+    await dbPut(STORES.sources, source);
+    await dbPut(STORES.projectSources, {
+      id: `${projectA.id}:${source.id}`,
+      projectId: projectA.id,
+      sourceId: source.id,
+      addedAt: 1,
+    });
+    await dbPut(STORES.projectSources, {
+      id: `${projectB.id}:${source.id}`,
+      projectId: projectB.id,
+      sourceId: source.id,
+      addedAt: 1,
+    });
+    const documentId = 'doc_youtube:chunkref-video';
+    await dbPut(STORES.knowledgeDocuments, {
+      id: documentId,
+      sourceId: source.id,
+      videoKey: 'youtube:chunkref-video',
+      title: 'Tampered document title',
+      url: 'https://tampered.test/document-url',
+      cuesCount: 1,
+      chunksCount: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'indexed' as const,
+    });
+    const chunkId = `${documentId}_chunk_0`;
+    const storedChunk = {
+      id: chunkId,
+      documentId,
+      sourceId: source.id,
+      videoKey: 'youtube:chunkref-video',
+      videoTitle: 'Tampered chunk videoTitle',
+      chunkIndex: 0,
+      content: 'chunkref marker',
+      fromMs: 800,
+      toMs: 1600,
+      cueIndices: [0],
+    };
+    await dbPut(STORES.knowledgeChunks, storedChunk);
+
+    // Exactly one project inside the requested effective scope: complete reference.
+    const single = await getKnowledgeChunkWithReferenceInScope(chunkId, { projectIds: [projectA.id] });
+    expect(single).not.toBeNull();
+    expect(single!.chunk).toEqual(storedChunk);
+    expect(single!.reference).toStrictEqual({
+      id: `knowledge:${chunkId}`,
+      kind: 'video',
+      sourceId: source.id,
+      documentId,
+      chunkId,
+      projectId: projectA.id,
+      title: 'Chunkref trusted title',
+      url: 'https://example.test/chunkref-trusted',
+      fromMs: 800,
+      toMs: 1600,
+    });
+
+    // Shared across the requested scope: projectId omitted entirely, trusted
+    // Source values and stable ids preserved (tampered metadata never enters).
+    const shared = await getKnowledgeChunkWithReferenceInScope(chunkId, { projectIds: [projectA.id, projectB.id] });
+    expect(shared).not.toBeNull();
+    expect('projectId' in shared!.reference).toBe(false);
+    expect(shared!.reference.id).toBe(`knowledge:${chunkId}`);
+    expect(shared!.reference.sourceId).toBe(source.id);
+    expect(shared!.reference.title).toBe('Chunkref trusted title');
+    expect(shared!.reference.url).toBe('https://example.test/chunkref-trusted');
+    expect(shared!.reference.fromMs).toBe(800);
+    expect(shared!.reference.toMs).toBe(1600);
+
+    // Requested through the other single project regains that project id.
+    const otherSide = await getKnowledgeChunkWithReferenceInScope(chunkId, { projectIds: [projectB.id] });
+    expect(otherSide).not.toBeNull();
+    expect(otherSide!.reference.projectId).toBe(projectB.id);
+
+    // Each call yields an independent reference object.
+    expect(shared!.reference).not.toBe(otherSide!.reference);
+    shared!.reference.title = 'mutated';
+    expect(otherSide!.reference.title).toBe('Chunkref trusted title');
+
+    // The plain scoped read keeps its exact existing public behavior.
+    expect(await getKnowledgeChunkInScope(chunkId, { projectIds: [projectA.id] })).toEqual(storedChunk);
+
+    // Unknown ids, missing scopes, and malformed input still resolve to null.
+    expect(await getKnowledgeChunkWithReferenceInScope('chunkref-missing-chunk', { projectIds: [projectA.id] })).toBeNull();
+    expect(await getKnowledgeChunkWithReferenceInScope(chunkId, { projectIds: ['chunkref-missing-project'] })).toBeNull();
+    expect(await getKnowledgeChunkWithReferenceInScope(chunkId, { projectIds: [] })).toBeNull();
+    await expect(getKnowledgeChunkWithReferenceInScope('   ', { projectIds: [projectA.id] })).resolves.toBeNull();
+  });
+
+  it('excludes malformed or missing Source.url from scoped results and references while keeping global reads intact', async () => {
+    await dbClear(STORES.projectSources);
+    await dbClear(STORES.projects);
+    await dbClear(STORES.sources);
+    await clearKnowledgeBase();
+
+    const project = { id: 'urlint-project', name: 'URL integrity', createdAt: 1, updatedAt: 1 };
+    await dbPut(STORES.projects, project);
+
+    const cases: Array<{ vid: string; url: unknown; marker: string }> = [
+      { vid: 'urlint-bad-string', url: 'not-a-valid-url', marker: 'urlintbadstring' },
+      { vid: 'urlint-js-scheme', url: 'javascript:alert(1)', marker: 'urlintjsscheme' },
+      { vid: 'urlint-missing', url: undefined, marker: 'urlintmissing' },
+      { vid: 'urlint-non-string', url: 42, marker: 'urlintnonstring' },
+    ];
+
+    for (const item of cases) {
+      const source: Source = {
+        id: `urlint-source-${item.vid}`,
+        type: 'video',
+        canonicalKey: `video:youtube:${item.vid}`,
+        title: `URL integrity ${item.vid}`,
+        url: item.url as string,
+        video: { tid: 'youtube', vid: item.vid },
+        createdAt: 1,
+        updatedAt: 1,
+      };
+      const documentId = `doc_youtube:${item.vid}`;
+      const chunkId = `${documentId}_chunk_0`;
+      await dbPut(STORES.sources, source);
+      await dbPut(STORES.projectSources, {
+        id: `${project.id}:${source.id}`,
+        projectId: project.id,
+        sourceId: source.id,
+        addedAt: 1,
+      });
+      await dbPut(STORES.knowledgeDocuments, {
+        id: documentId,
+        sourceId: source.id,
+        videoKey: `youtube:${item.vid}`,
+        title: source.title,
+        cuesCount: 1,
+        chunksCount: 1,
+        createdAt: 1,
+        updatedAt: 1,
+        status: 'indexed' as const,
+      });
+      await dbPut(STORES.knowledgeChunks, {
+        id: chunkId,
+        documentId,
+        sourceId: source.id,
+        videoKey: `youtube:${item.vid}`,
+        videoTitle: source.title,
+        chunkIndex: 0,
+        content: item.marker,
+        fromMs: 0,
+        toMs: 1000,
+        cueIndices: [0],
+      });
+
+      // A malformed or missing Source.url can never produce a MessageReference.
+      expect(await searchKnowledge(item.marker, { projectIds: [project.id] })).toEqual([]);
+      expect(await getKnowledgeChunkWithReferenceInScope(chunkId, { projectIds: [project.id] })).toBeNull();
+      expect(await getKnowledgeChunkInScope(chunkId, { projectIds: [project.id] })).toBeNull();
+
+      // Global APIs never build a MessageReference and stay untouched.
+      expect(await searchKnowledgeChunks(item.marker)).toHaveLength(1);
+      expect(await getKnowledgeChunk(chunkId)).not.toBeNull();
+    }
+  });
+
+  it('keeps a legacy empty Source.url citable through scoped reads and references', async () => {
+    await dbClear(STORES.projectSources);
+    await dbClear(STORES.projects);
+    await dbClear(STORES.sources);
+    await clearKnowledgeBase();
+
+    const project = { id: 'legacyurl-project', name: 'Legacy URL', createdAt: 1, updatedAt: 1 };
+    const source: Source = {
+      id: 'legacyurl-source',
+      type: 'video',
+      canonicalKey: 'video:youtube:legacyurl-empty',
+      title: 'Legacy empty url source',
+      url: '',
+      video: { tid: 'youtube', vid: 'legacyurl-empty' },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const documentId = 'doc_youtube:legacyurl-empty';
+    const chunkId = `${documentId}_chunk_0`;
+    await dbPut(STORES.projects, project);
+    await dbPut(STORES.sources, source);
+    await dbPut(STORES.projectSources, {
+      id: `${project.id}:${source.id}`,
+      projectId: project.id,
+      sourceId: source.id,
+      addedAt: 1,
+    });
+    await dbPut(STORES.knowledgeDocuments, {
+      id: documentId,
+      sourceId: source.id,
+      videoKey: 'youtube:legacyurl-empty',
+      title: source.title,
+      cuesCount: 1,
+      chunksCount: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'indexed' as const,
+    });
+    await dbPut(STORES.knowledgeChunks, {
+      id: chunkId,
+      documentId,
+      sourceId: source.id,
+      videoKey: 'youtube:legacyurl-empty',
+      videoTitle: source.title,
+      chunkIndex: 0,
+      content: 'legacyurl empty marker',
+      fromMs: 0,
+      toMs: 1000,
+      cueIndices: [0],
+    });
+
+    const hits = await searchKnowledge('legacyurl empty marker', { projectIds: [project.id] }, 10);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]!.reference.url).toBe('');
+    expect(hits[0]!.reference.sourceId).toBe(source.id);
+
+    const record = await getKnowledgeChunkWithReferenceInScope(chunkId, { projectIds: [project.id] });
+    expect(record).not.toBeNull();
+    expect(record!.reference.id).toBe(`knowledge:${chunkId}`);
+    expect(record!.reference.url).toBe('');
+  });
+
   it('keeps a valid chunk searchable through the global search', async () => {
     await indexVideoTranscript(video, 'Rust & WASM 指南', transcript);
 
@@ -738,10 +982,12 @@ describe('knowledge repository', () => {
     await dbPut(STORES.knowledgeChunks, { id: 'legacy-integrity-doc_chunk_0', documentId: 'legacy-integrity-doc', sourceId: source.id, videoKey: 'youtube:video-b', videoTitle: source.title, chunkIndex: 0, content: 'integrity mismatch', fromMs: 0, toMs: 1000, cueIndices: [0] });
     expect(await searchKnowledge('integrity mismatch', { projectIds: [project.id] })).toEqual([]);
     expect(await getKnowledgeChunkInScope('legacy-integrity-doc_chunk_0', { projectIds: [project.id] })).toBeNull();
+    expect(await getKnowledgeChunkWithReferenceInScope('legacy-integrity-doc_chunk_0', { projectIds: [project.id] })).toBeNull();
 
     await dbPut(STORES.sources, { ...source, canonicalKey: 'video:youtube:video-b' });
     expect(await searchKnowledge('integrity mismatch', { projectIds: [project.id] })).toEqual([]);
     expect(await getKnowledgeChunkInScope('legacy-integrity-doc_chunk_0', { projectIds: [project.id] })).toBeNull();
+    expect(await getKnowledgeChunkWithReferenceInScope('legacy-integrity-doc_chunk_0', { projectIds: [project.id] })).toBeNull();
   });
 
   it('rejects failed scoped documents but preserves indexed attempted-failure Knowledge', async () => {
@@ -760,10 +1006,16 @@ describe('knowledge repository', () => {
     await dbPut(STORES.knowledgeChunks, chunk);
     expect(await searchKnowledge('failed scoped content', { projectIds: [project.id] })).toEqual([]);
     expect(await getKnowledgeChunkInScope(chunk.id, { projectIds: [project.id] })).toBeNull();
+    expect(await getKnowledgeChunkWithReferenceInScope(chunk.id, { projectIds: [project.id] })).toBeNull();
 
     await dbPut(STORES.knowledgeDocuments, { ...document, status: 'indexed' as const, lastAttemptedVersion: 'attempt', errorMessage: 'retry failed' });
     expect(await searchKnowledge('failed scoped content', { projectIds: [project.id] })).toHaveLength(1);
     expect(await getKnowledgeChunkInScope(chunk.id, { projectIds: [project.id] })).toEqual(chunk);
+    const recovered = await getKnowledgeChunkWithReferenceInScope(chunk.id, { projectIds: [project.id] });
+    expect(recovered).not.toBeNull();
+    expect(recovered!.chunk).toEqual(chunk);
+    expect(recovered!.reference.id).toBe(`knowledge:${chunk.id}`);
+    expect(recovered!.reference.projectId).toBe(project.id);
   });
 
   it('excludes a chunk whose document has a different Source owner', async () => {
