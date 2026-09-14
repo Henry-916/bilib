@@ -6,6 +6,7 @@ import {
   setSettings,
   saveTranscript,
   loadTranscript,
+  loadOriginalTranscript,
   clearTranscriptCache,
   repairTranscriptIndex,
   transcriptKey,
@@ -908,5 +909,99 @@ describe('transcript cache recovery, consistency, and LRU eviction', () => {
     const loaded = await loadTranscript('youtube', 'v-direct', 'fr');
     expect(loaded?.vid).toBe('v-direct');
     expect(mockStore['transcript-index']).toBe('invalid-index');
+  });
+
+  it('loadOriginalTranscript selects original when a newer translation for same video exists, and ignores translation-only', async () => {
+    const original: Transcript = {
+      tid: 'youtube',
+      vid: 'v-hybrid',
+      source: 'native',
+      lang: 'en',
+      cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: 'Original English' }],
+      fetchedAt: 100,
+    };
+    const translated: Transcript = {
+      tid: 'youtube',
+      vid: 'v-hybrid',
+      source: 'translated',
+      lang: 'zh',
+      cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: 'Chinese Translation' }],
+      fetchedAt: 200,
+    };
+    const translationOnly: Transcript = {
+      tid: 'youtube',
+      vid: 'v-only-trans',
+      source: 'translated',
+      lang: 'es',
+      cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: 'Spanish Translation' }],
+      fetchedAt: 300,
+    };
+
+    await saveTranscript(original);
+    await saveTranscript(translated);
+    await saveTranscript(translationOnly);
+
+    // Generic loadTranscript selects the newest transcript (the translated one)
+    const generic = await loadTranscript('youtube', 'v-hybrid');
+    expect(generic?.lang).toBe('zh');
+    expect(generic?.source).toBe('translated');
+
+    // loadOriginalTranscript selects the original transcript
+    const orig = await loadOriginalTranscript('youtube', 'v-hybrid');
+    expect(orig).not.toBeNull();
+    expect(orig?.lang).toBe('en');
+    expect(orig?.source).toBe('native');
+    expect(orig?.cues[0]?.content).toBe('Original English');
+
+    // loadOriginalTranscript ignores translation-only video
+    const none = await loadOriginalTranscript('youtube', 'v-only-trans');
+    expect(none).toBeNull();
+  });
+
+  it('loadOriginalTranscript selects older usable original when newer empty original exists and ignores empty-only', async () => {
+    const olderUsable: Transcript = {
+      tid: 'youtube',
+      vid: 'v-cues-check',
+      source: 'native',
+      lang: 'en',
+      cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: 'Usable cue text' }],
+      fetchedAt: 100,
+    };
+    const newerEmpty: Transcript = {
+      tid: 'youtube',
+      vid: 'v-cues-check',
+      source: 'track',
+      lang: 'fr',
+      cues: [],
+      fetchedAt: 200,
+    };
+    const emptyOnly: Transcript = {
+      tid: 'youtube',
+      vid: 'v-only-empty',
+      source: 'native',
+      lang: 'en',
+      cues: [],
+      fetchedAt: 300,
+    };
+
+    await saveTranscript(olderUsable);
+    await saveTranscript(newerEmpty);
+    await saveTranscript(emptyOnly);
+
+    // Generic loadTranscript still returns the newest transcript (even with empty cues)
+    const generic = await loadTranscript('youtube', 'v-cues-check');
+    expect(generic?.lang).toBe('fr');
+    expect(generic?.cues).toHaveLength(0);
+
+    // loadOriginalTranscript skips the newer empty transcript and selects the older usable one
+    const usable = await loadOriginalTranscript('youtube', 'v-cues-check');
+    expect(usable).not.toBeNull();
+    expect(usable?.lang).toBe('en');
+    expect(usable?.source).toBe('native');
+    expect(usable?.cues[0]?.content).toBe('Usable cue text');
+
+    // loadOriginalTranscript returns null when only empty original exists
+    const none = await loadOriginalTranscript('youtube', 'v-only-empty');
+    expect(none).toBeNull();
   });
 });

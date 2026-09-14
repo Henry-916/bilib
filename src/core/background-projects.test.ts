@@ -13,6 +13,7 @@ const setConversationProjectsMock = vi.fn();
 vi.mock('@/core/storage', () => ({
   clearTranscriptCache: vi.fn(),
   getSettings: vi.fn(),
+  loadOriginalTranscript: vi.fn(),
   loadTranscript: vi.fn(),
   loadVideoInfo: vi.fn(),
   saveTranscript: vi.fn(),

@@ -1,18 +1,31 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AsrPortCommand, AsrPortEvent, PageVideo, Settings } from '@/core/messaging';
+import type { AsrPortCommand, AsrPortEvent, PageVideo, Project, Settings, Source } from '@/core/messaging';
 import type { Transcript } from '@/core/transcript';
 import * as knowledgeRepo from '@/core/repositories/knowledge';
 import * as transcriptsRepo from '@/core/repositories/transcripts';
 import {
   clearKnowledgeBase,
   getKnowledgeDocument,
+  searchKnowledge,
   searchKnowledgeChunks,
 } from '@/core/repositories/knowledge';
-import { clearTranscriptsFromDB, loadTranscriptFromDB } from '@/core/repositories/transcripts';
-import { clearTranscriptCache, getSettings, loadTranscript, setSettings } from '@/core/storage';
-import { createProject } from '@/core/repositories/projects';
-import { addVideoToProject } from '@/core/repositories/sources';
+import {
+  clearTranscriptsFromDB,
+  loadTranscriptFromDB,
+  saveTranscriptToDB,
+} from '@/core/repositories/transcripts';
+import * as storage from '@/core/storage';
+import {
+  clearTranscriptCache,
+  getSettings,
+  loadOriginalTranscript,
+  loadTranscript,
+  saveTranscript,
+  setSettings,
+} from '@/core/storage';
+import { createProject, getProject } from '@/core/repositories/projects';
+import { addVideoToProject, listProjectSources } from '@/core/repositories/sources';
 
 const mockCapture = vi.fn();
 vi.mock('@/capture', () => ({
@@ -861,6 +874,570 @@ describe('Headless Auto-Index (Stage C)', () => {
 
       const status = await getAutoIndexStatus('youtube:vid-test-1');
       expect(status.status).toBe('idle');
+    });
+  });
+
+  describe('P6A: Project-membership triggered auto-index', () => {
+    beforeEach(async () => {
+      // P6A requires validating behavior with autoIndex disabled in settings
+      const current = await getSettings();
+      await setSettings({
+        ...current,
+        knowledgeBase: { autoIndex: false },
+      });
+    });
+
+    it('indexes saved usable original transcript upon ADD_VIDEO_TO_PROJECT with autoIndex disabled, allowing immediate scoped retrieval', async () => {
+      const transcript: Transcript = {
+        tid: 'youtube',
+        vid: 'vid-p6a-add-1',
+        source: 'native',
+        lang: 'en',
+        fetchedAt: 1000,
+        cues: [
+          { idx: 0, fromMs: 0, toMs: 3000, content: 'Quantum entanglement in physics research' },
+          { idx: 1, fromMs: 3000, toMs: 6000, content: 'Bell test experiments and nonlocality' },
+        ],
+      };
+      await saveTranscript(transcript);
+
+      const project = await createProject('P6A Add Project');
+
+      const addResponse = (await handleMessage(
+        {
+          type: 'ADD_VIDEO_TO_PROJECT',
+          projectId: project.id,
+          video: {
+            tid: 'youtube',
+            vid: 'vid-p6a-add-1',
+            url: 'https://www.youtube.com/watch?v=vid-p6a-add-1',
+            title: 'Quantum Physics Video',
+            durationMs: 60_000,
+          },
+        },
+        {} as chrome.runtime.MessageSender,
+      )) as Source;
+
+      // Contract: ADD returns Source
+      expect(addResponse).toBeDefined();
+      expect(addResponse.id).toBeDefined();
+      expect(addResponse.canonicalKey).toBe('video:youtube:vid-p6a-add-1');
+
+      // Knowledge document exists
+      const doc = await getKnowledgeDocument('doc_youtube:vid-p6a-add-1');
+      expect(doc).not.toBeNull();
+      expect(doc!.status).toBe('indexed');
+
+      // Scoped retrieval via searchKnowledge proves knowledge is retrievable within this project
+      const scopedHits = await searchKnowledge('Quantum entanglement', { projectIds: [project.id] });
+      expect(scopedHits.length).toBeGreaterThan(0);
+      expect(scopedHits[0]!.source.id).toBe(addResponse.id);
+      expect(scopedHits[0]!.projectIds).toContain(project.id);
+      expect(scopedHits[0]!.chunk.content).toContain('Quantum entanglement');
+
+      // Scoped retrieval for another project returns no hits
+      const otherHits = await searchKnowledge('Quantum entanglement', { projectIds: ['unrelated-project-id'] });
+      expect(otherHits).toEqual([]);
+    });
+
+    it('indexes saved transcript upon CREATE_PROJECT_WITH_VIDEO with autoIndex disabled, allowing immediate scoped retrieval', async () => {
+      const transcript: Transcript = {
+        tid: 'youtube',
+        vid: 'vid-p6a-create-1',
+        source: 'native',
+        lang: 'en',
+        fetchedAt: 1000,
+        cues: [
+          { idx: 0, fromMs: 0, toMs: 3000, content: 'Photosynthesis light reactions in plant biology' },
+          { idx: 1, fromMs: 3000, toMs: 6000, content: 'Chloroplast thylakoid electron transport chain' },
+        ],
+      };
+      await saveTranscript(transcript);
+
+      const createResponse = (await handleMessage(
+        {
+          type: 'CREATE_PROJECT_WITH_VIDEO',
+          name: 'P6A Biology Project',
+          description: 'Biology notes',
+          video: {
+            tid: 'youtube',
+            vid: 'vid-p6a-create-1',
+            url: 'https://www.youtube.com/watch?v=vid-p6a-create-1',
+            title: 'Photosynthesis Explained',
+            durationMs: 60_000,
+          },
+        },
+        {} as chrome.runtime.MessageSender,
+      )) as Project;
+
+      // Contract: CREATE returns Project
+      expect(createResponse).toBeDefined();
+      expect(createResponse.id).toBeDefined();
+      expect(createResponse.name).toBe('P6A Biology Project');
+
+      // Knowledge document exists
+      const doc = await getKnowledgeDocument('doc_youtube:vid-p6a-create-1');
+      expect(doc).not.toBeNull();
+      expect(doc!.status).toBe('indexed');
+
+      // Immediate scoped retrieval via searchKnowledge
+      const scopedHits = await searchKnowledge('Photosynthesis light reactions', { projectIds: [createResponse.id] });
+      expect(scopedHits.length).toBeGreaterThan(0);
+      expect(scopedHits[0]!.projectIds).toContain(createResponse.id);
+      expect(scopedHits[0]!.chunk.content).toContain('Photosynthesis light reactions');
+    });
+
+    it('resolves normally with no Knowledge doc when transcript is absent for ADD and CREATE', async () => {
+      const project = await createProject('P6A Absent Transcript Project');
+
+      // ADD_VIDEO_TO_PROJECT with absent transcript
+      const addResponse = (await handleMessage(
+        {
+          type: 'ADD_VIDEO_TO_PROJECT',
+          projectId: project.id,
+          video: {
+            tid: 'youtube',
+            vid: 'vid-absent-add',
+            url: 'https://www.youtube.com/watch?v=vid-absent-add',
+            title: 'No Transcript Add Video',
+            durationMs: 60_000,
+          },
+        },
+        {} as chrome.runtime.MessageSender,
+      )) as Source;
+
+      expect(addResponse).toBeDefined();
+      expect(addResponse.id).toBeDefined();
+      const addDoc = await getKnowledgeDocument('doc_youtube:vid-absent-add');
+      expect(addDoc).toBeNull();
+      const addHits = await searchKnowledge('anything', { projectIds: [project.id] });
+      expect(addHits).toEqual([]);
+
+      // CREATE_PROJECT_WITH_VIDEO with absent transcript
+      const createResponse = (await handleMessage(
+        {
+          type: 'CREATE_PROJECT_WITH_VIDEO',
+          name: 'P6A Absent Create Project',
+          video: {
+            tid: 'youtube',
+            vid: 'vid-absent-create',
+            url: 'https://www.youtube.com/watch?v=vid-absent-create',
+            title: 'No Transcript Create Video',
+            durationMs: 60_000,
+          },
+        },
+        {} as chrome.runtime.MessageSender,
+      )) as Project;
+
+      expect(createResponse).toBeDefined();
+      expect(createResponse.id).toBeDefined();
+      const createDoc = await getKnowledgeDocument('doc_youtube:vid-absent-create');
+      expect(createDoc).toBeNull();
+      const createHits = await searchKnowledge('anything', { projectIds: [createResponse.id] });
+      expect(createHits).toEqual([]);
+    });
+
+    it('repeating ADD with same indexed transcript is a no-op that does not duplicate chunks or rewrite document', async () => {
+      const transcript: Transcript = {
+        tid: 'youtube',
+        vid: 'vid-p6a-dedupe',
+        source: 'native',
+        lang: 'en',
+        fetchedAt: 1000,
+        cues: [
+          { idx: 0, fromMs: 0, toMs: 3000, content: 'Deterministic deduplication testing cue 1' },
+          { idx: 1, fromMs: 3000, toMs: 6000, content: 'Deterministic deduplication testing cue 2' },
+        ],
+      };
+      await saveTranscript(transcript);
+
+      const projectA = await createProject('Project A');
+      const projectB = await createProject('Project B');
+
+      const videoInfo = {
+        tid: 'youtube' as const,
+        vid: 'vid-p6a-dedupe',
+        url: 'https://www.youtube.com/watch?v=vid-p6a-dedupe',
+        title: 'Dedupe Video',
+        durationMs: 60_000,
+      };
+
+      // First ADD
+      await handleMessage(
+        { type: 'ADD_VIDEO_TO_PROJECT', projectId: projectA.id, video: videoInfo },
+        {} as chrome.runtime.MessageSender,
+      );
+
+      const docBefore = await getKnowledgeDocument('doc_youtube:vid-p6a-dedupe');
+      expect(docBefore).not.toBeNull();
+      expect(docBefore!.status).toBe('indexed');
+      const initialUpdatedAt = docBefore!.updatedAt;
+      const initialChunksCount = docBefore!.chunksCount;
+
+      const initialHits = await searchKnowledge('Deterministic deduplication', { projectIds: [projectA.id] });
+      expect(initialHits.length).toBeGreaterThan(0);
+      const initialChunkIds = initialHits.map((h) => h.chunk.id);
+
+      // Advance clock slightly
+      await new Promise((r) => setTimeout(r, 15));
+
+      // Spy on indexSourceTranscript to verify it is NOT called on repeat ADD
+      const indexSpy = vi.spyOn(knowledgeRepo, 'indexSourceTranscript');
+
+      // Second ADD: add same video to project B
+      await handleMessage(
+        { type: 'ADD_VIDEO_TO_PROJECT', projectId: projectB.id, video: videoInfo },
+        {} as chrome.runtime.MessageSender,
+      );
+
+      expect(indexSpy).not.toHaveBeenCalled();
+
+      // Document was not rewritten
+      const docAfter = await getKnowledgeDocument('doc_youtube:vid-p6a-dedupe');
+      expect(docAfter!.updatedAt).toBe(initialUpdatedAt);
+      expect(docAfter!.chunksCount).toBe(initialChunksCount);
+
+      // Scoped retrieval works for BOTH projects without duplicate chunks
+      const hitsProjectA = await searchKnowledge('Deterministic deduplication', { projectIds: [projectA.id] });
+      const hitsProjectB = await searchKnowledge('Deterministic deduplication', { projectIds: [projectB.id] });
+      expect(hitsProjectA.map((h) => h.chunk.id)).toEqual(initialChunkIds);
+      expect(hitsProjectB.map((h) => h.chunk.id)).toEqual(initialChunkIds);
+
+      // Total chunks matching query across both projects should not be doubled
+      const hitsBoth = await searchKnowledge('Deterministic deduplication', {
+        projectIds: [projectA.id, projectB.id],
+      });
+      expect(hitsBoth.map((h) => h.chunk.id)).toEqual(initialChunkIds);
+
+      indexSpy.mockRestore();
+    });
+
+    it('falls back to IndexedDB original transcript when durable store does not have it', async () => {
+      const transcript: Transcript = {
+        tid: 'youtube',
+        vid: 'vid-p6a-db-only',
+        source: 'native',
+        lang: 'en',
+        fetchedAt: 1000,
+        cues: [{ idx: 0, fromMs: 0, toMs: 3000, content: 'Database fallback transcript cue content' }],
+      };
+      // Only save to DB, not to chrome.storage
+      await saveTranscriptToDB(transcript);
+
+      const project = await createProject('P6A DB Fallback Project');
+      await handleMessage(
+        {
+          type: 'ADD_VIDEO_TO_PROJECT',
+          projectId: project.id,
+          video: {
+            tid: 'youtube',
+            vid: 'vid-p6a-db-only',
+            url: 'https://www.youtube.com/watch?v=vid-p6a-db-only',
+            title: 'DB Fallback Video',
+            durationMs: 60_000,
+          },
+        },
+        {} as chrome.runtime.MessageSender,
+      );
+
+      const hits = await searchKnowledge('Database fallback transcript', { projectIds: [project.id] });
+      expect(hits.length).toBeGreaterThan(0);
+      expect(hits[0]!.chunk.content).toContain('Database fallback transcript');
+    });
+
+    it('ignores translated transcript in storage and does not index it', async () => {
+      const translated: Transcript = {
+        tid: 'youtube',
+        vid: 'vid-p6a-translated',
+        source: 'translated',
+        lang: 'zh-CN',
+        fetchedAt: 1000,
+        cues: [{ idx: 0, fromMs: 0, toMs: 3000, content: 'Translated content should not be indexed' }],
+      };
+      await saveTranscript(translated);
+
+      const project = await createProject('P6A Translated Ignore Project');
+      await handleMessage(
+        {
+          type: 'ADD_VIDEO_TO_PROJECT',
+          projectId: project.id,
+          video: {
+            tid: 'youtube',
+            vid: 'vid-p6a-translated',
+            url: 'https://www.youtube.com/watch?v=vid-p6a-translated',
+            title: 'Translated Video',
+            durationMs: 60_000,
+          },
+        },
+        {} as chrome.runtime.MessageSender,
+      );
+
+      const doc = await getKnowledgeDocument('doc_youtube:vid-p6a-translated');
+      expect(doc).toBeNull();
+      const hits = await searchKnowledge('Translated content', { projectIds: [project.id] });
+      expect(hits).toEqual([]);
+    });
+
+    it('ignores translated in storage and falls back to original transcript in IndexedDB', async () => {
+      const translated: Transcript = {
+        tid: 'youtube',
+        vid: 'vid-p6a-hybrid',
+        source: 'translated',
+        lang: 'zh-CN',
+        fetchedAt: 1000,
+        cues: [{ idx: 0, fromMs: 0, toMs: 3000, content: 'Bilingual foreign subtitle track' }],
+      };
+      await saveTranscript(translated);
+
+      const original: Transcript = {
+        tid: 'youtube',
+        vid: 'vid-p6a-hybrid',
+        source: 'native',
+        lang: 'en',
+        fetchedAt: 1000,
+        cues: [{ idx: 0, fromMs: 0, toMs: 3000, content: 'Original English transcript unique phrasing' }],
+      };
+      await saveTranscriptToDB(original);
+
+      const project = await createProject('P6A Hybrid Project');
+      await handleMessage(
+        {
+          type: 'ADD_VIDEO_TO_PROJECT',
+          projectId: project.id,
+          video: {
+            tid: 'youtube',
+            vid: 'vid-p6a-hybrid',
+            url: 'https://www.youtube.com/watch?v=vid-p6a-hybrid',
+            title: 'Hybrid Video',
+            durationMs: 60_000,
+          },
+        },
+        {} as chrome.runtime.MessageSender,
+      );
+
+      const hits = await searchKnowledge('Original English transcript', { projectIds: [project.id] });
+      expect(hits.length).toBeGreaterThan(0);
+      expect(hits[0]!.chunk.content).toContain('Original English transcript unique phrasing');
+
+      const transHits = await searchKnowledge('Bilingual foreign subtitle', { projectIds: [project.id] });
+      expect(transHits).toEqual([]);
+    });
+
+    it('indexes storage-only original when newer storage-only translation exists and no IDB copy, enabling scoped retrieval of original', async () => {
+      const original: Transcript = {
+        tid: 'youtube',
+        vid: 'vid-p6a-storage-order',
+        source: 'native',
+        lang: 'en',
+        fetchedAt: 1000,
+        cues: [
+          { idx: 0, fromMs: 0, toMs: 3000, content: 'Original stored English astrophysics stellar cosmology' },
+        ],
+      };
+      // 1. Storage-only original saved first (no IDB copy)
+      await saveTranscript(original);
+
+      const translated: Transcript = {
+        tid: 'youtube',
+        vid: 'vid-p6a-storage-order',
+        source: 'translated',
+        lang: 'zh',
+        fetchedAt: 2000,
+        cues: [
+          { idx: 0, fromMs: 0, toMs: 3000, content: 'Mandarin translated subtitles foreign words' },
+        ],
+      };
+      // 2. Storage-only newer translated transcript saved second (no IDB copy)
+      await saveTranscript(translated);
+
+      // Verify no copy in IndexedDB
+      const inDb = await loadTranscriptFromDB({ tid: 'youtube', vid: 'vid-p6a-storage-order' });
+      expect(inDb).toBeNull();
+
+      // Generic loadTranscript would return translated
+      const newestInStorage = await loadTranscript('youtube', 'vid-p6a-storage-order');
+      expect(newestInStorage?.source).toBe('translated');
+
+      const project = await createProject('Storage Order Project');
+
+      const addResponse = (await handleMessage(
+        {
+          type: 'ADD_VIDEO_TO_PROJECT',
+          projectId: project.id,
+          video: {
+            tid: 'youtube',
+            vid: 'vid-p6a-storage-order',
+            url: 'https://www.youtube.com/watch?v=vid-p6a-storage-order',
+            title: 'Astrophysics Video',
+            durationMs: 60_000,
+          },
+        },
+        {} as chrome.runtime.MessageSender,
+      )) as Source;
+
+      expect(addResponse.id).toBeDefined();
+
+      // Document is indexed with original language
+      const doc = await getKnowledgeDocument('doc_youtube:vid-p6a-storage-order');
+      expect(doc).not.toBeNull();
+      expect(doc!.status).toBe('indexed');
+      expect(doc!.lang).toBe('en');
+
+      // Scoped retrieval finds original content
+      const hits = await searchKnowledge('astrophysics cosmology', { projectIds: [project.id] });
+      expect(hits.length).toBeGreaterThan(0);
+      expect(hits[0]!.chunk.content).toContain('Original stored English astrophysics stellar cosmology');
+
+      // Scoped retrieval does not find translated content
+      const transHits = await searchKnowledge('Mandarin foreign', { projectIds: [project.id] });
+      expect(transHits).toEqual([]);
+    });
+
+    it('indexes storage-only older usable original when newer empty original exists and no IDB copy, giving immediate scoped retrieval', async () => {
+      const olderUsable: Transcript = {
+        tid: 'youtube',
+        vid: 'vid-p6a-empty-fallback',
+        source: 'native',
+        lang: 'en',
+        fetchedAt: 1000,
+        cues: [
+          { idx: 0, fromMs: 0, toMs: 3000, content: 'Semiconductor microprocessor architecture design' },
+        ],
+      };
+      // 1. Storage-only older usable original saved first (no IDB copy)
+      await saveTranscript(olderUsable);
+
+      const newerEmpty: Transcript = {
+        tid: 'youtube',
+        vid: 'vid-p6a-empty-fallback',
+        source: 'track',
+        lang: 'fr',
+        fetchedAt: 2000,
+        cues: [],
+      };
+      // 2. Storage-only newer empty original saved second (no IDB copy)
+      await saveTranscript(newerEmpty);
+
+      // Verify no copy in IndexedDB
+      const inDb = await loadTranscriptFromDB({ tid: 'youtube', vid: 'vid-p6a-empty-fallback' });
+      expect(inDb).toBeNull();
+
+      // Generic loadTranscript returns the newer empty one
+      const newestInStorage = await loadTranscript('youtube', 'vid-p6a-empty-fallback');
+      expect(newestInStorage?.lang).toBe('fr');
+      expect(newestInStorage?.cues).toHaveLength(0);
+
+      const project = await createProject('P6A Empty Fallback Project');
+
+      const addResponse = (await handleMessage(
+        {
+          type: 'ADD_VIDEO_TO_PROJECT',
+          projectId: project.id,
+          video: {
+            tid: 'youtube',
+            vid: 'vid-p6a-empty-fallback',
+            url: 'https://www.youtube.com/watch?v=vid-p6a-empty-fallback',
+            title: 'Architecture Video',
+            durationMs: 60_000,
+          },
+        },
+        {} as chrome.runtime.MessageSender,
+      )) as Source;
+
+      expect(addResponse.id).toBeDefined();
+
+      // Document is indexed with the older usable original transcript
+      const doc = await getKnowledgeDocument('doc_youtube:vid-p6a-empty-fallback');
+      expect(doc).not.toBeNull();
+      expect(doc!.status).toBe('indexed');
+      expect(doc!.lang).toBe('en');
+
+      // Scoped retrieval finds older usable original content
+      const hits = await searchKnowledge('microprocessor architecture', { projectIds: [project.id] });
+      expect(hits.length).toBeGreaterThan(0);
+      expect(hits[0]!.chunk.content).toContain('Semiconductor microprocessor architecture design');
+    });
+
+    it('preserves returned Source and durable project membership when loader throws during ADD', async () => {
+      const project = await createProject('P6A ADD Loader Error Project');
+
+      const loaderSpy = vi
+        .spyOn(storage, 'loadOriginalTranscript')
+        .mockRejectedValueOnce(new Error('Simulated loader crash'));
+
+      const addResponse = (await handleMessage(
+        {
+          type: 'ADD_VIDEO_TO_PROJECT',
+          projectId: project.id,
+          video: {
+            tid: 'youtube',
+            vid: 'vid-p6a-loader-err',
+            url: 'https://www.youtube.com/watch?v=vid-p6a-loader-err',
+            title: 'Loader Error Video',
+            durationMs: 60_000,
+          },
+        },
+        {} as chrome.runtime.MessageSender,
+      )) as Source;
+
+      // Preserves returned Source
+      expect(addResponse).toBeDefined();
+      expect(addResponse.id).toBeDefined();
+
+      // Preserves durable project membership in DB
+      const memberSources = await listProjectSources(project.id);
+      expect(memberSources.some((s) => s.id === addResponse.id)).toBe(true);
+
+      loaderSpy.mockRestore();
+    });
+
+    it('preserves returned Project and durable project membership when indexing resolves ok:false during CREATE', async () => {
+      const transcript: Transcript = {
+        tid: 'youtube',
+        vid: 'vid-p6a-create-fail',
+        source: 'native',
+        lang: 'en',
+        fetchedAt: 1000,
+        cues: [{ idx: 0, fromMs: 0, toMs: 3000, content: 'Create failure test cue' }],
+      };
+      await saveTranscript(transcript);
+
+      // Mock indexSourceTranscript to reject, causing autoIndexTranscript to resolve ok: false
+      const indexSpy = vi
+        .spyOn(knowledgeRepo, 'indexSourceTranscript')
+        .mockRejectedValueOnce(new Error('Simulated indexing pipeline failure'));
+
+      const createResponse = (await handleMessage(
+        {
+          type: 'CREATE_PROJECT_WITH_VIDEO',
+          name: 'P6A Create Fail Project',
+          video: {
+            tid: 'youtube',
+            vid: 'vid-p6a-create-fail',
+            url: 'https://www.youtube.com/watch?v=vid-p6a-create-fail',
+            title: 'Create Fail Video',
+            durationMs: 60_000,
+          },
+        },
+        {} as chrome.runtime.MessageSender,
+      )) as Project;
+
+      // Preserves returned Project
+      expect(createResponse).toBeDefined();
+      expect(createResponse.id).toBeDefined();
+      expect(createResponse.name).toBe('P6A Create Fail Project');
+
+      // Preserves durable project in DB
+      const projectInDb = await getProject(createResponse.id);
+      expect(projectInDb).not.toBeNull();
+      expect(projectInDb!.name).toBe('P6A Create Fail Project');
+
+      // Preserves durable project membership in DB
+      const memberSources = await listProjectSources(createResponse.id);
+      expect(memberSources.length).toBe(1);
+      expect(memberSources[0]!.video?.vid).toBe('vid-p6a-create-fail');
+
+      indexSpy.mockRestore();
     });
   });
 });

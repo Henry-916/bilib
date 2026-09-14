@@ -10,12 +10,15 @@ import {
 import { getSourceByVideo, hasSourceMembership } from './repositories/sources';
 import type { AutoIndexStatus } from './messaging';
 
+export type AutoIndexTrigger = 'transcript-persisted' | 'project-membership';
+
 export interface AutoIndexOptions {
   video: VideoRef;
   title: string;
   url?: string;
   transcript: Transcript;
   force?: boolean;
+  trigger?: AutoIndexTrigger;
 }
 
 export interface AutoIndexResult {
@@ -103,7 +106,7 @@ export async function waitForPendingAutoIndex(vKey?: string): Promise<void> {
 }
 
 export async function autoIndexTranscript(options: AutoIndexOptions): Promise<AutoIndexResult> {
-  const { video, title, url, transcript, force } = options;
+  const { video, title, url, transcript, force, trigger } = options;
   const vKey = makeVideoKey(video.tid, video.vid);
 
   // 1. Guard against translating transcripts
@@ -127,14 +130,18 @@ export async function autoIndexTranscript(options: AutoIndexOptions): Promise<Au
   }
 
   // 3. Read current settings (durable order: after transcript save)
-  const settings = await getSettings();
-  if (!settings?.knowledgeBase?.autoIndex) {
-    return {
-      ok: true,
-      status: 'skipped',
-      videoKey: vKey,
-      reason: 'disabled',
-    };
+  // Only normal/default trigger reads/respects settings.knowledgeBase.autoIndex;
+  // project-membership skips that settings check completely.
+  if (trigger !== 'project-membership') {
+    const settings = await getSettings();
+    if (!settings?.knowledgeBase?.autoIndex) {
+      return {
+        ok: true,
+        status: 'skipped',
+        videoKey: vKey,
+        reason: 'disabled',
+      };
+    }
   }
 
   const source = await getSourceByVideo(video);

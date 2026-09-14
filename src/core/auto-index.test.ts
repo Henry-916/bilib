@@ -139,4 +139,126 @@ describe('membership-aware auto-index', () => {
     expect(result.status).toBe('failed');
     expect(recordSourceKnowledgeFailureMock).toHaveBeenCalledWith(source, expect.any(Error), 'version:1');
   });
+
+  describe('semantic triggers and autoIndex setting bypass', () => {
+    it('skips when autoIndex is disabled and trigger is default or transcript-persisted', async () => {
+      getSettingsMock.mockResolvedValue({ knowledgeBase: { autoIndex: false } });
+
+      // Default trigger (undefined)
+      const defaultResult = await autoIndexTranscript({
+        video: source.video!,
+        title: source.title,
+        url: source.url,
+        transcript,
+      });
+      expect(defaultResult).toMatchObject({ status: 'skipped', reason: 'disabled' });
+
+      // Explicit transcript-persisted trigger
+      const persistedResult = await autoIndexTranscript({
+        video: source.video!,
+        title: source.title,
+        url: source.url,
+        transcript,
+        trigger: 'transcript-persisted',
+      });
+      expect(persistedResult).toMatchObject({ status: 'skipped', reason: 'disabled' });
+
+      expect(getSourceByVideoMock).not.toHaveBeenCalled();
+      expect(indexSourceTranscriptMock).not.toHaveBeenCalled();
+    });
+
+    it('indexes member source when autoIndex is disabled if trigger is project-membership', async () => {
+      getSettingsMock.mockResolvedValue({ knowledgeBase: { autoIndex: false } });
+      getSourceByVideoMock.mockResolvedValue(source);
+      hasSourceMembershipMock.mockResolvedValue(true);
+      indexSourceTranscriptMock.mockResolvedValueOnce(indexedDocument);
+
+      const result = await autoIndexTranscript({
+        video: source.video!,
+        title: source.title,
+        url: source.url,
+        transcript,
+        trigger: 'project-membership',
+      });
+
+      expect(result).toMatchObject({ status: 'indexed', videoKey: 'youtube:auto-index-video' });
+      expect(getSettingsMock).not.toHaveBeenCalled();
+      expect(indexSourceTranscriptMock).toHaveBeenCalledOnce();
+      expect(indexSourceTranscriptMock).toHaveBeenCalledWith(source, transcript, {
+        transcriptVersion: 'version:1',
+      });
+    });
+
+    it('preserves same-version dedupe with project-membership trigger and does not re-index', async () => {
+      getSettingsMock.mockResolvedValue({ knowledgeBase: { autoIndex: false } });
+      getSourceByVideoMock.mockResolvedValue(source);
+      hasSourceMembershipMock.mockResolvedValue(true);
+      getKnowledgeDocumentMock.mockResolvedValueOnce(indexedDocument);
+
+      const result = await autoIndexTranscript({
+        video: source.video!,
+        title: source.title,
+        url: source.url,
+        transcript,
+        trigger: 'project-membership',
+      });
+
+      expect(result).toMatchObject({
+        ok: true,
+        status: 'skipped',
+        reason: 'already-indexed',
+        document: indexedDocument,
+      });
+      expect(indexSourceTranscriptMock).not.toHaveBeenCalled();
+    });
+
+    it('project-membership trigger still respects translated, empty cues, and membership guards', async () => {
+      // 1. Guard against translated transcript
+      const translatedTranscript: Transcript = { ...transcript, source: 'translated' };
+      const translatedResult = await autoIndexTranscript({
+        video: source.video!,
+        title: source.title,
+        url: source.url,
+        transcript: translatedTranscript,
+        trigger: 'project-membership',
+      });
+      expect(translatedResult).toMatchObject({ status: 'skipped', reason: 'translation' });
+
+      // 2. Guard against empty cues
+      const emptyCuesTranscript: Transcript = { ...transcript, cues: [] };
+      const emptyResult = await autoIndexTranscript({
+        video: source.video!,
+        title: source.title,
+        url: source.url,
+        transcript: emptyCuesTranscript,
+        trigger: 'project-membership',
+      });
+      expect(emptyResult).toMatchObject({ status: 'skipped', reason: 'empty-cues' });
+
+      // 3. Guard against missing source
+      getSourceByVideoMock.mockResolvedValueOnce(null);
+      const missingSourceResult = await autoIndexTranscript({
+        video: source.video!,
+        title: source.title,
+        url: source.url,
+        transcript,
+        trigger: 'project-membership',
+      });
+      expect(missingSourceResult).toMatchObject({ status: 'skipped', reason: 'source-not-found' });
+
+      // 4. Guard against non-member source
+      getSourceByVideoMock.mockResolvedValueOnce(source);
+      hasSourceMembershipMock.mockResolvedValueOnce(false);
+      const nonMemberResult = await autoIndexTranscript({
+        video: source.video!,
+        title: source.title,
+        url: source.url,
+        transcript,
+        trigger: 'project-membership',
+      });
+      expect(nonMemberResult).toMatchObject({ status: 'skipped', reason: 'source-not-in-project' });
+
+      expect(indexSourceTranscriptMock).not.toHaveBeenCalled();
+    });
+  });
 });

@@ -19,6 +19,7 @@ import {
 } from '@/core/messaging';
 import {
   getSettings,
+  loadOriginalTranscript,
   loadTranscript,
   loadVideoInfo,
   saveTranscript,
@@ -67,8 +68,9 @@ import type { AsrMediaEventMessage, AsrSliceMessage } from '@/asr/protocol';
 import * as mcp from '@/mcp/client';
 import { CALLBACK_PATH, completeAuthorize } from '@/mcp/oauth';
 import type { ChatMessage, ToolSchema } from '@/llm/openai-compat';
+import type { Source } from '@/core/domain';
 import type { MessageReference } from '@/core/references';
-import type { Tid, VideoInfo } from '@/core/transcript';
+import type { Tid, Transcript, VideoInfo, VideoRef } from '@/core/transcript';
 
 /**
  * Service worker: message router, capture orchestrator, and agent host.
@@ -209,6 +211,61 @@ function requireVideoInfo(value: unknown): VideoInfo {
     throw new Error('Invalid or incomplete VideoInfo');
   }
   return value;
+}
+
+function isUsableOriginalTranscript(
+  transcript: Transcript | null | undefined,
+  expectedVideo: VideoRef,
+): transcript is Transcript {
+  return Boolean(
+    transcript &&
+      transcript.tid === expectedVideo.tid &&
+      transcript.vid === expectedVideo.vid &&
+      transcript.source !== 'translated' &&
+      Array.isArray(transcript.cues) &&
+      transcript.cues.length > 0,
+  );
+}
+
+async function indexExistingTranscriptForSourceBestEffort(source: Source): Promise<void> {
+  try {
+    if (!source.video) return;
+    const videoRef: VideoRef = { tid: source.video.tid, vid: source.video.vid };
+
+    let transcript: Transcript | null = null;
+    try {
+      transcript = await loadOriginalTranscript(videoRef.tid, videoRef.vid);
+    } catch (loadErr) {
+      console.warn('[vsub] loadOriginalTranscript failed for membership index', loadErr);
+    }
+
+    if (!isUsableOriginalTranscript(transcript, videoRef)) {
+      try {
+        transcript = await loadTranscriptFromDB(videoRef, undefined, undefined, 'original');
+      } catch (dbErr) {
+        console.warn('[vsub] loadTranscriptFromDB failed for membership index', dbErr);
+        transcript = null;
+      }
+    }
+
+    if (!isUsableOriginalTranscript(transcript, videoRef)) {
+      return;
+    }
+
+    const outcome = await autoIndexTranscript({
+      video: videoRef,
+      title: source.title,
+      url: source.url,
+      transcript,
+      trigger: 'project-membership',
+    });
+
+    if (!outcome.ok) {
+      console.warn('[vsub] auto-index on project membership failed', outcome.error ?? outcome.reason ?? outcome.status);
+    }
+  } catch (error: unknown) {
+    console.error('[vsub] auto-index on project membership failed', error);
+  }
 }
 
 export async function handleMessage(
@@ -520,6 +577,7 @@ export async function handleMessage(
         title: video.title,
         url: video.url,
       });
+      await indexExistingTranscriptForSourceBestEffort(result.source);
       return result.project;
     }
 
@@ -543,7 +601,9 @@ export async function handleMessage(
 
     case 'ADD_VIDEO_TO_PROJECT': {
       const video = requireVideoInfo(message.video);
-      return sourceRepository.addVideoToProject(message.projectId, video);
+      const source = await sourceRepository.addVideoToProject(message.projectId, video);
+      await indexExistingTranscriptForSourceBestEffort(source);
+      return source;
     }
 
     case 'REMOVE_SOURCE_FROM_PROJECT': {

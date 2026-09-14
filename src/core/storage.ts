@@ -369,6 +369,39 @@ export async function loadTranscript(
   });
 }
 
+/**
+ * Load the newest original (non-translated) transcript for a video from chrome.storage.local.
+ *
+ * Uses the repaired durable storage index/payloads to select the newest valid transcript
+ * whose `source !== 'translated'`. Maintains storage serialization and repair semantics.
+ */
+export async function loadOriginalTranscript(
+  tid: Tid,
+  vid: string,
+): Promise<Transcript | null> {
+  return enqueueTranscript(async () => {
+    const { canonicalIndex, validPayloads } = await internalRepairTranscriptIndex();
+    const prefix = `${TRANSCRIPT_PREFIX}${videoKey(tid, vid)}:`;
+    const candidates = [...canonicalIndex].reverse().filter((candidate) => candidate.startsWith(prefix));
+
+    for (const key of candidates) {
+      const transcript = validPayloads.get(key);
+      if (
+        transcript &&
+        transcript.tid === tid &&
+        transcript.vid === vid &&
+        key === transcriptKey(transcript.tid, transcript.vid, transcript.lang) &&
+        transcript.source !== 'translated' &&
+        Array.isArray(transcript.cues) &&
+        transcript.cues.length > 0
+      ) {
+        return transcript;
+      }
+    }
+    return null;
+  });
+}
+
 export async function saveVideoInfo(info: VideoInfo): Promise<void> {
   await chrome.storage.local.set({
     [`${VIDEO_PREFIX}${videoKey(info.tid, info.vid)}`]: info,
