@@ -1,0 +1,711 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Source } from '@/core/domain';
+import { send, type Conversation, type Theme } from '@/core/messaging';
+import { useConversations } from '@/entrypoints/sidepanel/useConversations';
+import { useProjects, type Project } from '@/entrypoints/sidepanel/useProjects';
+import { useTheme } from '@/ui/useTheme';
+import {
+  AlertCircleIcon,
+  ClockIcon,
+  ExternalLinkIcon,
+  FolderIcon,
+  LayersIcon,
+  MessageSquareIcon,
+  MoonIcon,
+  PlusIcon,
+  RefreshIcon,
+  SunIcon,
+  SystemIcon,
+  VideoIcon,
+} from './icons';
+
+export type NavSelection =
+  | { type: 'project'; id: string }
+  | { type: 'conversation'; id: string }
+  | null;
+
+export function formatDate(timestamp?: number): string {
+  if (!timestamp) return '未知时间';
+  try {
+    return new Date(timestamp).toLocaleString('zh-CN', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return new Date(timestamp).toLocaleString();
+  }
+}
+
+const THEME_CYCLE: Record<Theme, Theme> = { system: 'light', light: 'dark', dark: 'system' };
+const THEME_LABEL: Record<Theme, string> = { system: '跟随系统', light: '浅色', dark: '深色' };
+
+function ThemeToggle({ theme, onChange }: { theme: Theme; onChange: (next: Theme) => void }) {
+  return (
+    <button
+      type="button"
+      className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+      title={`主题：${THEME_LABEL[theme]}，点击切换`}
+      aria-label={`主题：${THEME_LABEL[theme]}`}
+      onClick={() => onChange(THEME_CYCLE[theme])}
+    >
+      {theme === 'light' ? (
+        <SunIcon className="h-4 w-4" />
+      ) : theme === 'dark' ? (
+        <MoonIcon className="h-4 w-4" />
+      ) : (
+        <SystemIcon className="h-4 w-4" />
+      )}
+    </button>
+  );
+}
+
+export function Workspace() {
+  const [theme, setTheme] = useTheme();
+
+  // Pure no-current-video context
+  const projects = useProjects(null);
+  const conversations = useConversations(null, { saveHistory: true });
+
+  const [navSelection, setNavSelection] = useState<NavSelection>(null);
+
+  // Selected project sources state guarded with generation tracking
+  const [sources, setSources] = useState<Source[]>([]);
+  const [loadingSources, setLoadingSources] = useState(false);
+  const [sourcesError, setSourcesError] = useState<string | null>(null);
+  const sourceReqGenRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  // Optimistic fallback for freshly created project conversation detail
+  const [optimisticConversation, setOptimisticConversation] = useState<Conversation | null>(null);
+
+  // Creating project conversation state
+  const [isCreatingConv, setIsCreatingConv] = useState(false);
+  const [createConvError, setCreateConvError] = useState<string | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      sourceReqGenRef.current += 1;
+    };
+  }, []);
+
+  const selectedProject =
+    navSelection?.type === 'project'
+      ? projects.projects.find((p) => p.id === navSelection.id) ?? null
+      : null;
+
+  const selectedConversation =
+    navSelection?.type === 'conversation'
+      ? (conversations.conversations.find((c) => c.id === navSelection.id) ??
+         (optimisticConversation?.id === navSelection.id ? optimisticConversation : null))
+      : null;
+
+  // Load sources for a project with stale-response and unmount guards
+  const loadProjectSources = useCallback(async (projectId: string) => {
+    const currentGen = ++sourceReqGenRef.current;
+    setLoadingSources(true);
+    setSourcesError(null);
+    try {
+      const list = await send({ type: 'GET_PROJECT_SOURCES', projectId });
+      if (!isMountedRef.current || currentGen !== sourceReqGenRef.current) return;
+      setSources(list);
+    } catch (err) {
+      if (!isMountedRef.current || currentGen !== sourceReqGenRef.current) return;
+      setSourcesError(err instanceof Error ? err.message : String(err));
+      setSources([]);
+    } finally {
+      if (isMountedRef.current && currentGen === sourceReqGenRef.current) {
+        setLoadingSources(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (selectedProject) {
+      void loadProjectSources(selectedProject.id);
+    } else {
+      sourceReqGenRef.current += 1;
+      setSources([]);
+      setSourcesError(null);
+      setLoadingSources(false);
+    }
+  }, [selectedProject?.id, loadProjectSources]);
+
+  // Create single project-scoped durable conversation via atomic CREATE_CONVERSATION
+  const handleCreateProjectConversation = async (project: Project) => {
+    if (isCreatingConv) return;
+    setIsCreatingConv(true);
+    setCreateConvError(null);
+    try {
+      const title = `${project.name} 会话`;
+      // Atomic request: video is deliberately omitted (no-video), projectIds is provided upfront
+      const created = await send({
+        type: 'CREATE_CONVERSATION',
+        title,
+        projectIds: [project.id],
+      });
+      if (!created || !created.id) {
+        throw new Error('创建会话失败，未返回有效会话记录。');
+      }
+      setOptimisticConversation(created);
+      await conversations.refresh();
+      conversations.select(created.id);
+      setNavSelection({ type: 'conversation', id: created.id });
+    } catch (err) {
+      setCreateConvError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsCreatingConv(false);
+    }
+  };
+
+  return (
+    <div className="flex h-screen flex-col bg-white text-neutral-900 antialiased dark:bg-neutral-900 dark:text-neutral-100">
+      {/* Workspace Top Bar */}
+      <header className="flex h-14 shrink-0 items-center justify-between border-b border-neutral-200/80 px-4 md:px-6 dark:border-neutral-800">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white shadow-sm">
+            <LayersIcon className="h-4 w-4" />
+          </div>
+          <div className="flex items-baseline gap-2">
+            <h1 className="text-sm font-semibold tracking-tight text-neutral-900 dark:text-neutral-100">
+              vSub 工作区
+            </h1>
+            <span className="hidden text-xs text-neutral-400 sm:inline dark:text-neutral-500">
+              项目与会话管理
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <ThemeToggle theme={theme} onChange={setTheme} />
+          {typeof chrome !== 'undefined' && chrome.runtime?.openOptionsPage && (
+            <button
+              type="button"
+              onClick={() => void chrome.runtime.openOptionsPage()}
+              className="rounded-lg border border-neutral-200 px-2.5 py-1 text-xs font-medium text-neutral-600 transition hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+            >
+              设置
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Two-Column Desktop-Responsive Layout */}
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        {/* Left Navigation Sidebar */}
+        <aside className="flex w-full shrink-0 flex-col border-b border-neutral-200/80 bg-neutral-50/50 md:w-80 md:min-w-[280px] md:max-w-xs md:border-b-0 md:border-r dark:border-neutral-800 dark:bg-neutral-900/60">
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3 space-y-5">
+            {/* Projects List Section */}
+            <section data-testid="nav-projects-section">
+              <div className="mb-2 flex items-center justify-between px-2 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold text-neutral-700 dark:text-neutral-300">
+                  <FolderIcon className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>知识库项目</span>
+                  <span className="rounded-full bg-neutral-200/70 px-1.5 py-0.2 text-[10px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
+                    {projects.projects.length}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void projects.refresh()}
+                  disabled={projects.loading}
+                  className="rounded p-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                  title="刷新项目列表"
+                  aria-label="刷新项目列表"
+                >
+                  <RefreshIcon
+                    className={`h-3.5 w-3.5 ${projects.loading ? 'animate-spin' : ''}`}
+                  />
+                </button>
+              </div>
+
+              {projects.error && (
+                <div
+                  role="alert"
+                  className="mb-2 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                >
+                  <p className="font-medium">加载项目失败</p>
+                  <p className="mt-0.5 text-[11px] break-words">{projects.error}</p>
+                </div>
+              )}
+
+              {projects.loading && projects.projects.length === 0 ? (
+                <div className="py-4 text-center text-xs text-neutral-400 dark:text-neutral-500">
+                  正在加载项目…
+                </div>
+              ) : projects.projects.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-neutral-200 p-4 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500">
+                  暂无知识库项目
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  {projects.projects.map((project) => {
+                    const isSelected =
+                      navSelection?.type === 'project' && navSelection.id === project.id;
+                    return (
+                      <button
+                        key={project.id}
+                        type="button"
+                        data-testid={`project-nav-item-${project.id}`}
+                        onClick={() => setNavSelection({ type: 'project', id: project.id })}
+                        className={`group flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-all ${
+                          isSelected
+                            ? 'bg-blue-50 text-blue-900 shadow-xs ring-1 ring-blue-500/20 dark:bg-blue-950/40 dark:text-blue-200 dark:ring-blue-400/20'
+                            : 'text-neutral-700 hover:bg-neutral-200/50 dark:text-neutral-300 dark:hover:bg-neutral-800/60'
+                        }`}
+                      >
+                        <FolderIcon
+                          className={`mt-0.5 h-4 w-4 shrink-0 transition-colors ${
+                            isSelected
+                              ? 'text-blue-600 dark:text-blue-400'
+                              : 'text-neutral-400 group-hover:text-neutral-600 dark:text-neutral-500 dark:group-hover:text-neutral-300'
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-medium leading-snug">
+                            {project.name}
+                          </div>
+                          {project.description && (
+                            <div className="mt-0.5 truncate text-[11px] text-neutral-400 dark:text-neutral-500">
+                              {project.description}
+                            </div>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* Conversations List Section */}
+            <section data-testid="nav-conversations-section">
+              <div className="mb-2 flex items-center justify-between px-2 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold text-neutral-700 dark:text-neutral-300">
+                  <MessageSquareIcon className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400" />
+                  <span>会话记录</span>
+                  <span className="rounded-full bg-neutral-200/70 px-1.5 py-0.2 text-[10px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
+                    {conversations.conversations.length}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void conversations.refresh()}
+                  disabled={conversations.loading}
+                  className="rounded p-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                  title="刷新会话列表"
+                  aria-label="刷新会话列表"
+                >
+                  <RefreshIcon
+                    className={`h-3.5 w-3.5 ${conversations.loading ? 'animate-spin' : ''}`}
+                  />
+                </button>
+              </div>
+
+              {conversations.loading && conversations.conversations.length === 0 ? (
+                <div className="py-4 text-center text-xs text-neutral-400 dark:text-neutral-500">
+                  正在加载会话…
+                </div>
+              ) : conversations.conversations.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-neutral-200 p-4 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500">
+                  暂无持久化会话
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  {conversations.conversations.map((conv) => {
+                    const isSelected =
+                      navSelection?.type === 'conversation' && navSelection.id === conv.id;
+                    const hasProjectScope =
+                      Array.isArray(conv.projectIds) && conv.projectIds.length > 0;
+                    return (
+                      <button
+                        key={conv.id}
+                        type="button"
+                        data-testid={`conversation-nav-item-${conv.id}`}
+                        onClick={() => {
+                          conversations.select(conv.id);
+                          setNavSelection({ type: 'conversation', id: conv.id });
+                        }}
+                        className={`group flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-all ${
+                          isSelected
+                            ? 'bg-purple-50 text-purple-900 shadow-xs ring-1 ring-purple-500/20 dark:bg-purple-950/40 dark:text-purple-200 dark:ring-purple-400/20'
+                            : 'text-neutral-700 hover:bg-neutral-200/50 dark:text-neutral-300 dark:hover:bg-neutral-800/60'
+                        }`}
+                      >
+                        <MessageSquareIcon
+                          className={`mt-0.5 h-4 w-4 shrink-0 transition-colors ${
+                            isSelected
+                              ? 'text-purple-600 dark:text-purple-400'
+                              : 'text-neutral-400 group-hover:text-neutral-600 dark:text-neutral-500 dark:group-hover:text-neutral-300'
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-medium leading-snug">
+                            {conv.title || '未命名会话'}
+                          </div>
+                          <div className="mt-1 flex items-center gap-1.5 text-[10px] text-neutral-400 dark:text-neutral-500">
+                            {hasProjectScope && (
+                              <span className="rounded bg-blue-100 px-1 py-0.2 font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                                项目关联 ({conv.projectIds.length})
+                              </span>
+                            )}
+                            {conv.video && (
+                              <span className="rounded bg-neutral-100 px-1 py-0.2 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
+                                视频会话
+                              </span>
+                            )}
+                            <span className="truncate">{formatDate(conv.updatedAt)}</span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        </aside>
+
+        {/* Right Detail Pane */}
+        <main
+          className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-white p-6 md:p-8 dark:bg-neutral-900"
+          data-testid="workspace-detail-pane"
+        >
+          {selectedProject ? (
+            <ProjectDetail
+              project={selectedProject}
+              sources={sources}
+              loadingSources={loadingSources}
+              sourcesError={sourcesError}
+              onRefreshSources={() => void loadProjectSources(selectedProject.id)}
+              onCreateConversation={() => void handleCreateProjectConversation(selectedProject)}
+              isCreatingConv={isCreatingConv}
+              createConvError={createConvError}
+            />
+          ) : selectedConversation ? (
+            <ConversationDetail
+              conversation={selectedConversation}
+              allProjects={projects.projects}
+            />
+          ) : (
+            <EmptyDetailPlaceholder />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+/* ----------------------------------------------------------------- Project Detail */
+
+function ProjectDetail({
+  project,
+  sources,
+  loadingSources,
+  sourcesError,
+  onRefreshSources,
+  onCreateConversation,
+  isCreatingConv,
+  createConvError,
+}: {
+  project: Project;
+  sources: Source[];
+  loadingSources: boolean;
+  sourcesError: string | null;
+  onRefreshSources: () => void;
+  onCreateConversation: () => void;
+  isCreatingConv: boolean;
+  createConvError: string | null;
+}) {
+  return (
+    <div className="max-w-4xl space-y-6" data-testid="project-detail">
+      {/* Project Header */}
+      <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/50 p-5 dark:border-neutral-800 dark:bg-neutral-800/40">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <span className="rounded-md bg-blue-100 p-1.5 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
+                <FolderIcon className="h-5 w-5" />
+              </span>
+              <h2 className="truncate text-lg font-bold text-neutral-900 dark:text-neutral-100">
+                {project.name}
+              </h2>
+            </div>
+            {project.description ? (
+              <p className="mt-2 text-xs text-neutral-600 dark:text-neutral-400">
+                {project.description}
+              </p>
+            ) : (
+              <p className="mt-2 text-xs italic text-neutral-400 dark:text-neutral-500">
+                暂无项目描述
+              </p>
+            )}
+            <div className="mt-4 flex flex-wrap items-center gap-4 text-[11px] text-neutral-400 dark:text-neutral-500">
+              <span className="font-mono">ID: {project.id}</span>
+              <span>创建时间: {formatDate(project.createdAt)}</span>
+              <span>更新时间: {formatDate(project.updatedAt)}</span>
+            </div>
+          </div>
+
+          {/* Project Action Button */}
+          <div className="shrink-0">
+            <button
+              type="button"
+              data-testid="create-project-conversation-btn"
+              onClick={onCreateConversation}
+              disabled={isCreatingConv}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white shadow-xs transition-all hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500"
+              title="为此知识库项目新建一个专有会话"
+            >
+              <PlusIcon className="h-4 w-4" />
+              <span>{isCreatingConv ? '正在创建会话…' : '新建项目会话'}</span>
+            </button>
+          </div>
+        </div>
+
+        {createConvError && (
+          <div
+            role="alert"
+            className="mt-3 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+          >
+            <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
+            <span>{createConvError}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Sources List Section */}
+      <div className="space-y-3" data-testid="project-sources-section">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <VideoIcon className="h-4 w-4 text-neutral-500 dark:text-neutral-400" />
+            <h3 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">
+              关联来源视频
+            </h3>
+            <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
+              {sources.length}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onRefreshSources}
+            disabled={loadingSources}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-neutral-500 transition hover:bg-neutral-100 hover:text-neutral-700 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+            title="刷新来源列表"
+          >
+            <RefreshIcon className={`h-3.5 w-3.5 ${loadingSources ? 'animate-spin' : ''}`} />
+            <span>刷新</span>
+          </button>
+        </div>
+
+        {sourcesError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+          >
+            <AlertCircleIcon className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />
+            <div>
+              <p className="font-semibold">加载来源失败</p>
+              <p className="mt-0.5 break-words">{sourcesError}</p>
+            </div>
+          </div>
+        )}
+
+        {loadingSources && sources.length === 0 ? (
+          <div className="rounded-xl border border-neutral-200/80 p-8 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500">
+            正在读取该项目的知识来源…
+          </div>
+        ) : sources.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-neutral-200/80 p-8 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500">
+            <VideoIcon className="mx-auto mb-2 h-8 w-8 text-neutral-300 dark:text-neutral-600" />
+            <p className="font-medium text-neutral-600 dark:text-neutral-400">暂无关联的来源视频</p>
+            <p className="mt-1 text-[11px]">可在侧边栏中将当前浏览的视频加入此项目。</p>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {sources.map((source) => (
+              <div
+                key={source.id}
+                data-testid={`source-item-${source.id}`}
+                className="flex flex-col gap-2 rounded-xl border border-neutral-200/70 bg-neutral-50/40 p-3.5 transition hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-800/30 dark:hover:border-neutral-700 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center gap-1.5">
+                    {source.url ? (
+                      <a
+                        href={source.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid="source-url-link"
+                        className="group inline-flex min-w-0 items-center gap-1 text-xs font-semibold text-neutral-800 hover:text-blue-600 dark:text-neutral-200 dark:hover:text-blue-400"
+                        title={source.title || source.url}
+                      >
+                        <span className="truncate underline-offset-2 group-hover:underline">
+                          {source.title || source.url}
+                        </span>
+                        <ExternalLinkIcon className="h-3 w-3 shrink-0 opacity-60 transition-opacity group-hover:opacity-100" />
+                      </a>
+                    ) : (
+                      <span className="truncate text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                        {source.title || '未知来源'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5 font-mono text-[11px] text-neutral-400 dark:text-neutral-500">
+                    <span className="truncate">{source.canonicalKey}</span>
+                    {source.video && (
+                      <span className="rounded bg-neutral-200/60 px-1 py-0.2 text-[10px] text-neutral-600 dark:bg-neutral-700/60 dark:text-neutral-300">
+                        {source.video.tid} : {source.video.vid}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-3 text-right text-[11px] text-neutral-400 dark:text-neutral-500 sm:flex-col sm:items-end sm:gap-1">
+                  <span className="inline-flex items-center gap-1">
+                    <ClockIcon className="h-3 w-3" />
+                    <span>{formatDate(source.createdAt)}</span>
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ----------------------------------------------------------------- Conversation Detail */
+
+function ConversationDetail({
+  conversation,
+  allProjects,
+}: {
+  conversation: Conversation;
+  allProjects: Project[];
+}) {
+  const scopedProjectNames = conversation.projectIds
+    .map((pid) => allProjects.find((p) => p.id === pid)?.name ?? pid)
+    .filter(Boolean);
+
+  return (
+    <div className="max-w-4xl space-y-6" data-testid="conversation-detail">
+      {/* Header */}
+      <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/50 p-5 dark:border-neutral-800 dark:bg-neutral-800/40">
+        <div className="flex items-center gap-2.5">
+          <span className="rounded-md bg-purple-100 p-1.5 text-purple-600 dark:bg-purple-950/60 dark:text-purple-400">
+            <MessageSquareIcon className="h-5 w-5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <h2 className="truncate text-lg font-bold text-neutral-900 dark:text-neutral-100">
+              {conversation.title || '未命名会话'}
+            </h2>
+            <div className="mt-1 font-mono text-xs text-neutral-400 dark:text-neutral-500">
+              ID: {conversation.id}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Metadata Grid */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div className="rounded-xl border border-neutral-200/70 p-4 dark:border-neutral-800">
+          <div className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
+            知识项目范围
+          </div>
+          <div className="mt-1.5">
+            {scopedProjectNames.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {scopedProjectNames.map((name, idx) => (
+                  <span
+                    key={idx}
+                    className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                  >
+                    <FolderIcon className="h-3 w-3" />
+                    <span>{name}</span>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <span className="text-xs text-neutral-500 dark:text-neutral-400">未关联知识项目</span>
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-neutral-200/70 p-4 dark:border-neutral-800">
+          <div className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
+            关联视频
+          </div>
+          <div className="mt-1.5 text-xs font-mono text-neutral-700 dark:text-neutral-300">
+            {conversation.video ? (
+              <span className="inline-flex items-center gap-1.5 rounded-md bg-neutral-100 px-2 py-0.5 dark:bg-neutral-800">
+                <VideoIcon className="h-3.5 w-3.5 text-neutral-500" />
+                <span>
+                  {conversation.video.tid}:{conversation.video.vid}
+                </span>
+              </span>
+            ) : (
+              <span className="text-neutral-500 dark:text-neutral-400">无视频关联 (独立会话)</span>
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-neutral-200/70 p-4 dark:border-neutral-800">
+          <div className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
+            会话状态
+          </div>
+          <div className="mt-1.5 flex items-center gap-2">
+            <span
+              className={`inline-block h-2 w-2 rounded-full ${
+                conversation.status === 'active' ? 'bg-emerald-500' : 'bg-neutral-400'
+              }`}
+            />
+            <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
+              {conversation.status === 'active'
+                ? '活跃'
+                : conversation.status === 'archived'
+                  ? '已归档'
+                  : '已删除'}
+            </span>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-neutral-200/70 p-4 dark:border-neutral-800">
+          <div className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
+            时间记录
+          </div>
+          <div className="mt-1.5 space-y-0.5 text-xs text-neutral-600 dark:text-neutral-400">
+            <div>创建: {formatDate(conversation.createdAt)}</div>
+            <div>最近更新: {formatDate(conversation.updatedAt)}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ----------------------------------------------------------------- Empty Placeholder */
+
+function EmptyDetailPlaceholder() {
+  return (
+    <div
+      className="flex h-full flex-col items-center justify-center p-8 text-center"
+      data-testid="empty-detail-placeholder"
+    >
+      <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-neutral-100 text-neutral-400 dark:bg-neutral-800 dark:text-neutral-500">
+        <LayersIcon className="h-8 w-8" />
+      </div>
+      <h3 className="mt-4 text-sm font-semibold text-neutral-800 dark:text-neutral-200">
+        欢迎使用工作区
+      </h3>
+      <p className="mt-1.5 max-w-sm text-xs text-neutral-400 dark:text-neutral-500">
+        请从左侧导航选择一个知识库项目查看其来源视频与发起会话，或选择一条历史会话查看基本信息。
+      </p>
+    </div>
+  );
+}
