@@ -664,6 +664,7 @@ describe('useProjects hook', () => {
     // Assert: membership IDs are immediately empty synchronously with session invalidation, before B settles!
     expect(hook.current.memberProjectIds.size).toBe(0);
     expect(hook.current.memberProjectIds.has('p1')).toBe(false);
+    expect(hook.current.loadingMemberships).toBe(true);
 
     // 4. Later when Video B settles
     await act(async () => {
@@ -673,6 +674,53 @@ describe('useProjects hook', () => {
 
     expect(hook.current.memberProjectIds.has('p2')).toBe(true);
     expect(hook.current.memberProjectIds.has('p1')).toBe(false);
+    expect(hook.current.loadingMemberships).toBe(false);
+  });
+
+  it('synchronously initializes loadingMemberships to true on mount when video is present and enabled/open', () => {
+    let initialLoading: boolean | undefined;
+    let initialMemberCount: number | undefined;
+
+    function Probe() {
+      const res = useProjects(mockVideoA, { enabled: true, isOpen: true });
+      if (initialLoading === undefined) {
+        initialLoading = res.loadingMemberships;
+        initialMemberCount = res.memberProjectIds.size;
+      }
+      return null;
+    }
+
+    act(() => {
+      create(<Probe />);
+    });
+
+    expect(initialLoading).toBe(true);
+    expect(initialMemberCount).toBe(0);
+  });
+
+  it('initializes loadingMemberships to false on mount when video is null or disabled/closed', () => {
+    let noVideoLoading: boolean | undefined;
+    let disabledLoading: boolean | undefined;
+
+    function ProbeNoVideo() {
+      const res = useProjects(null, { enabled: true, isOpen: true });
+      noVideoLoading = res.loadingMemberships;
+      return null;
+    }
+
+    function ProbeDisabled() {
+      const res = useProjects(mockVideoA, { enabled: false, isOpen: false });
+      disabledLoading = res.loadingMemberships;
+      return null;
+    }
+
+    act(() => {
+      create(<ProbeNoVideo />);
+      create(<ProbeDisabled />);
+    });
+
+    expect(noVideoLoading).toBe(false);
+    expect(disabledLoading).toBe(false);
   });
 
   it('(2) A has membership -> switch B -> B membership request rejects -> IDs stay empty and A membership never returns', async () => {

@@ -56,25 +56,26 @@ export function useProjects(
     [video?.tid, video?.vid],
   );
   const currentVideoKey = stableVideo ? makeVideoKey(stableVideo) : null;
-  const sessionKey = `${isOpen ? 'open' : 'closed'}:${currentVideoKey ?? ''}`;
+  const sessionKey = `${isOpen ? 'open' : 'closed'}:${enabled ? 'enabled' : 'disabled'}:${currentVideoKey ?? ''}`;
+  const shouldLoadMemberships = Boolean(enabled && isOpen && currentVideoKey);
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [memberProjectIds, setMemberProjectIds] = useState<Set<string>>(() => new Set());
   const [loadingProjects, setLoadingProjects] = useState(false);
-  const [loadingMemberships, setLoadingMemberships] = useState(false);
+  const [loadingMemberships, setLoadingMemberships] = useState(shouldLoadMemberships);
   const [actionLoadingProjectId, setActionLoadingProjectId] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Synchronous session invalidation during render:
-  // When video identity or isOpen changes, immediately clear membership IDs and transient loading/error states
+  // When video identity, enabled, or isOpen changes, immediately clear membership IDs and transient loading/error states
   // so the consumer sees a clean slate before any new fetch settles or rejects.
   const [prevSessionKey, setPrevSessionKey] = useState(sessionKey);
   if (prevSessionKey !== sessionKey) {
     setPrevSessionKey(sessionKey);
     setMemberProjectIds(new Set());
     setLoadingProjects(false);
-    setLoadingMemberships(false);
+    setLoadingMemberships(shouldLoadMemberships);
     setActionLoadingProjectId(null);
     setIsCreating(false);
     setError(null);
@@ -161,6 +162,7 @@ export function useProjects(
     if (!enabled || !isOpen) return;
     if (!currentVideoKey || !stableVideo) {
       setMemberProjectIds(new Set());
+      setLoadingMemberships(false);
       return;
     }
     void fetchMemberships(currentVideoKey, video);

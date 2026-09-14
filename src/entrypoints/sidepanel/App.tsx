@@ -70,6 +70,7 @@ import {
   StopIcon,
   SunIcon,
   SystemIcon,
+  WorkspaceIcon,
   XIcon,
 } from './icons';
 
@@ -105,7 +106,14 @@ export function App() {
   const [showHistory, setShowHistory] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
   const [showScopeDrawer, setShowScopeDrawer] = useState(false);
-  const projects = useProjects(state.video, { enabled: showProjects, isOpen: showProjects });
+  const projects = useProjects(state.video);
+  const prevShowProjectsRef = useRef(showProjects);
+  useEffect(() => {
+    if (showProjects && !prevShowProjectsRef.current) {
+      void projects.refresh();
+    }
+    prevShowProjectsRef.current = showProjects;
+  }, [showProjects, projects.refresh]);
   const attempted = useRef<string | null>(null);
   const saveHistoryRef = useRef<boolean | null>(saveHistory);
   const storageSaveHistoryRef = useRef<boolean | undefined>(undefined);
@@ -412,6 +420,26 @@ export function App() {
     Array.isArray(conversations.activeConversation.projectIds) &&
     conversations.activeConversation.projectIds.length > 0;
 
+  const conversationProjectIds = conversations.activeConversation?.projectIds;
+  const hasScopeProjectIds = Array.isArray(conversationProjectIds) && conversationProjectIds.length > 0;
+
+  const isScopeProjectsPending =
+    hasScopeProjectIds &&
+    projects.loadingProjects &&
+    conversationProjectIds.some((id) => !projects.projects.some((p) => p.id === id));
+
+  const resolvedScopeProjects = useMemo(() => {
+    if (!hasScopeProjectIds) return [];
+    const projectMap = new Map(projects.projects.map((p) => [p.id, p]));
+    return conversationProjectIds.map((id) => {
+      const proj = projectMap.get(id);
+      return {
+        id,
+        name: proj ? proj.name : '已移除项目',
+      };
+    });
+  }, [conversationProjectIds, hasScopeProjectIds, projects.projects]);
+
   const sendChat = useCallback(
     (text: string, attachments?: ChatAttachment[]) => {
       if (hasVideo && tabId != null) {
@@ -479,6 +507,16 @@ export function App() {
             <button
               type="button"
               className="flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+              title="打开 Workspace"
+              aria-label="打开 Workspace"
+              data-testid="open-workspace-btn"
+              onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL('workspace.html') })}
+            >
+              <WorkspaceIcon className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
               title="打开设置"
               aria-label="打开设置"
               onClick={() => void chrome.runtime.openOptionsPage()}
@@ -487,6 +525,46 @@ export function App() {
             </button>
           </div>
         </div>
+
+        {hasVideo && (
+          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs" data-testid="current-video-projects">
+            <span className="text-[11px] text-neutral-400 dark:text-neutral-500">所属项目:</span>
+            {projects.loadingMemberships ||
+            (projects.loadingProjects &&
+              projects.memberProjectIds.size > 0 &&
+              Array.from(projects.memberProjectIds).some((id) => !projects.projects.some((p) => p.id === id))) ? (
+              <span
+                data-testid="video-projects-loading"
+                className="text-[11px] text-neutral-400 dark:text-neutral-500"
+              >
+                项目加载中…
+              </span>
+            ) : projects.memberProjectIds.size === 0 ? (
+              <span
+                data-testid="video-projects-unjoined"
+                className="text-[11px] text-neutral-400 dark:text-neutral-500"
+              >
+                未加入项目
+              </span>
+            ) : (
+              Array.from(projects.memberProjectIds).map((id) => {
+                const proj = projects.projects.find((p) => p.id === id);
+                const name = proj ? proj.name : '已移除项目';
+                return (
+                  <span
+                    key={id}
+                    data-testid="video-project-chip"
+                    className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-1.5 py-0.5 text-[11px] font-medium text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
+                    title={name}
+                  >
+                    <FolderIcon className="h-2.5 w-2.5 shrink-0 opacity-60" />
+                    <span className="truncate max-w-[120px]">{name}</span>
+                  </span>
+                );
+              })
+            )}
+          </div>
+        )}
 
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400">
           <span className="truncate">
@@ -655,6 +733,48 @@ export function App() {
               <span>新会话</span>
             </button>
           </div>
+        </div>
+      )}
+
+      {tab === 'chat' && (
+        <div
+          className="flex flex-wrap items-center gap-1.5 border-b border-neutral-100 bg-neutral-50/60 px-3 py-1 text-xs text-neutral-500 dark:border-neutral-800/60 dark:bg-neutral-900/40 dark:text-neutral-400"
+          data-testid="chat-context-area"
+        >
+          <span className="text-[11px] text-neutral-400 dark:text-neutral-500">上下文:</span>
+          {hasVideo && (
+            <span
+              data-testid="chat-context-video"
+              className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-1.5 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+              title={state.video?.title ?? '当前视频'}
+            >
+              <span>当前视频</span>
+            </span>
+          )}
+          {isScopeProjectsPending ? (
+            <span
+              data-testid="chat-context-scope-loading"
+              className="text-[11px] text-neutral-400 dark:text-neutral-500"
+            >
+              项目加载中…
+            </span>
+          ) : resolvedScopeProjects.length > 0 ? (
+            resolvedScopeProjects.map((p) => (
+              <span
+                key={p.id}
+                data-testid="chat-context-project-chip"
+                className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-1.5 py-0.5 text-[11px] font-medium text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
+                title={p.name}
+              >
+                <FolderIcon className="h-2.5 w-2.5 shrink-0 opacity-60" />
+                <span className="truncate max-w-[120px]">{p.name}</span>
+              </span>
+            ))
+          ) : !hasVideo ? (
+            <span data-testid="chat-context-empty" className="text-[11px] text-neutral-400 dark:text-neutral-500">
+              无上下文
+            </span>
+          ) : null}
         </div>
       )}
 

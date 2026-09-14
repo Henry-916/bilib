@@ -464,3 +464,23 @@ export function FolderPlusIcon({ className = 'w-3.5 h-3.5', ...props }: IconProp
     </svg>
   );
 }
+
+export function WorkspaceIcon({ className = 'w-3.5 h-3.5', ...props }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+      {...props}
+    >
+      <rect width="18" height="18" x="3" y="3" rx="2" />
+      <path d="M3 9h18" />
+      <path d="M9 21V9" />
+    </svg>
+  );
+}
