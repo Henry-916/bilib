@@ -359,6 +359,7 @@ function expectRevokedTerminal(
     {
       type: 'error',
       message: '知识范围已变更，本次回答已停止，请重新发送。',
+      code: 'turn-revoked',
       sessionId: expected.sessionId,
       turnId: expected.turnId,
     },
@@ -2490,6 +2491,24 @@ describe('background chat Port flow with real Agent and ReadableStream', () => {
     expect(serialized).not.toContain('evil:args');
     expect(serialized).not.toContain('evil:prose');
     expect(serialized).not.toContain('evil.test');
+
+    const refEvents = chat.events.filter((e) => e.type === 'references');
+    expect(refEvents).toHaveLength(1);
+    expect(refEvents[0]).toEqual({
+      type: 'references',
+      references: [refA],
+      sessionId: 'session-1',
+      turnId: 'turn-ref-search',
+    });
+    const doneIdx = chat.events.findIndex((e) => e.type === 'done');
+    const refIdx = chat.events.findIndex((e) => e.type === 'references');
+    expect(refIdx).toBeGreaterThanOrEqual(0);
+    expect(refIdx).toBeLessThan(doneIdx);
+
+    const refEventsJson = JSON.stringify(refEvents);
+    expect(refEventsJson).not.toContain('evil:args');
+    expect(refEventsJson).not.toContain('evil:prose');
+    expect(refEventsJson).not.toContain('evil.test');
   });
 
   it('persists the trusted get_knowledge_chunk reference from the scoped repository read', async () => {
@@ -2601,6 +2620,21 @@ describe('background chat Port flow with real Agent and ReadableStream', () => {
     expect(refs?.map((r) => r.id)).toEqual(['knowledge:chunk-a', 'knowledge:chunk-b', 'knowledge:chunk-c']);
     // First appearance wins: the second call's retitled chunk-b is dropped.
     expect(refs?.[1]?.title).toBe('B-first');
+
+    const liveRefEvents = chat.events.filter((e) => e.type === 'references');
+    expect(liveRefEvents).toHaveLength(2);
+    expect(liveRefEvents[0]).toEqual({
+      type: 'references',
+      references: [refA, refB],
+      sessionId: 'session-1',
+      turnId: 'turn-ref-dedupe',
+    });
+    expect(liveRefEvents[1]).toEqual({
+      type: 'references',
+      references: [refC],
+      sessionId: 'session-1',
+      turnId: 'turn-ref-dedupe',
+    });
   });
 
   it('persists no references for a turn whose only tool is a non-knowledge video tool', async () => {
@@ -2765,6 +2799,7 @@ describe('background chat Port flow with real Agent and ReadableStream', () => {
     expect(persistedMessageStore.filter((m) => m.turnId === 'turn-ref-revoked').map((m) => m.role)).toEqual(['user']);
     expect(persistedMessageStore.some((m) => m.references && m.references.length > 0)).toBe(false);
     expect(JSON.stringify(persistedMessageStore)).not.toContain('knowledge:chunk-a');
+    expect(chat.events.some((e) => e.type === 'references')).toBe(false);
     expectRevokedTerminal(chat.events, { sessionId: 'session-1', turnId: 'turn-ref-revoked' });
   });
 

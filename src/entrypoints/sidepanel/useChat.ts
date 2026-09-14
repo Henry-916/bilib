@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { MessageReference } from '@/core/references';
 import {
   CHAT_PORT,
   send as sendMessage,
@@ -32,6 +33,7 @@ export interface ChatEntry {
   progress: { done: number; total: number } | null;
   /** True while the worker is still writing into this entry. */
   pending: boolean;
+  references: MessageReference[];
 }
 
 /**
@@ -93,7 +95,11 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
             ? [{ id: message.id, name: message.toolName, args: '', status: 'ok' as const, preview: message.toolPreview }]
             : [],
           progress: null,
-          pending: message.status === 'interrupted',
+          pending: false,
+          references:
+            message.role === 'assistant'
+              ? appendAndDedupeReferences([], message.references)
+              : [],
         })),
       );
     } catch (loadError) {
@@ -238,6 +244,17 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
             patchLast(prev, (entry) => ({ ...entry, progress: { done: event.done, total: event.total } })),
           );
           break;
+        case 'references':
+          setEntries((prev) =>
+            patchLast(prev, (entry) => {
+              if (entry.role !== 'assistant' || !entry.pending) return entry;
+              return {
+                ...entry,
+                references: appendAndDedupeReferences(entry.references, event.references),
+              };
+            }),
+          );
+          break;
         case 'done':
           setEntries((prev) => patchLast(prev, (entry) => ({ ...entry, pending: false })));
           activeTurnRef.current = null;
@@ -245,7 +262,13 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
           break;
         case 'error':
           setError(event.message);
-          setEntries((prev) => patchLast(prev, (entry) => ({ ...entry, pending: false })));
+          setEntries((prev) =>
+            patchLast(prev, (entry) => ({
+              ...entry,
+              pending: false,
+              ...(event.code === 'turn-revoked' ? { references: [] } : {}),
+            })),
+          );
           activeTurnRef.current = null;
           setStreamingBoth(false);
           break;
@@ -403,6 +426,7 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
         tools: [],
         progress: null,
         pending: false,
+        references: [],
       };
 
       if (!post(command)) {
@@ -419,7 +443,7 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
       setEntries((prev) => [
         ...prev,
         userEntry,
-        { role: 'assistant', text: '', reasoning: '', tools: [], progress: null, pending: true },
+        { role: 'assistant', text: '', reasoning: '', tools: [], progress: null, pending: true, references: [] },
       ]);
     },
     [isRestored, post, setStreamingBoth],
@@ -507,4 +531,25 @@ function patchLast(entries: ChatEntry[], patch: (entry: ChatEntry) => ChatEntry)
   if (entries.length === 0) return entries;
   const last = entries[entries.length - 1]!;
   return [...entries.slice(0, -1), patch(last)];
+}
+
+function appendAndDedupeReferences(
+  existing: MessageReference[],
+  incoming?: MessageReference[] | null,
+): MessageReference[] {
+  if (!Array.isArray(incoming) || incoming.length === 0) return existing;
+  const seen = new Set<string>();
+  for (const ref of existing) {
+    if (ref && typeof ref === 'object' && typeof ref.id === 'string') {
+      seen.add(ref.id);
+    }
+  }
+  const appended: MessageReference[] = [];
+  for (const ref of incoming) {
+    if (!ref || typeof ref !== 'object' || typeof ref.id !== 'string') continue;
+    if (seen.has(ref.id)) continue;
+    seen.add(ref.id);
+    appended.push({ ...ref });
+  }
+  return appended.length === 0 ? existing : [...existing, ...appended];
 }

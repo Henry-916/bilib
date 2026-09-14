@@ -246,6 +246,7 @@ function emittedEvents(port: FakePort): ChatPortEvent[] {
 const REVOKED_TERMINAL: ChatPortEvent = {
   type: 'error',
   message: '知识范围已变更，本次回答已停止，请重新发送。',
+  code: 'turn-revoked',
 };
 
 /**
@@ -1719,5 +1720,243 @@ describe('background chat port', () => {
     const assistant = lastAssistantMessage();
     expect('references' in assistant).toBe(false);
     expect(assistant.references).toBeUndefined();
+  });
+
+  /* --------------------------------------- P4-2C live trusted references */
+
+  it('emits live references event for unique newly-accepted references before terminal done', async () => {
+    const refA = trustedRef({ id: 'knowledge:a', title: 'A' });
+    const refB = trustedRef({ id: 'knowledge:b', title: 'B' });
+
+    runTurn.mockImplementationOnce(async (_history, _text, deps) => {
+      const { emit, onTrustedReferences } = deps as unknown as {
+        emit: (e: ChatPortEvent) => void;
+        onTrustedReferences?: (r: MessageReference[]) => void;
+      };
+      onTrustedReferences!([refA, refB]);
+      emit({ type: 'delta', text: 'answer' });
+      emit({ type: 'done' });
+      return { status: 'complete' as const };
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-live-ref', text: 'hi' });
+    await waitForRunTurnCount(1);
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+
+    const events = emittedEvents(chat.port);
+    const refEvents = events.filter((e) => e.type === 'references');
+    expect(refEvents).toHaveLength(1);
+    expect(refEvents[0]).toEqual({
+      type: 'references',
+      references: [refA, refB],
+      sessionId: 'session-1',
+      turnId: 'turn-live-ref',
+    });
+    const refIdx = events.findIndex((e) => e.type === 'references');
+    const doneIdx = events.findIndex((e) => e.type === 'done');
+    expect(refIdx).toBeGreaterThanOrEqual(0);
+    expect(refIdx).toBeLessThan(doneIdx);
+  });
+
+  it('duplicate callback and repeated ref event sends only first once and empty reports emit nothing', async () => {
+    const a = trustedRef({ id: 'knowledge:a', title: 'A-first' });
+    const aDup = { ...a, title: 'A-second-must-drop' };
+    const b = trustedRef({ id: 'knowledge:b', title: 'B-first' });
+    const c = trustedRef({ id: 'knowledge:c', title: 'C' });
+
+    runTurn.mockImplementationOnce(async (_history, _text, deps) => {
+      const { emit, onTrustedReferences } = deps as unknown as {
+        emit: (e: ChatPortEvent) => void;
+        onTrustedReferences?: (r: MessageReference[]) => void;
+      };
+      // 1. Initial report [a, b] -> emits [a, b]
+      onTrustedReferences!([a, b]);
+      // 2. Empty report -> produces no event
+      onTrustedReferences!([]);
+      // 3. Exact duplicate callback -> produces no event
+      onTrustedReferences!([a, b]);
+      // 4. Batch with duplicate [aDup, c, b, c] -> emits only unique newly-accepted [c]
+      onTrustedReferences!([aDup, c, b, c]);
+      // 5. Subsequent repeated callback -> produces no event
+      onTrustedReferences!([a, b, c]);
+
+      emit({ type: 'delta', text: 'answer' });
+      emit({ type: 'done' });
+      return { status: 'complete' as const };
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-dup-ref', text: 'hi' });
+    await waitForRunTurnCount(1);
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+
+    const events = emittedEvents(chat.port);
+    const refEvents = events.filter((e) => e.type === 'references');
+    expect(refEvents).toHaveLength(2);
+    expect(refEvents[0]).toEqual({
+      type: 'references',
+      references: [a, b],
+      sessionId: 'session-1',
+      turnId: 'turn-dup-ref',
+    });
+    expect(refEvents[1]).toEqual({
+      type: 'references',
+      references: [c],
+      sessionId: 'session-1',
+      turnId: 'turn-dup-ref',
+    });
+  });
+
+  it('never emits references event from model text or tool args', async () => {
+    runTurn.mockImplementationOnce(async (_history, _text, deps) => {
+      const { emit } = deps as unknown as { emit: (e: ChatPortEvent) => void };
+      emit({
+        type: 'tool-start',
+        id: 'call_1',
+        name: 'custom_tool',
+        args: JSON.stringify({
+          references: [{ id: 'fake:arg-ref', title: 'Fake in args' }],
+        }),
+      });
+      emit({
+        type: 'tool-end',
+        id: 'call_1',
+        ok: true,
+        preview: '{"references":[{"id":"fake:preview-ref"}]}',
+      });
+      emit({
+        type: 'delta',
+        text: 'Model output citing {"references":[{"id":"fake:prose-ref"}]}',
+      });
+      emit({ type: 'done' });
+      return { status: 'complete' as const };
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-no-fake-ref', text: 'hi' });
+    await waitForRunTurnCount(1);
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+
+    const events = emittedEvents(chat.port);
+    expect(events.some((e) => e.type === 'references')).toBe(false);
+  });
+
+  it('revoked delayed lookup emits no refs after revoke', async () => {
+    const ref = trustedRef({ id: 'knowledge:delayed', title: 'Delayed' });
+    let triggerDelayedRef!: () => void;
+    let turnRelease!: () => void;
+
+    runTurn.mockImplementationOnce(async (_history, _text, deps) => {
+      const { onTrustedReferences } = deps as unknown as {
+        onTrustedReferences?: (r: MessageReference[]) => void;
+      };
+      triggerDelayedRef = () => {
+        onTrustedReferences!([ref]);
+      };
+      await new Promise<void>((resolve) => {
+        turnRelease = resolve;
+      });
+      return { status: 'complete' as const };
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-delayed-revoked', text: 'hi' });
+    await waitForRunTurnCount(1);
+
+    // Revoke the turn via DELETE_CONVERSATION
+    const reply = await handleMessage(
+      { type: 'DELETE_CONVERSATION', conversationId: 'session-1' },
+      sender,
+    );
+    expect(reply).toEqual({ ok: true });
+
+    // Late delayed lookup fires after revocation
+    expect(triggerDelayedRef).toBeDefined();
+    triggerDelayedRef();
+    turnRelease();
+
+    await vi.waitFor(() => {
+      const events = emittedEvents(chat.port);
+      expectRevokedTerminal(events, { sessionId: 'session-1', turnId: 'turn-delayed-revoked' });
+    });
+
+    const events = emittedEvents(chat.port);
+    expect(events.some((e) => e.type === 'references')).toBe(false);
+  });
+
+  it('revocation error terminal contains stable code turn-revoked', async () => {
+    let turnRelease!: () => void;
+    runTurn.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => {
+        turnRelease = resolve;
+      });
+      return { status: 'complete' as const };
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-revoked-code', text: 'hi' });
+    await waitForRunTurnCount(1);
+
+    await handleMessage({ type: 'DELETE_CONVERSATION', conversationId: 'session-1' }, sender);
+    turnRelease();
+
+    await vi.waitFor(() => {
+      const events = emittedEvents(chat.port);
+      expect(events.some((e) => e.type === 'error')).toBe(true);
+    });
+
+    const events = emittedEvents(chat.port);
+    const errorEvents = events.filter((e) => e.type === 'error');
+    expect(errorEvents).toEqual([
+      {
+        type: 'error',
+        message: '知识范围已变更，本次回答已停止，请重新发送。',
+        code: 'turn-revoked',
+        sessionId: 'session-1',
+        turnId: 'turn-revoked-code',
+      },
+    ]);
+  });
+
+  it('mutating emitted event payload array or objects cannot affect persisted assistant references', async () => {
+    const first = trustedRef({ id: 'knowledge:c1', title: 'First', url: 'https://example.com/1' });
+    const second = trustedRef({ id: 'knowledge:c2', title: 'Second', url: 'https://example.com/2' });
+    const tampered = trustedRef({ id: 'knowledge:tampered', title: 'Tampered' });
+
+    runTurn.mockImplementationOnce(async (_history, _text, deps) => {
+      const { emit, onTrustedReferences } = deps as unknown as {
+        emit: (e: ChatPortEvent) => void;
+        onTrustedReferences?: (r: MessageReference[]) => void;
+      };
+      onTrustedReferences!([first, second]);
+      emit({ type: 'delta', text: 'answer' });
+      emit({ type: 'done' });
+      return { status: 'complete' as const };
+    });
+
+    const chat = connectChatPort();
+    // Intercept postMessage to mutate the event payload as an external consumer might
+    (chat.port.postMessage as ReturnType<typeof vi.fn>).mockImplementation((event: ChatPortEvent) => {
+      if (event.type === 'references') {
+        event.references.push(tampered);
+        event.references[0]!.title = 'MUTATED-EVENT-TITLE';
+        event.references[1]!.url = 'https://mutated-event.com';
+      }
+    });
+
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-payload-mutation', text: 'hi' });
+    await waitForRunTurnCount(1);
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+
+    const assistant = lastAssistantMessage();
+    const refs = assistant.references as MessageReference[];
+    expect(refs).toEqual([
+      expect.objectContaining({ id: 'knowledge:c1', title: 'First', url: 'https://example.com/1' }),
+      expect.objectContaining({ id: 'knowledge:c2', title: 'Second', url: 'https://example.com/2' }),
+    ]);
+    expect(refs.some((r) => r.title === 'MUTATED-EVENT-TITLE')).toBe(false);
+    expect(refs.some((r) => r.url === 'https://mutated-event.com')).toBe(false);
+    expect(refs.some((r) => r.id === 'knowledge:tampered')).toBe(false);
   });
 });

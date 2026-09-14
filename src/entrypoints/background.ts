@@ -1597,6 +1597,7 @@ function attachChatPort(port: chrome.runtime.Port): void {
     emit({
       type: 'error',
       message: CHAT_TURN_REVOKED_MESSAGE,
+      code: 'turn-revoked',
       sessionId: turn.durableSessionId ?? undefined,
       turnId: turn.turnId,
     });
@@ -1757,6 +1758,13 @@ async function runCommand(
   let saveHistory = false;
   let autoTitle = false;
 
+  const wrappedEmit = (event: ChatPortEvent) => {
+    if (!owns() || revoked()) return;
+    if (event.type === 'delta') assistantText += event.text;
+    if (event.type === 'reasoning') reasoningText += event.text;
+    emit({ ...event, sessionId: command.sessionId, turnId });
+  };
+
   // Turn-local accumulator for trusted `MessageReference`s. The only thing that
   // ever enters this list is what the agent's structured knowledge-tool channel
   // hands to `onTrustedReferences` — never model text, tool arguments, tool
@@ -1767,18 +1775,21 @@ async function runCommand(
   const turnReferences: MessageReference[] = [];
   const seenReferenceIds = new Set<string>();
   const onTrustedReferences = (references: MessageReference[]): void => {
+    if (!owns() || revoked()) return;
+    if (!Array.isArray(references) || references.length === 0) return;
+    const accepted: MessageReference[] = [];
     for (const reference of references) {
+      if (!reference || typeof reference.id !== 'string') continue;
       if (seenReferenceIds.has(reference.id)) continue;
       seenReferenceIds.add(reference.id);
       turnReferences.push({ ...reference });
+      accepted.push({ ...reference });
     }
-  };
-
-  const wrappedEmit = (event: ChatPortEvent) => {
-    if (!owns()) return;
-    if (event.type === 'delta') assistantText += event.text;
-    if (event.type === 'reasoning') reasoningText += event.text;
-    emit({ ...event, sessionId: command.sessionId, turnId });
+    if (accepted.length === 0) return;
+    wrappedEmit({
+      type: 'references',
+      references: accepted,
+    });
   };
 
   const persistMessage = async (

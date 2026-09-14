@@ -256,6 +256,8 @@ export type ChatPortEvent =
   | { type: 'delta'; text: string; sessionId?: string; turnId?: string }
   /** Reasoning tokens, kept apart from `delta` so the UI can fold them away. */
   | { type: 'reasoning'; text: string; sessionId?: string; turnId?: string }
+  /** Structured references reported by trusted knowledge tools during execution. */
+  | { type: 'references'; references: MessageReference[]; sessionId?: string; turnId?: string }
   /** `id` is the provider's tool_call_id, which is what pairs start with end. */
   | { type: 'tool-start'; id: string; name: string; args: string; sessionId?: string; turnId?: string }
   | { type: 'tool-end'; id: string; ok: boolean; preview: string; sessionId?: string; turnId?: string }
@@ -273,7 +275,7 @@ export type ChatPortEvent =
   /** Map-reduce progress for the summarize command, which runs no tools. */
   | { type: 'progress'; done: number; total: number; sessionId?: string; turnId?: string }
   | { type: 'done'; sessionId?: string; turnId?: string }
-  | { type: 'error'; message: string; sessionId?: string; turnId?: string };
+  | { type: 'error'; message: string; code?: 'turn-revoked'; sessionId?: string; turnId?: string };
 
 /* ------------------------------------------------------------------- asr */
 

@@ -2,7 +2,8 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CHAT_PORT, type ChatPortCommand, type ChatPortEvent } from '@/core/messaging';
+import { CHAT_PORT, type ChatPortCommand, type ChatPortEvent, type ConversationMessage } from '@/core/messaging';
+import type { MessageReference } from '@/core/references';
 import { useChat } from './useChat';
 
 interface FakePort {
@@ -429,5 +430,532 @@ describe('useChat Port reconnect and disconnect lifecycle', () => {
     expect(current!.streaming).toBe(true);
     expect(current!.entries[1]!.pending).toBe(true);
     expect(current!.error).toBeNull();
+  });
+
+  it('restores assistant refs, dedupes them preserving order, and gives user entries empty refs even if corrupted', async () => {
+    const ref1: MessageReference = {
+      id: 'knowledge:chunk-1',
+      kind: 'video',
+      sourceId: 'source-1',
+      documentId: 'doc-1',
+      chunkId: 'chunk-1',
+      title: 'Video 1',
+      url: 'https://example.com/1',
+      fromMs: 0,
+      toMs: 1000,
+    };
+    const ref2: MessageReference = {
+      id: 'knowledge:chunk-2',
+      kind: 'video',
+      sourceId: 'source-2',
+      title: 'Video 2',
+      url: 'https://example.com/2',
+      fromMs: 1000,
+      toMs: 2000,
+    };
+    const ref1Duplicate: MessageReference = {
+      ...ref1,
+      title: 'Modified Video 1',
+    };
+
+    const mockMessages: ConversationMessage[] = [
+      {
+        id: 'msg-user',
+        conversationId: 'session-1',
+        turnId: 'turn-0',
+        role: 'user',
+        content: '问题',
+        status: 'complete',
+        createdAt: 1000,
+        // Corrupted or malicious persisted user message carrying references
+        references: [ref1, ref2],
+      },
+      {
+        id: 'msg-assistant-1',
+        conversationId: 'session-1',
+        turnId: 'turn-1',
+        role: 'assistant',
+        content: '回答1',
+        status: 'complete',
+        createdAt: 2000,
+        // Duplicated ref1 (first should be preserved)
+        references: [ref1, ref2, ref1Duplicate],
+      },
+      {
+        id: 'msg-assistant-2',
+        conversationId: 'session-1',
+        turnId: 'turn-2',
+        role: 'assistant',
+        content: '回答2',
+        status: 'complete',
+        createdAt: 3000,
+      },
+    ];
+
+    (chrome.runtime.sendMessage as ReturnType<typeof vi.fn>).mockImplementation(async (msg: any) => {
+      if (msg.type === 'GET_CONVERSATION_MESSAGES') {
+        return mockMessages;
+      }
+      return [];
+    });
+
+    await render('session-1', null);
+
+    expect(current!.entries).toHaveLength(3);
+
+    // User entry must have empty references even if persisted message had them
+    expect(current!.entries[0]!.role).toBe('user');
+    expect(current!.entries[0]!.references).toEqual([]);
+
+    // Assistant 1 must dedupe by id preserving stored first order
+    expect(current!.entries[1]!.role).toBe('assistant');
+    expect(current!.entries[1]!.references).toHaveLength(2);
+    expect(current!.entries[1]!.references[0]).toEqual(ref1);
+    expect(current!.entries[1]!.references[1]).toEqual(ref2);
+    expect(current!.entries[1]!.references[0]!.title).toBe('Video 1'); // first one preserved
+
+    // Assistant 1 refs should be clones, not the exact object references
+    expect(current!.entries[1]!.references[0]).not.toBe(ref1);
+
+    // Assistant 2 without references must default to empty array
+    expect(current!.entries[2]!.role).toBe('assistant');
+    expect(current!.entries[2]!.references).toEqual([]);
+  });
+
+  it('appends, orders, and dedupes live references during stream and preserves them across done without re-fetching history', async () => {
+    await render('session-1', null);
+    const port = ports[0]!;
+
+    const ref1: MessageReference = {
+      id: 'knowledge:chunk-1',
+      kind: 'video',
+      sourceId: 'source-1',
+      title: 'Video 1',
+      url: 'https://example.com/1',
+      fromMs: 0,
+      toMs: 1000,
+    };
+    const ref2: MessageReference = {
+      id: 'knowledge:chunk-2',
+      kind: 'video',
+      sourceId: 'source-2',
+      title: 'Video 2',
+      url: 'https://example.com/2',
+      fromMs: 1000,
+      toMs: 2000,
+    };
+    const ref3: MessageReference = {
+      id: 'knowledge:chunk-3',
+      kind: 'video',
+      sourceId: 'source-3',
+      title: 'Video 3',
+      url: 'https://example.com/3',
+      fromMs: 2000,
+      toMs: 3000,
+    };
+
+    await act(async () => {
+      current!.send(null, '提问');
+    });
+
+    const turnId = commandsOn(port, 'send')[0]!.turnId!;
+
+    expect(current!.entries[1]!.pending).toBe(true);
+    expect(current!.entries[1]!.references).toEqual([]);
+
+    // First live references event
+    await act(async () => {
+      port.emitMessage({
+        type: 'references',
+        references: [ref1, ref2],
+        sessionId: 'session-1',
+        turnId,
+      });
+    });
+
+    expect(current!.entries[1]!.references).toHaveLength(2);
+    expect(current!.entries[1]!.references[0]).toEqual(ref1);
+    expect(current!.entries[1]!.references[1]).toEqual(ref2);
+    expect(current!.entries[1]!.references[0]).not.toBe(ref1); // cloned
+
+    // Second live references event with duplicate ref2, new ref3, and duplicate ref1
+    await act(async () => {
+      port.emitMessage({
+        type: 'references',
+        references: [
+          { ...ref2, title: 'Changed Title 2' },
+          ref3,
+          { ...ref1, title: 'Changed Title 1' },
+        ],
+        sessionId: 'session-1',
+        turnId,
+      });
+    });
+
+    expect(current!.entries[1]!.references).toHaveLength(3);
+    expect(current!.entries[1]!.references[0]!.id).toBe('knowledge:chunk-1');
+    expect(current!.entries[1]!.references[0]!.title).toBe('Video 1');
+    expect(current!.entries[1]!.references[1]!.id).toBe('knowledge:chunk-2');
+    expect(current!.entries[1]!.references[1]!.title).toBe('Video 2');
+    expect(current!.entries[1]!.references[2]!.id).toBe('knowledge:chunk-3');
+
+    const sendCallsBeforeDone = (chrome.runtime.sendMessage as ReturnType<typeof vi.fn>).mock.calls.length;
+
+    // Stream completes with done
+    await act(async () => {
+      port.emitMessage({
+        type: 'done',
+        sessionId: 'session-1',
+        turnId,
+      });
+    });
+
+    expect(current!.streaming).toBe(false);
+    expect(current!.entries[1]!.pending).toBe(false);
+    // References survive done
+    expect(current!.entries[1]!.references).toHaveLength(3);
+    expect(current!.entries[1]!.references[0]!.id).toBe('knowledge:chunk-1');
+    expect(current!.entries[1]!.references[1]!.id).toBe('knowledge:chunk-2');
+    expect(current!.entries[1]!.references[2]!.id).toBe('knowledge:chunk-3');
+
+    // Done event MUST NOT trigger GET_CONVERSATION_MESSAGES re-fetch
+    const sendCallsAfterDone = (chrome.runtime.sendMessage as ReturnType<typeof vi.fn>).mock.calls.length;
+    expect(sendCallsAfterDone).toBe(sendCallsBeforeDone);
+  });
+
+  it('does not derive references from non-reference events carrying fake citation text', async () => {
+    await render('session-1', null);
+    const port = ports[0]!;
+
+    await act(async () => {
+      current!.send(null, '测试伪造引用');
+    });
+
+    const turnId = commandsOn(port, 'send')[0]!.turnId!;
+
+    await act(async () => {
+      port.emitMessage({
+        type: 'delta',
+        text: '根据 [knowledge:chunk-1](https://example.com) 和 [1] 的说明：',
+        sessionId: 'session-1',
+        turnId,
+      });
+      port.emitMessage({
+        type: 'reasoning',
+        text: 'Thinking: citation [knowledge:chunk-1] could be useful',
+        sessionId: 'session-1',
+        turnId,
+      });
+      port.emitMessage({
+        type: 'tool-start',
+        id: 'tool-1',
+        name: 'search_knowledge',
+        args: JSON.stringify({ references: [{ id: 'knowledge:chunk-1' }] }),
+        sessionId: 'session-1',
+        turnId,
+      });
+      port.emitMessage({
+        type: 'tool-end',
+        id: 'tool-1',
+        ok: true,
+        preview: 'Matched chunk: knowledge:chunk-1',
+        sessionId: 'session-1',
+        turnId,
+      });
+    });
+
+    // None of the non-reference events should create references
+    expect(current!.entries[1]!.references).toEqual([]);
+
+    const realRef: MessageReference = {
+      id: 'knowledge:chunk-1',
+      kind: 'video',
+      sourceId: 'source-1',
+      title: 'Real Video',
+      url: 'https://example.com/real',
+      fromMs: 0,
+      toMs: 1000,
+    };
+
+    // Protocol trusted references event
+    await act(async () => {
+      port.emitMessage({
+        type: 'references',
+        references: [realRef],
+        sessionId: 'session-1',
+        turnId,
+      });
+    });
+
+    expect(current!.entries[1]!.references).toEqual([realRef]);
+  });
+
+  it('preserves accumulated references on ordinary error terminal', async () => {
+    await render('session-1', null);
+    const port = ports[0]!;
+
+    await act(async () => {
+      current!.send(null, '普通提问');
+    });
+
+    const turnId = commandsOn(port, 'send')[0]!.turnId!;
+
+    const ref1: MessageReference = {
+      id: 'knowledge:chunk-1',
+      kind: 'video',
+      sourceId: 'source-1',
+      title: 'Video 1',
+      url: 'https://example.com/1',
+      fromMs: 0,
+      toMs: 1000,
+    };
+
+    await act(async () => {
+      port.emitMessage({
+        type: 'references',
+        references: [ref1],
+        sessionId: 'session-1',
+        turnId,
+      });
+    });
+
+    expect(current!.entries[1]!.references).toEqual([ref1]);
+
+    // Ordinary error
+    await act(async () => {
+      port.emitMessage({
+        type: 'error',
+        message: '模型调用超出配额，请稍后再试。',
+        sessionId: 'session-1',
+        turnId,
+      });
+    });
+
+    expect(current!.streaming).toBe(false);
+    expect(current!.entries[1]!.pending).toBe(false);
+    expect(current!.error).toBe('模型调用超出配额，请稍后再试。');
+    expect(current!.entries[1]!.references).toHaveLength(1);
+    expect(current!.entries[1]!.references[0]).toEqual(ref1);
+  });
+
+  it('clears references on revocation terminal and ignores delayed references arriving after terminal', async () => {
+    await render('session-1', null);
+    const port = ports[0]!;
+
+    await act(async () => {
+      current!.send(null, '权限变更提问');
+    });
+
+    const turnId = commandsOn(port, 'send')[0]!.turnId!;
+
+    const ref1: MessageReference = {
+      id: 'knowledge:chunk-1',
+      kind: 'video',
+      sourceId: 'source-1',
+      title: 'Video 1',
+      url: 'https://example.com/1',
+      fromMs: 0,
+      toMs: 1000,
+    };
+    const delayedRef: MessageReference = {
+      id: 'knowledge:chunk-delayed',
+      kind: 'video',
+      sourceId: 'source-delayed',
+      title: 'Delayed Video',
+      url: 'https://example.com/delayed',
+      fromMs: 1000,
+      toMs: 2000,
+    };
+
+    // References received before revocation terminal
+    await act(async () => {
+      port.emitMessage({
+        type: 'references',
+        references: [ref1],
+        sessionId: 'session-1',
+        turnId,
+      });
+    });
+
+    expect(current!.entries[1]!.references).toEqual([ref1]);
+
+    // Revocation terminal error with stable code
+    await act(async () => {
+      port.emitMessage({
+        type: 'error',
+        message: '知识范围已变更，本次回答已停止，请重新发送。',
+        code: 'turn-revoked',
+        sessionId: 'session-1',
+        turnId,
+      });
+    });
+
+    expect(current!.streaming).toBe(false);
+    expect(current!.entries[1]!.pending).toBe(false);
+    expect(current!.error).toBe('知识范围已变更，本次回答已停止，请重新发送。');
+    // Must clear references on revocation terminal
+    expect(current!.entries[1]!.references).toEqual([]);
+
+    // Delayed references arriving post-terminal must be ignored
+    await act(async () => {
+      port.emitMessage({
+        type: 'references',
+        references: [delayedRef],
+        sessionId: 'session-1',
+        turnId,
+      });
+    });
+
+    expect(current!.entries[1]!.references).toEqual([]);
+  });
+
+  it('clears references when error event carries code turn-revoked even if message text varies', async () => {
+    await render('session-1', null);
+    const port = ports[0]!;
+
+    await act(async () => {
+      current!.send(null, '权限变更提问');
+    });
+
+    const turnId = commandsOn(port, 'send')[0]!.turnId!;
+
+    const ref1: MessageReference = {
+      id: 'knowledge:chunk-1',
+      kind: 'video',
+      sourceId: 'source-1',
+      title: 'Video 1',
+      url: 'https://example.com/1',
+      fromMs: 0,
+      toMs: 1000,
+    };
+
+    await act(async () => {
+      port.emitMessage({
+        type: 'references',
+        references: [ref1],
+        sessionId: 'session-1',
+        turnId,
+      });
+    });
+
+    expect(current!.entries[1]!.references).toEqual([ref1]);
+
+    // Revocation terminal with custom/varied message text
+    await act(async () => {
+      port.emitMessage({
+        type: 'error',
+        message: 'Custom revocation error notice.',
+        code: 'turn-revoked',
+        sessionId: 'session-1',
+        turnId,
+      });
+    });
+
+    expect(current!.streaming).toBe(false);
+    expect(current!.entries[1]!.pending).toBe(false);
+    expect(current!.error).toBe('Custom revocation error notice.');
+    expect(current!.entries[1]!.references).toEqual([]);
+  });
+
+  it('preserves references when an ordinary error contains the same Chinese revocation text but no code', async () => {
+    await render('session-1', null);
+    const port = ports[0]!;
+
+    await act(async () => {
+      current!.send(null, '普通提问');
+    });
+
+    const turnId = commandsOn(port, 'send')[0]!.turnId!;
+
+    const ref1: MessageReference = {
+      id: 'knowledge:chunk-1',
+      kind: 'video',
+      sourceId: 'source-1',
+      title: 'Video 1',
+      url: 'https://example.com/1',
+      fromMs: 0,
+      toMs: 1000,
+    };
+
+    await act(async () => {
+      port.emitMessage({
+        type: 'references',
+        references: [ref1],
+        sessionId: 'session-1',
+        turnId,
+      });
+    });
+
+    expect(current!.entries[1]!.references).toEqual([ref1]);
+
+    // Ordinary error containing the Chinese revocation text but missing code
+    await act(async () => {
+      port.emitMessage({
+        type: 'error',
+        message: '知识范围已变更，本次回答已停止，请重新发送。',
+        sessionId: 'session-1',
+        turnId,
+      });
+    });
+
+    expect(current!.streaming).toBe(false);
+    expect(current!.entries[1]!.pending).toBe(false);
+    expect(current!.error).toBe('知识范围已变更，本次回答已停止，请重新发送。');
+    // Must preserve references because event.code !== 'turn-revoked'
+    expect(current!.entries[1]!.references).toEqual([ref1]);
+  });
+
+  it('restores persisted messages with pending: false even for status interrupted', async () => {
+    const ref1: MessageReference = {
+      id: 'knowledge:chunk-1',
+      kind: 'video',
+      sourceId: 'source-1',
+      title: 'Video 1',
+      url: 'https://example.com/1',
+      fromMs: 0,
+      toMs: 1000,
+    };
+
+    const mockMessages: ConversationMessage[] = [
+      {
+        id: 'msg-interrupted',
+        conversationId: 'session-1',
+        turnId: 'turn-interrupted',
+        role: 'assistant',
+        content: '未完成的回答',
+        status: 'interrupted',
+        createdAt: 1000,
+        references: [ref1],
+      },
+      {
+        id: 'msg-complete',
+        conversationId: 'session-1',
+        turnId: 'turn-complete',
+        role: 'assistant',
+        content: '完整的回答',
+        status: 'complete',
+        createdAt: 2000,
+        references: [],
+      },
+    ];
+
+    (chrome.runtime.sendMessage as ReturnType<typeof vi.fn>).mockImplementation(async (msg: any) => {
+      if (msg.type === 'GET_CONVERSATION_MESSAGES') {
+        return mockMessages;
+      }
+      return [];
+    });
+
+    await render('session-1', null);
+
+    expect(current!.entries).toHaveLength(2);
+    expect(current!.entries[0]!.role).toBe('assistant');
+    expect(current!.entries[0]!.text).toBe('未完成的回答');
+    expect(current!.entries[0]!.pending).toBe(false);
+    expect(current!.entries[0]!.references).toEqual([ref1]);
+
+    expect(current!.entries[1]!.role).toBe('assistant');
+    expect(current!.entries[1]!.text).toBe('完整的回答');
+    expect(current!.entries[1]!.pending).toBe(false);
   });
 });

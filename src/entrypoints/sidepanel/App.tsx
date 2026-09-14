@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { MessageReference } from '@/core/references';
 import { searchTranscript } from '@/core/search';
 import {
   DEFAULT_SETTINGS,
@@ -40,6 +41,7 @@ import { ConversationDrawer } from './ConversationDrawer';
 import { ConversationProjectScopeDrawer } from './ConversationProjectScopeDrawer';
 import { MarkdownMessage } from './MarkdownMessage';
 import { ProjectSelectDrawer } from './ProjectSelectDrawer';
+import { ReferenceList, isCurrentVideoReference, openExternalUrl } from './ReferenceList';
 import { useAsr } from './useAsr';
 import { useChat, type ChatEntry, type ToolRun } from './useChat';
 import { useConversations } from './useConversations';
@@ -447,6 +449,21 @@ export function App() {
     sendChat(`请结合视频上下文，解释这段字幕内容：\n"${text}"`);
   };
 
+  const handleReferenceTime = useCallback(
+    (reference: MessageReference) => {
+      if (isCurrentVideoReference(reference, state.video)) {
+        const targetMs =
+          typeof reference.fromMs === 'number' && Number.isFinite(reference.fromMs)
+            ? Math.max(0, reference.fromMs)
+            : 0;
+        seek(targetMs);
+      } else if (reference.url) {
+        openExternalUrl(reference.url);
+      }
+    },
+    [seek, state.video],
+  );
+
   return (
     <div className="relative flex h-screen flex-col bg-white text-sm text-neutral-900 dark:bg-neutral-900 dark:text-neutral-100">
       <header className="border-b border-neutral-200/80 px-3 py-2 dark:border-neutral-800">
@@ -646,8 +663,10 @@ export function App() {
           chat={chat}
           tabId={tabId}
           hasVideo={hasVideo}
+          currentVideo={state.video}
           isProjectScoped={isProjectScoped}
           onSeek={seek}
+          onReferenceTime={handleReferenceTime}
           hasTranscript={state.transcript != null}
           quickPrompts={quickPrompts}
           onSend={sendChat}
@@ -758,8 +777,10 @@ function ChatPane({
   chat,
   tabId,
   hasVideo,
+  currentVideo,
   isProjectScoped,
   onSeek,
+  onReferenceTime,
   hasTranscript,
   quickPrompts,
   onSend,
@@ -770,8 +791,10 @@ function ChatPane({
   chat: ReturnType<typeof useChat>;
   tabId: number | null;
   hasVideo: boolean;
+  currentVideo?: VideoInfo | null;
   isProjectScoped: boolean;
   onSeek: (ms: number) => void;
+  onReferenceTime?: (reference: MessageReference) => void;
   hasTranscript: boolean;
   quickPrompts: PromptPreset[];
   onSend: (text: string, attachments?: ChatAttachment[]) => void;
@@ -815,7 +838,14 @@ function ChatPane({
         )}
 
         {chat.entries.map((entry, index) => (
-          <Bubble key={`${entry.role}-${index}`} entry={entry} onSeek={onSeek} onConfirm={chat.answerConfirm} />
+          <Bubble
+            key={`${entry.role}-${index}`}
+            entry={entry as ChatEntry & { references?: MessageReference[] }}
+            onSeek={onSeek}
+            onConfirm={chat.answerConfirm}
+            onReferenceTime={onReferenceTime}
+            currentVideo={currentVideo}
+          />
         ))}
 
         {chat.error && (
@@ -1093,10 +1123,14 @@ function Bubble({
   entry,
   onSeek,
   onConfirm,
+  onReferenceTime,
+  currentVideo,
 }: {
-  entry: ChatEntry;
+  entry: ChatEntry & { references?: MessageReference[] };
   onSeek: (ms: number) => void;
   onConfirm: (id: string, ok: boolean) => void;
+  onReferenceTime?: (reference: MessageReference) => void;
+  currentVideo?: VideoInfo | null;
 }) {
   if (entry.role === 'user') {
     return (
@@ -1116,7 +1150,12 @@ function Bubble({
     );
   }
 
-  const idle = entry.pending && !entry.text && !entry.reasoning && entry.tools.length === 0;
+  const idle =
+    entry.pending &&
+    !entry.text &&
+    !entry.reasoning &&
+    entry.tools.length === 0 &&
+    (!entry.references || entry.references.length === 0);
   return (
     <div className="space-y-1.5">
       {entry.reasoning && <Reasoning text={entry.reasoning} answering={entry.text !== ''} />}
@@ -1125,9 +1164,14 @@ function Bubble({
       ))}
       {entry.progress && entry.pending && <Progress {...entry.progress} />}
       {idle && <Waiting />}
-      {entry.text && (
+      {(entry.text || (entry.references && entry.references.length > 0)) && (
         <div className="inline-block max-w-[92%] break-words rounded-2xl rounded-tl-sm border border-neutral-200/70 bg-neutral-100 px-3 py-2 text-left text-xs leading-relaxed text-neutral-800 shadow-sm dark:border-neutral-700/50 dark:bg-neutral-800 dark:text-neutral-100">
-          <MarkdownMessage content={entry.text} pending={entry.pending} onSeek={onSeek} />
+          {entry.text && <MarkdownMessage content={entry.text} pending={entry.pending} onSeek={onSeek} />}
+          <ReferenceList
+            references={entry.references}
+            onReferenceTime={onReferenceTime}
+            currentVideo={currentVideo}
+          />
         </div>
       )}
     </div>
