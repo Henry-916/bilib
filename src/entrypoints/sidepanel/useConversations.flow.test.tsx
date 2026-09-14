@@ -605,3 +605,169 @@ describe('useConversations.setProjectIds durable scope replacement', () => {
     hook.unmount();
   });
 });
+
+describe('useConversations.refresh result contract', () => {
+  function renderWith(send: ReturnType<typeof vi.fn>, saveHistory: boolean) {
+    vi.stubGlobal('chrome', {
+      storage: { local: { onChanged: { addListener: vi.fn(), removeListener: vi.fn() } } },
+      runtime: { sendMessage: send },
+    });
+    let current!: ReturnType<typeof useConversations>;
+    let renderer!: ReactTestRenderer;
+    let nextSaveHistory = saveHistory;
+    let nextVideo: VideoRef | null = video;
+    const element = () => (
+      <ToggleHarness
+        saveHistory={nextSaveHistory}
+        video={nextVideo}
+        onReady={(value) => (current = value)}
+      />
+    );
+    act(() => {
+      renderer = create(element());
+    });
+    return {
+      get current() { return current; },
+      update(nextSaveHistoryValue: boolean) {
+        nextSaveHistory = nextSaveHistoryValue;
+        act(() => { renderer.update(element()); });
+      },
+      updateVideo(nextVideoValue: VideoRef | null) {
+        nextVideo = nextVideoValue;
+        act(() => { renderer.update(element()); });
+      },
+      unmount: () => renderer.unmount(),
+    };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('resolves the returned durable list and matches updated hook state', async () => {
+    const conv1 = durableConversation('c-1', []);
+    const conv2 = durableConversation('c-2', ['p1']);
+    let durableList: Conversation[] = [conv1];
+
+    const send = vi.fn(async (message: SendMsg) => {
+      if (message.type === 'GET_CONVERSATIONS') {
+        return durableList;
+      }
+      throw new Error(`unexpected message ${message.type}`);
+    });
+
+    const hook = renderWith(send, true);
+    await act(async () => { await Promise.resolve(); });
+    expect(hook.current.conversations).toEqual([conv1]);
+
+    // Backend state adds conv2
+    durableList = [conv1, conv2];
+
+    let refreshedList!: Conversation[] | null;
+    await act(async () => {
+      refreshedList = await hook.current.refresh();
+    });
+
+    expect(refreshedList).toEqual([conv1, conv2]);
+    expect(hook.current.conversations).toEqual([conv1, conv2]);
+    hook.unmount();
+  });
+
+  it('returns null on error without modifying existing state', async () => {
+    const conv1 = durableConversation('c-1', []);
+    let shouldFail = false;
+
+    const send = vi.fn(async (message: SendMsg) => {
+      if (message.type === 'GET_CONVERSATIONS') {
+        if (shouldFail) throw new Error('Database read failed');
+        return [conv1];
+      }
+      throw new Error(`unexpected message ${message.type}`);
+    });
+
+    const hook = renderWith(send, true);
+    await act(async () => { await Promise.resolve(); });
+    expect(hook.current.conversations).toEqual([conv1]);
+
+    // Next refresh fails
+    shouldFail = true;
+    let refreshedList!: Conversation[] | null;
+    await act(async () => {
+      refreshedList = await hook.current.refresh();
+    });
+
+    expect(refreshedList).toBeNull();
+    expect(hook.current.conversations).toEqual([conv1]);
+    hook.unmount();
+  });
+
+  it('returns null for non-durable mode (saveHistory: false)', async () => {
+    const send = vi.fn(async () => []);
+    const hook = renderWith(send, false);
+    await act(async () => { await Promise.resolve(); });
+
+    let refreshedList!: Conversation[] | null;
+    await act(async () => {
+      refreshedList = await hook.current.refresh();
+    });
+
+    expect(refreshedList).toBeNull();
+    hook.unmount();
+  });
+
+  it('returns null and does not revive state if refresh became stale due to toggle', async () => {
+    const conv1 = durableConversation('c-1', []);
+    const gate = deferred<Conversation[]>();
+
+    const send = vi.fn(async (message: SendMsg) => {
+      if (message.type === 'GET_CONVERSATIONS') {
+        return gate.promise;
+      }
+      throw new Error(`unexpected message ${message.type}`);
+    });
+
+    const hook = renderWith(send, true);
+
+    // Initial load settles
+    gate.resolve([conv1]);
+    await act(async () => { await Promise.resolve(); });
+    expect(hook.current.conversations).toEqual([conv1]);
+
+    // Now start a refresh that will hang
+    const refreshGate = deferred<Conversation[]>();
+    const secondSend = vi.fn(async (message: SendMsg) => {
+      if (message.type === 'GET_CONVERSATIONS') {
+        return refreshGate.promise;
+      }
+      throw new Error(`unexpected message ${message.type}`);
+    });
+    vi.stubGlobal('chrome', {
+      storage: { local: { onChanged: { addListener: vi.fn(), removeListener: vi.fn() } } },
+      runtime: { sendMessage: secondSend },
+    });
+
+    let refreshPromise!: Promise<Conversation[] | null>;
+    act(() => {
+      refreshPromise = hook.current.refresh();
+    });
+
+    // Toggle history to false while refresh is in flight
+    hook.update(false);
+    expect(hook.current.conversations[0]?.title).toBe('新会话');
+
+    // Late resolution of the stale durable list
+    const staleList = [conv1, durableConversation('c-late', [])];
+    await act(async () => {
+      refreshGate.resolve(staleList);
+    });
+
+    const result = await refreshPromise;
+    expect(result).toBeNull();
+
+    // Must NOT revive the durable list into the temporary conversations state
+    expect(hook.current.conversations[0]?.title).toBe('新会话');
+    expect(hook.current.conversations.some((c) => c.id === 'c-late')).toBe(false);
+    hook.unmount();
+  });
+});

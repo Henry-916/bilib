@@ -851,10 +851,24 @@ function ChatPane({
         {chat.error && (
           <div
             role="alert"
-            className="flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+            className="flex items-start justify-between gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
           >
-            <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-red-500" />
-            <span className="break-words">{chat.error}</span>
+            <div className="flex min-w-0 flex-1 items-start gap-1.5">
+              <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
+              <span className="break-words">{chat.error}</span>
+            </div>
+            {chat.restorationError && chat.reload && (
+              <button
+                type="button"
+                onClick={() => chat.reload?.()}
+                className="ml-1 inline-flex shrink-0 items-center gap-1 rounded border border-red-300 bg-white px-2 py-0.5 text-[11px] font-medium text-red-700 shadow-xs transition hover:bg-red-100 hover:text-red-900 dark:border-red-800 dark:bg-red-900/40 dark:text-red-200 dark:hover:bg-red-900/60"
+                aria-label="重试加载历史"
+                title="重新加载会话历史"
+              >
+                <RefreshIcon className="h-3 w-3" />
+                <span>重试</span>
+              </button>
+            )}
           </div>
         )}
 

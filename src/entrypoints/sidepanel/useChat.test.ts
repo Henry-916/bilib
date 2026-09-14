@@ -958,4 +958,194 @@ describe('useChat Port reconnect and disconnect lifecycle', () => {
     expect(current!.entries[1]!.text).toBe('完整的回答');
     expect(current!.entries[1]!.pending).toBe(false);
   });
+
+  it('marks ready false, restoring true, sets restorationError and error on history load failure, and blocks send', async () => {
+    (chrome.runtime.sendMessage as ReturnType<typeof vi.fn>).mockImplementation(async (msg: any) => {
+      if (msg.type === 'GET_CONVERSATION_MESSAGES') {
+        throw new Error('Database read failed');
+      }
+      return [];
+    });
+
+    await render('session-1', null);
+    const port = ports[0]!;
+
+    expect(current!.ready).toBe(false);
+    expect(current!.restoring).toBe(true);
+    expect(current!.restorationError).toBe('加载会话历史失败，请稍后重试。');
+    expect(current!.error).toBe('加载会话历史失败，请稍后重试。');
+    expect(current!.entries).toEqual([]);
+
+    // Attempting send while restoration failed must not send any port command
+    await act(async () => {
+      current!.send(null, '失败时尝试发送');
+    });
+
+    expect(commandsOn(port, 'send')).toHaveLength(0);
+    expect(current!.ready).toBe(false);
+    expect(current!.restoring).toBe(true);
+    expect(current!.restorationError).toBe('加载会话历史失败，请稍后重试。');
+    expect(current!.error).toBe('加载会话历史失败，请稍后重试。');
+    expect(current!.entries).toEqual([]);
+  });
+
+  it('clears failure state on reload retry, makes ready true, and restores messages when data becomes available', async () => {
+    (chrome.runtime.sendMessage as ReturnType<typeof vi.fn>).mockImplementation(async (msg: any) => {
+      if (msg.type === 'GET_CONVERSATION_MESSAGES') {
+        throw new Error('Initial load failure');
+      }
+      return [];
+    });
+
+    await render('session-1', null);
+    const port = ports[0]!;
+
+    expect(current!.ready).toBe(false);
+    expect(current!.restoring).toBe(true);
+    expect(current!.restorationError).toBe('加载会话历史失败，请稍后重试。');
+
+    // Data now becomes available
+    const restoredMsg: ConversationMessage = {
+      id: 'msg-1',
+      conversationId: 'session-1',
+      turnId: 'turn-1',
+      role: 'assistant',
+      content: '恢复成功的历史消息',
+      status: 'complete',
+      createdAt: 1000,
+    };
+    (chrome.runtime.sendMessage as ReturnType<typeof vi.fn>).mockImplementation(async (msg: any) => {
+      if (msg.type === 'GET_CONVERSATION_MESSAGES') {
+        return [restoredMsg];
+      }
+      return [];
+    });
+
+    // Call reload retry
+    await act(async () => {
+      current!.reload!();
+    });
+
+    expect(current!.ready).toBe(true);
+    expect(current!.restoring).toBe(false);
+    expect(current!.restorationError).toBeNull();
+    expect(current!.error).toBeNull();
+    expect(current!.entries).toHaveLength(1);
+    expect(current!.entries[0]!.text).toBe('恢复成功的历史消息');
+
+    // Send now succeeds
+    await act(async () => {
+      current!.send(null, '重试成功后发送');
+    });
+
+    const sends = commandsOn(port, 'send');
+    expect(sends).toHaveLength(1);
+    expect(sends[0]!.text).toBe('重试成功后发送');
+  });
+
+  it('ignores late failed history request after session switch and does not poison current session', async () => {
+    let rejectSession1: ((err: any) => void) | undefined;
+    let resolveSession2: ((val: any) => void) | undefined;
+
+    (chrome.runtime.sendMessage as ReturnType<typeof vi.fn>).mockImplementation(async (msg: any) => {
+      if (msg.type === 'GET_CONVERSATION_MESSAGES') {
+        if (msg.conversationId === 'session-1') {
+          return new Promise((_, reject) => {
+            rejectSession1 = reject;
+          });
+        }
+        if (msg.conversationId === 'session-2') {
+          return new Promise((resolve) => {
+            resolveSession2 = resolve;
+          });
+        }
+      }
+      return [];
+    });
+
+    // Mount session-1 (request in flight)
+    await render('session-1', null);
+    expect(current!.ready).toBe(false);
+    expect(current!.restoring).toBe(true);
+
+    // Switch to session-2 before session-1 completes
+    await render('session-2', null);
+
+    // Session-2 loads successfully
+    const session2Msg: ConversationMessage = {
+      id: 'msg-s2',
+      conversationId: 'session-2',
+      turnId: 'turn-s2',
+      role: 'assistant',
+      content: '会话2的历史消息',
+      status: 'complete',
+      createdAt: 2000,
+    };
+
+    await act(async () => {
+      resolveSession2!([session2Msg]);
+    });
+
+    expect(current!.ready).toBe(true);
+    expect(current!.restoring).toBe(false);
+    expect(current!.restorationError).toBeNull();
+    expect(current!.entries).toHaveLength(1);
+    expect(current!.entries[0]!.text).toBe('会话2的历史消息');
+
+    // Now session-1's old request fails late
+    await act(async () => {
+      rejectSession1!(new Error('Delayed failure from old session-1'));
+    });
+
+    // Session-2 state must remain completely unpoisoned
+    expect(current!.ready).toBe(true);
+    expect(current!.restoring).toBe(false);
+    expect(current!.restorationError).toBeNull();
+    expect(current!.error).toBeNull();
+    expect(current!.entries).toHaveLength(1);
+    expect(current!.entries[0]!.text).toBe('会话2的历史消息');
+  });
+
+  it('clearing session clears obsolete restoration error', async () => {
+    (chrome.runtime.sendMessage as ReturnType<typeof vi.fn>).mockImplementation(async (msg: any) => {
+      if (msg.type === 'GET_CONVERSATION_MESSAGES') {
+        throw new Error('Database read failed');
+      }
+      return [];
+    });
+
+    await render('session-1', null);
+    expect(current!.restorationError).toBe('加载会话历史失败，请稍后重试。');
+
+    // Switch to null (clearing session)
+    await render(null, null);
+
+    expect(current!.ready).toBe(true);
+    expect(current!.restoring).toBe(false);
+    expect(current!.restorationError).toBeNull();
+    expect(current!.error).toBeNull();
+  });
+
+  it('does not turn ordinary stream/model errors into restoration errors', async () => {
+    await render('session-1', null);
+    const port = ports[0]!;
+
+    await act(async () => {
+      current!.send(null, '正常发送');
+    });
+
+    const turnId = commandsOn(port, 'send')[0]!.turnId!;
+
+    await act(async () => {
+      port.emitMessage({
+        type: 'error',
+        message: '模型过载',
+        sessionId: 'session-1',
+        turnId,
+      });
+    });
+
+    expect(current!.error).toBe('模型过载');
+    expect(current!.restorationError).toBeNull();
+  });
 });

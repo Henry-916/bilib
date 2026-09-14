@@ -147,15 +147,22 @@ export function useConversations(
   );
 
   const loadDurable = useCallback(
-    async (isCurrent: () => boolean = () => true) => {
-      if (saveHistory !== true) return;
+    async (isCurrent: () => boolean = () => true): Promise<Conversation[] | null> => {
+      if (saveHistory !== true) return null;
       const operationGeneration = generationRef.current;
 
       const listKey = vKey ?? '__all__';
       setLoading(true);
       try {
         const list = await getDurableList(listKey, vKey);
-        if (!isCurrent() || generationRef.current !== operationGeneration) return;
+        if (
+          !isCurrent() ||
+          generationRef.current !== operationGeneration ||
+          saveHistoryRef.current !== true
+        ) {
+          return null;
+        }
+        conversationsRef.current = list;
         setConversations(list);
         setActiveId((previous) => {
           if (
@@ -168,10 +175,12 @@ export function useConversations(
           return list[0]?.id ?? null;
         });
         temporaryIdsRef.current.clear();
+        return list;
       } catch (error) {
         if (isCurrent() && generationRef.current === operationGeneration) {
           console.error('[vsub] failed to load conversations', error);
         }
+        return null;
       } finally {
         if (isCurrent() && generationRef.current === operationGeneration) setLoading(false);
       }
@@ -319,7 +328,7 @@ export function useConversations(
     return promise;
   }, [createDurable, createTemporary, getDurableList]);
 
-  const refresh = useCallback(() => loadDurable(), [loadDurable]);
+  const refresh = useCallback((): Promise<Conversation[] | null> => loadDurable(), [loadDurable]);
 
   const create = useCallback(
     async (title?: string) => {

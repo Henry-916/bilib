@@ -58,12 +58,17 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
   const [entries, setEntries] = useState<ChatEntry[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [restorationErrorState, setRestorationErrorState] = useState<{ sessionId: string; message: string } | null>(null);
   const [readySessionId, setReadySessionId] = useState<string | null>(sessionId ?? null);
 
   // Keep the event and command guards current during the render in which a
   // session changes. This closes the small window before the effects below
   // run where an old turn could otherwise be sent or applied.
   const currentSessionId = sessionId ?? null;
+  const restorationError =
+    restorationErrorState && restorationErrorState.sessionId === currentSessionId
+      ? restorationErrorState.message
+      : null;
   if (activeSessionRef.current !== currentSessionId) {
     activeSessionRef.current = currentSessionId;
     restorationGenerationRef.current += 1;
@@ -102,13 +107,18 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
               : [],
         })),
       );
+
+      setRestorationErrorState(null);
+      setError((prev) => (prev === '加载会话历史失败，请稍后重试。' ? null : prev));
+      restoredGenerationRef.current = generation;
+      restorationPendingRef.current = false;
+      setReadySessionId(id);
     } catch (loadError) {
       console.error('[vsub] failed to load session messages', loadError);
-    } finally {
       if (activeSessionRef.current === id && restorationGenerationRef.current === generation) {
-        restoredGenerationRef.current = generation;
-        restorationPendingRef.current = false;
-        setReadySessionId(id);
+        const message = '加载会话历史失败，请稍后重试。';
+        setRestorationErrorState({ sessionId: id, message });
+        setError(message);
       }
     }
   }, []);
@@ -381,6 +391,8 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
       restoredGenerationRef.current = restorationGenerationRef.current;
       setReadySessionId(null);
       setStreamingBoth(false);
+      setRestorationErrorState(null);
+      setError(null);
       return;
     }
 
@@ -389,6 +401,8 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
     setEntries([]);
     activeTurnRef.current = null;
     setStreamingBoth(false);
+    setRestorationErrorState(null);
+    setError(null);
     void loadMessages(sessionId, generation);
   }, [sessionId, beginRestoration, loadMessages, setStreamingBoth]);
 
@@ -406,7 +420,7 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
   const start = useCallback(
     (text: string, command: ChatPortCommand, attachments?: ChatAttachment[]) => {
       if (!isRestored()) {
-        setError('会话还在加载，请稍后再试。');
+        setError((prev) => prev || '会话还在加载，请稍后再试。');
         return;
       }
 
@@ -508,6 +522,9 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
 
   const reload = useCallback(() => {
     if (!sessionId) return;
+    setRestorationErrorState(null);
+    setError(null);
+    setReadySessionId(null);
     const generation = beginRestoration(sessionId);
     void loadMessages(sessionId, generation);
   }, [beginRestoration, loadMessages, sessionId]);
@@ -518,6 +535,7 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
     ready,
     restoring: !ready,
     error,
+    restorationError,
     send,
     summarize,
     abort,

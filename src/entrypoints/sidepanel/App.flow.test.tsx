@@ -1060,4 +1060,93 @@ describe('App executable chat message flow', () => {
       expect(port.postMessage.mock.calls.some(([message]: [{ type?: string }]) => message.type === 'send')).toBe(false);
     }
   });
+
+  it('recovers from history restoration failure via retry affordance and permits subsequent send', async () => {
+    let failMessages = true;
+    send.mockImplementation(async (message: { type: string; conversationId?: string }) => {
+      if (message.type === 'GET_SETTINGS') return settings;
+      if (message.type === 'GET_VIDEO_STATE') return { video: currentVideo, transcript: null, currentMs: 0 };
+      if (message.type === 'GET_CONVERSATIONS') return [durable('durable-1', currentVideo ?? video)];
+      if (message.type === 'GET_CONVERSATION_MESSAGES') {
+        if (failMessages) throw new Error('Database history read failed');
+        return [];
+      }
+      if (message.type === 'GET_TRANSLATION') return null;
+      if (message.type === 'FETCH_TRANSCRIPT') return { ok: false, reason: 'no-subtitles' };
+      throw new Error(`unexpected message ${message.type}`);
+    });
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+      for (let index = 0; index < 5; index += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    });
+
+    // 1. Initial restoration failed: assert retry button is present in error display
+    const retryBtn = renderer.root.findAllByType('button').find(
+      (b) => b.props['aria-label'] === '重试加载历史' || (Array.isArray(b.props.children) && b.props.children.includes('重试')),
+    );
+    expect(retryBtn).toBeDefined();
+
+    const alertElements = renderer.root.findAllByProps({ role: 'alert' });
+    expect(alertElements.length).toBeGreaterThan(0);
+    expect(
+      alertElements.some((el) =>
+        el.findAll((n) => typeof n.children?.[0] === 'string' && n.children[0].includes('加载会话历史失败')).length > 0,
+      ),
+    ).toBe(true);
+
+    // 2. Blocked send: typing and attempting to send does NOT post to port
+    const input = renderer.root.findByType('textarea');
+    await act(async () => {
+      input.props.onChange({ target: { value: 'test blocked message' } });
+    });
+
+    const sendButton = renderer.root.findAllByProps({ 'aria-label': '发送' })[0];
+    await act(async () => {
+      sendButton?.props.onClick();
+      await Promise.resolve();
+    });
+
+    const port = connect.mock.results[0]?.value;
+    expect(port).toBeDefined();
+    expect(
+      port.postMessage.mock.calls.some(([message]: [{ type?: string }]) => message.type === 'send'),
+    ).toBe(false);
+
+    // 3. Mock history succeeds
+    failMessages = false;
+
+    // 4. Click retry button
+    await act(async () => {
+      retryBtn!.props.onClick();
+      await Promise.resolve();
+      await Promise.resolve();
+      for (let index = 0; index < 5; index += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    });
+
+    // 5. Error and retry affordance are cleared
+    expect(renderer.root.findAllByProps({ 'aria-label': '重试加载历史' })).toHaveLength(0);
+
+    // 6. Normal send is enabled and succeeds
+    await act(async () => {
+      sendButton?.props.onClick();
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    expect(
+      port.postMessage.mock.calls.some(
+        ([message]: [{ type?: string; sessionId?: string }]) =>
+          message.type === 'send' && message.sessionId === 'durable-1',
+      ),
+    ).toBe(true);
+  });
 });

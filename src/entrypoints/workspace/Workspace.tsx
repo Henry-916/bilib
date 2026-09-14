@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Source } from '@/core/domain';
 import { send, type Conversation, type Theme } from '@/core/messaging';
+import { ConversationProjectScopeDrawer } from '@/entrypoints/sidepanel/ConversationProjectScopeDrawer';
 import { useConversations } from '@/entrypoints/sidepanel/useConversations';
 import { useProjects, type Project } from '@/entrypoints/sidepanel/useProjects';
 import { useTheme } from '@/ui/useTheme';
+import { WorkspaceConversationChat } from './WorkspaceConversationChat';
 import {
   AlertCircleIcon,
   ClockIcon,
@@ -78,12 +80,12 @@ export function Workspace() {
   const sourceReqGenRef = useRef(0);
   const isMountedRef = useRef(true);
 
-  // Optimistic fallback for freshly created project conversation detail
-  const [optimisticConversation, setOptimisticConversation] = useState<Conversation | null>(null);
-
   // Creating project conversation state
   const [isCreatingConv, setIsCreatingConv] = useState(false);
   const [createConvError, setCreateConvError] = useState<string | null>(null);
+
+  // Scope editing drawer state
+  const [showScopeDrawer, setShowScopeDrawer] = useState(false);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -100,8 +102,7 @@ export function Workspace() {
 
   const selectedConversation =
     navSelection?.type === 'conversation'
-      ? (conversations.conversations.find((c) => c.id === navSelection.id) ??
-         (optimisticConversation?.id === navSelection.id ? optimisticConversation : null))
+      ? conversations.conversations.find((c) => c.id === navSelection.id) ?? null
       : null;
 
   // Load sources for a project with stale-response and unmount guards
@@ -151,8 +152,19 @@ export function Workspace() {
       if (!created || !created.id) {
         throw new Error('创建会话失败，未返回有效会话记录。');
       }
-      setOptimisticConversation(created);
-      await conversations.refresh();
+      let refreshedList: Conversation[] | null = null;
+      try {
+        refreshedList = await conversations.refresh();
+      } catch {
+        // Swallowed or caught refresh error
+      }
+      // Use the authoritative refresh result rather than waiting for React to
+      // commit its state update before confirming the durable record exists.
+      const isPopulated = Array.isArray(refreshedList) && refreshedList.some((c) => c.id === created.id);
+      if (!isPopulated) {
+        setCreateConvError('会话已创建，但在刷新会话列表时未获取到该会话，请手动刷新列表重试。');
+        return;
+      }
       conversations.select(created.id);
       setNavSelection({ type: 'conversation', id: created.id });
     } catch (err) {
@@ -390,12 +402,21 @@ export function Workspace() {
             <ConversationDetail
               conversation={selectedConversation}
               allProjects={projects.projects}
+              onOpenScopeDrawer={() => setShowScopeDrawer(true)}
             />
           ) : (
             <EmptyDetailPlaceholder />
           )}
         </main>
       </div>
+
+      <ConversationProjectScopeDrawer
+        isOpen={showScopeDrawer}
+        onClose={() => setShowScopeDrawer(false)}
+        activeConversation={selectedConversation}
+        saveHistory={conversations.saveHistory}
+        setProjectIds={conversations.setProjectIds}
+      />
     </div>
   );
 }
@@ -585,9 +606,11 @@ function ProjectDetail({
 function ConversationDetail({
   conversation,
   allProjects,
+  onOpenScopeDrawer,
 }: {
   conversation: Conversation;
   allProjects: Project[];
+  onOpenScopeDrawer: () => void;
 }) {
   const scopedProjectNames = conversation.projectIds
     .map((pid) => allProjects.find((p) => p.id === pid)?.name ?? pid)
@@ -597,28 +620,45 @@ function ConversationDetail({
     <div className="max-w-4xl space-y-6" data-testid="conversation-detail">
       {/* Header */}
       <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/50 p-5 dark:border-neutral-800 dark:bg-neutral-800/40">
-        <div className="flex items-center gap-2.5">
-          <span className="rounded-md bg-purple-100 p-1.5 text-purple-600 dark:bg-purple-950/60 dark:text-purple-400">
-            <MessageSquareIcon className="h-5 w-5" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <h2 className="truncate text-lg font-bold text-neutral-900 dark:text-neutral-100">
-              {conversation.title || '未命名会话'}
-            </h2>
-            <div className="mt-1 font-mono text-xs text-neutral-400 dark:text-neutral-500">
-              ID: {conversation.id}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2.5">
+            <span className="rounded-md bg-purple-100 p-1.5 text-purple-600 dark:bg-purple-950/60 dark:text-purple-400">
+              <MessageSquareIcon className="h-5 w-5" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <h2 className="truncate text-lg font-bold text-neutral-900 dark:text-neutral-100">
+                {conversation.title || '未命名会话'}
+              </h2>
+              <div className="mt-1 font-mono text-xs text-neutral-400 dark:text-neutral-500">
+                ID: {conversation.id}
+              </div>
             </div>
           </div>
+          <button
+            type="button"
+            data-testid="edit-conversation-scope-btn"
+            onClick={onOpenScopeDrawer}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 shadow-xs transition hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
+            title="修改该会话关联的知识库项目"
+          >
+            <FolderIcon className="h-3.5 w-3.5 text-neutral-500 dark:text-neutral-400" />
+            <span>编辑知识范围</span>
+          </button>
         </div>
       </div>
 
       {/* Metadata Grid */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="rounded-xl border border-neutral-200/70 p-4 dark:border-neutral-800">
-          <div className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
-            知识项目范围
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
+              知识项目范围
+            </span>
+            <span className="rounded-full bg-neutral-100 px-1.5 py-0.2 text-[10px] font-medium text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
+              {conversation.projectIds.length} 个项目
+            </span>
           </div>
-          <div className="mt-1.5">
+          <div className="mt-2">
             {scopedProjectNames.length > 0 ? (
               <div className="flex flex-wrap gap-1.5">
                 {scopedProjectNames.map((name, idx) => (
@@ -632,7 +672,9 @@ function ConversationDetail({
                 ))}
               </div>
             ) : (
-              <span className="text-xs text-neutral-500 dark:text-neutral-400">未关联知识项目</span>
+              <span className="text-xs text-amber-600 dark:text-amber-400">
+                未关联知识项目（对话已停用）
+              </span>
             )}
           </div>
         </div>
@@ -641,7 +683,7 @@ function ConversationDetail({
           <div className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
             关联视频
           </div>
-          <div className="mt-1.5 text-xs font-mono text-neutral-700 dark:text-neutral-300">
+          <div className="mt-2 text-xs font-mono text-neutral-700 dark:text-neutral-300">
             {conversation.video ? (
               <span className="inline-flex items-center gap-1.5 rounded-md bg-neutral-100 px-2 py-0.5 dark:bg-neutral-800">
                 <VideoIcon className="h-3.5 w-3.5 text-neutral-500" />
@@ -650,7 +692,7 @@ function ConversationDetail({
                 </span>
               </span>
             ) : (
-              <span className="text-neutral-500 dark:text-neutral-400">无视频关联 (独立会话)</span>
+              <span className="text-neutral-500 dark:text-neutral-400">无视频关联 (独立项目会话)</span>
             )}
           </div>
         </div>
@@ -659,7 +701,7 @@ function ConversationDetail({
           <div className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
             会话状态
           </div>
-          <div className="mt-1.5 flex items-center gap-2">
+          <div className="mt-2 flex items-center gap-2">
             <span
               className={`inline-block h-2 w-2 rounded-full ${
                 conversation.status === 'active' ? 'bg-emerald-500' : 'bg-neutral-400'
@@ -679,11 +721,19 @@ function ConversationDetail({
           <div className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
             时间记录
           </div>
-          <div className="mt-1.5 space-y-0.5 text-xs text-neutral-600 dark:text-neutral-400">
+          <div className="mt-2 space-y-0.5 text-xs text-neutral-600 dark:text-neutral-400">
             <div>创建: {formatDate(conversation.createdAt)}</div>
             <div>最近更新: {formatDate(conversation.updatedAt)}</div>
           </div>
         </div>
+      </div>
+
+      {/* Workspace No-Video Chat */}
+      <div className="space-y-2">
+        <h3 className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
+          项目知识对话
+        </h3>
+        <WorkspaceConversationChat conversation={conversation} />
       </div>
     </div>
   );
