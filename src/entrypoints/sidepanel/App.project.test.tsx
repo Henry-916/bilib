@@ -497,4 +497,41 @@ describe('App project integration in sidepanel', () => {
     expect(videoChips[0]!.props.title).toBe('全栈架构');
     expect(renderer.root.findAllByProps({ 'data-testid': 'video-projects-unjoined' }).length).toBe(0);
   });
+
+  it('passes showProjects as mutation activity to useProjects, keeping P6B reads active while drawer is closed', async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+    });
+
+    // P6B header chip initially unjoined while drawer is closed
+    expect(renderer.root.findAllByProps({ 'data-testid': 'video-projects-unjoined' }).length).toBe(1);
+
+    // Open drawer (showProjects: true -> mutationActive: true)
+    const openBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    await act(async () => {
+      openBtn.props.onClick();
+    });
+
+    // Drawer is open -> mutation is active -> join project p1
+    const addBtn = renderer.root.findByProps({ title: '加入到 全栈架构' });
+    await act(async () => {
+      addBtn.props.onClick();
+    });
+
+    // Verify header chip is joined
+    expect(renderer.root.findAllByProps({ 'data-testid': 'video-project-chip' }).length).toBe(1);
+
+    // Close drawer (showProjects: false -> mutationActive: false)
+    const closeBtn = renderer.root.findByProps({ 'aria-label': '关闭' });
+    await act(async () => {
+      closeBtn.props.onClick();
+    });
+
+    // P6B invariant: Closing drawer must NOT clear current video project chips from header!
+    const videoChips = renderer.root.findAllByProps({ 'data-testid': 'video-project-chip' });
+    expect(videoChips.length).toBe(1);
+    expect(videoChips[0]!.props.title).toBe('全栈架构');
+  });
 });

@@ -2,7 +2,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { errorReply, type Project, type Source } from '@/core/messaging';
 import type { VideoInfo, VideoRef } from '@/core/transcript';
-import { useProjects, type UseProjectsOptions } from './useProjects';
+import { useProjects, type ProjectBatchResult, type UseProjectsOptions } from './useProjects';
 
 const mockVideoA: VideoInfo = {
   tid: 'generic',
@@ -18,6 +18,14 @@ const mockVideoB: VideoInfo = {
   title: '测试视频 B',
   url: 'https://example.com/video-b',
   durationMs: 300_000,
+};
+
+const mockVideoC: VideoInfo = {
+  tid: 'youtube',
+  vid: 'video-c',
+  title: '测试视频 C',
+  url: 'https://example.com/video-c',
+  durationMs: 180_000,
 };
 
 const mockSourceA: Source = {
@@ -85,6 +93,17 @@ describe('useProjects hook', () => {
       if (msg.type === 'ADD_VIDEO_TO_PROJECT') {
         memberships.add(msg.projectId as string);
         return mockSourceA;
+      }
+      if (msg.type === 'CREATE_PROJECT') {
+        const newProj: Project = {
+          id: 'p3',
+          name: msg.name as string,
+          description: msg.description as string | undefined,
+          createdAt: 300,
+          updatedAt: 300,
+        };
+        projectsList.push(newProj);
+        return newProj;
       }
       if (msg.type === 'CREATE_PROJECT_WITH_VIDEO') {
         const newProj: Project = {
@@ -759,5 +778,740 @@ describe('useProjects hook', () => {
     expect(hook.current.memberProjectIds.size).toBe(0);
     expect(hook.current.memberProjectIds.has('p1')).toBe(false);
     expect(hook.current.error).toBe('Video B fetch failed');
+  });
+
+  describe('P7B batch membership and action state', () => {
+    it('selection batch calls each distinct part independently and dedupes input by tid+vid', async () => {
+      const hook = renderHook(mockVideoA, { enabled: true, isOpen: true });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      sendMessageMock.mockClear();
+
+      let batchResult!: ProjectBatchResult;
+      await act(async () => {
+        batchResult = await hook.current.addVideosToProject('p2', [
+          mockVideoA,
+          mockVideoB,
+          mockVideoA, // duplicate ref
+          mockVideoC,
+        ]);
+      });
+
+      // Assert deduped: exactly 3 ADD_VIDEO_TO_PROJECT calls in order
+      const addCalls = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) => (args[0] as { type: string }).type === 'ADD_VIDEO_TO_PROJECT',
+      );
+      expect(addCalls).toHaveLength(3);
+      expect(addCalls[0]?.[0]).toEqual({
+        type: 'ADD_VIDEO_TO_PROJECT',
+        projectId: 'p2',
+        video: mockVideoA,
+      });
+      expect(addCalls[1]?.[0]).toEqual({
+        type: 'ADD_VIDEO_TO_PROJECT',
+        projectId: 'p2',
+        video: mockVideoB,
+      });
+      expect(addCalls[2]?.[0]).toEqual({
+        type: 'ADD_VIDEO_TO_PROJECT',
+        projectId: 'p2',
+        video: mockVideoC,
+      });
+
+      expect(batchResult).toEqual({
+        succeeded: [mockVideoA, mockVideoB, mockVideoC],
+        failed: [],
+        stale: false,
+      });
+      expect(hook.current.memberProjectIds.has('p2')).toBe(true);
+      expect(hook.current.actionLoadingProjectId).toBeNull();
+      expect(hook.current.error).toBeNull();
+    });
+
+    it('partial rejection yet later part succeeds and result preserves both without rollback', async () => {
+      const membershipsByVideo = new Map<string, Set<string>>([
+        ['generic:video-a', new Set(['p1'])],
+        ['bilibili:video-b', new Set()],
+      ]);
+
+      sendMessageMock.mockImplementation(
+        async (msg: { type: string; video?: { tid: string; vid: string }; projectId?: string }) => {
+          if (msg.type === 'GET_PROJECTS') return projectsList;
+          if (msg.type === 'GET_SOURCE_PROJECTS') {
+            const key = `${msg.video?.tid}:${msg.video?.vid}`;
+            const set = membershipsByVideo.get(key) ?? new Set();
+            return projectsList.filter((p) => set.has(p.id));
+          }
+          if (msg.type === 'ADD_VIDEO_TO_PROJECT') {
+            if (msg.video?.vid === 'video-a') {
+              throw new Error('部分视频A添加被拒');
+            }
+            const key = `${msg.video?.tid}:${msg.video?.vid}`;
+            let set = membershipsByVideo.get(key);
+            if (!set) {
+              set = new Set();
+              membershipsByVideo.set(key, set);
+            }
+            set.add(msg.projectId as string);
+            return mockSourceA;
+          }
+          return null;
+        },
+      );
+
+      const hook = renderHook(mockVideoA, { enabled: true, isOpen: true });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      let batchResult!: ProjectBatchResult;
+      await act(async () => {
+        batchResult = await hook.current.addVideosToProject('p2', [mockVideoA, mockVideoB]);
+      });
+
+      // Video A failed, Video B succeeded
+      expect(batchResult.failed).toEqual([mockVideoA]);
+      expect(batchResult.succeeded).toEqual([mockVideoB]);
+      expect(batchResult.stale).toBe(false);
+
+      // Current video (Video A) failed, so its membership does not include p2
+      expect(hook.current.memberProjectIds.has('p2')).toBe(false);
+      // Hook error communicates the failure without being erased by membership refresh
+      expect(hook.current.error).toBe('部分视频A添加被拒');
+      expect(hook.current.actionLoadingProjectId).toBeNull();
+    });
+
+    it('repeated input/second batch is safe (message calls can repeat; no false new local membership beyond current)', async () => {
+      // Memberships partitioned per video
+      const membershipsByVideo = new Map<string, Set<string>>([
+        ['generic:video-a', new Set(['p1'])],
+        ['bilibili:video-b', new Set()],
+      ]);
+
+      sendMessageMock.mockImplementation(
+        async (msg: { type: string; video?: { tid: string; vid: string }; projectId?: string }) => {
+          if (msg.type === 'GET_PROJECTS') return projectsList;
+          if (msg.type === 'GET_SOURCE_PROJECTS') {
+            const key = `${msg.video?.tid}:${msg.video?.vid}`;
+            const set = membershipsByVideo.get(key) ?? new Set();
+            return projectsList.filter((p) => set.has(p.id));
+          }
+          if (msg.type === 'ADD_VIDEO_TO_PROJECT') {
+            const key = `${msg.video?.tid}:${msg.video?.vid}`;
+            let set = membershipsByVideo.get(key);
+            if (!set) {
+              set = new Set();
+              membershipsByVideo.set(key, set);
+            }
+            set.add(msg.projectId as string);
+            return mockSourceA;
+          }
+          return null;
+        },
+      );
+
+      const hook = renderHook(mockVideoA, { enabled: true, isOpen: true });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(hook.current.memberProjectIds.has('p1')).toBe(true);
+      expect(hook.current.memberProjectIds.has('p2')).toBe(false);
+
+      // First batch: add Video B to p2
+      let firstBatchResult!: ProjectBatchResult;
+      await act(async () => {
+        firstBatchResult = await hook.current.addVideosToProject('p2', [mockVideoB]);
+      });
+
+      expect(firstBatchResult.succeeded).toEqual([mockVideoB]);
+      expect(firstBatchResult.failed).toEqual([]);
+      // Current video (Video A) must NOT falsely claim p2 membership!
+      expect(hook.current.memberProjectIds.has('p2')).toBe(false);
+
+      // Second batch: repeated call with same input is safe
+      let secondBatchResult!: ProjectBatchResult;
+      await act(async () => {
+        secondBatchResult = await hook.current.addVideosToProject('p2', [mockVideoB]);
+      });
+
+      expect(secondBatchResult.succeeded).toEqual([mockVideoB]);
+      expect(secondBatchResult.failed).toEqual([]);
+      // Still no false local membership for Video A
+      expect(hook.current.memberProjectIds.has('p2')).toBe(false);
+      expect(hook.current.memberProjectIds.has('p1')).toBe(true);
+    });
+
+    it('batch creation makes one CREATE_PROJECT then per-video ADD_VIDEO_TO_PROJECT and preserves success on later part failure', async () => {
+      let createdProj: Project | null = null;
+      sendMessageMock.mockImplementation(
+        async (msg: { type: string; name?: string; description?: string; video?: VideoInfo; projectId?: string }) => {
+          if (msg.type === 'GET_PROJECTS') return projectsList;
+          if (msg.type === 'GET_SOURCE_PROJECTS') {
+            return projectsList.filter((p) => memberships.has(p.id));
+          }
+          if (msg.type === 'CREATE_PROJECT') {
+            createdProj = {
+              id: 'p-batch',
+              name: msg.name as string,
+              description: msg.description as string | undefined,
+              createdAt: 400,
+              updatedAt: 400,
+            };
+            projectsList.push(createdProj);
+            return createdProj;
+          }
+          if (msg.type === 'ADD_VIDEO_TO_PROJECT') {
+            if (msg.video?.vid === 'video-b') {
+              throw new Error('视频 B 添加失败');
+            }
+            if (msg.video?.vid === 'video-a') {
+              memberships.add('p-batch');
+            }
+            return mockSourceA;
+          }
+          return null;
+        },
+      );
+
+      const hook = renderHook(mockVideoA, { enabled: true, isOpen: true });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      let res!: { project: Project | null; result: ProjectBatchResult };
+      await act(async () => {
+        res = await hook.current.createProjectAndAddVideos('批量项目', '批量描述', [
+          mockVideoA,
+          mockVideoB,
+          mockVideoC,
+        ]);
+      });
+
+      // Verifications:
+      // 1. Exactly 1 CREATE_PROJECT call
+      const createCalls = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) => (args[0] as { type: string }).type === 'CREATE_PROJECT',
+      );
+      expect(createCalls).toHaveLength(1);
+      expect(createCalls[0]?.[0]).toEqual({
+        type: 'CREATE_PROJECT',
+        name: '批量项目',
+        description: '批量描述',
+      });
+
+      // 2. Explicitly 0 CREATE_PROJECT_WITH_VIDEO calls for batch creation
+      const createWithVideoCalls = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) => (args[0] as { type: string }).type === 'CREATE_PROJECT_WITH_VIDEO',
+      );
+      expect(createWithVideoCalls).toHaveLength(0);
+
+      // 3. Exactly 3 ADD_VIDEO_TO_PROJECT calls for all videos in order (mockVideoA, mockVideoB, mockVideoC)
+      const addCalls = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) => (args[0] as { type: string }).type === 'ADD_VIDEO_TO_PROJECT',
+      );
+      expect(addCalls).toHaveLength(3);
+      expect(addCalls[0]?.[0]).toEqual({
+        type: 'ADD_VIDEO_TO_PROJECT',
+        projectId: 'p-batch',
+        video: mockVideoA,
+      });
+      expect(addCalls[1]?.[0]).toEqual({
+        type: 'ADD_VIDEO_TO_PROJECT',
+        projectId: 'p-batch',
+        video: mockVideoB,
+      });
+      expect(addCalls[2]?.[0]).toEqual({
+        type: 'ADD_VIDEO_TO_PROJECT',
+        projectId: 'p-batch',
+        video: mockVideoC,
+      });
+
+      // 4. Project is retained and NOT rolled back
+      expect(res.project).not.toBeNull();
+      expect(res.project?.id).toBe('p-batch');
+      expect(res.result.succeeded).toEqual([mockVideoA, mockVideoC]);
+      expect(res.result.failed).toEqual([mockVideoB]);
+      expect(res.result.stale).toBe(false);
+
+      // 5. Hook state: project exists in projects, current video is member, error communicates partial failure
+      expect(hook.current.projects.some((p) => p.id === 'p-batch')).toBe(true);
+      expect(hook.current.memberProjectIds.has('p-batch')).toBe(true);
+      expect(hook.current.isCreating).toBe(false);
+      expect(hook.current.error).toBe('视频 B 添加失败');
+    });
+
+    it('P1 add rejection followed by P2 and P3 attempted/successful; created project remains and batch result accurately reports P1 failed, P2/P3 succeeded', async () => {
+      let createdProj: Project | null = null;
+      sendMessageMock.mockImplementation(
+        async (msg: { type: string; name?: string; description?: string; video?: VideoInfo; projectId?: string }) => {
+          if (msg.type === 'GET_PROJECTS') return projectsList;
+          if (msg.type === 'GET_SOURCE_PROJECTS') {
+            return projectsList.filter((p) => memberships.has(p.id));
+          }
+          if (msg.type === 'CREATE_PROJECT') {
+            createdProj = {
+              id: 'p-p1-fail',
+              name: msg.name as string,
+              description: msg.description as string | undefined,
+              createdAt: 450,
+              updatedAt: 450,
+            };
+            projectsList.push(createdProj);
+            return createdProj;
+          }
+          if (msg.type === 'ADD_VIDEO_TO_PROJECT') {
+            if (msg.video?.vid === 'video-a') {
+              throw new Error('P1 添加被拒');
+            }
+            return mockSourceA;
+          }
+          return null;
+        },
+      );
+
+      const hook = renderHook(mockVideoA, { enabled: true, isOpen: true });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      let res!: { project: Project | null; result: ProjectBatchResult };
+      await act(async () => {
+        res = await hook.current.createProjectAndAddVideos('测试项目', undefined, [
+          mockVideoA, // P1
+          mockVideoB, // P2
+          mockVideoC, // P3
+        ]);
+      });
+
+      // Assert CREATE_PROJECT was called and CREATE_PROJECT_WITH_VIDEO was not
+      const createCalls = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) => (args[0] as { type: string }).type === 'CREATE_PROJECT',
+      );
+      expect(createCalls).toHaveLength(1);
+      const createWithVideoCalls = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) => (args[0] as { type: string }).type === 'CREATE_PROJECT_WITH_VIDEO',
+      );
+      expect(createWithVideoCalls).toHaveLength(0);
+
+      // All 3 videos attempted ADD in order
+      const addCalls = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) => (args[0] as { type: string }).type === 'ADD_VIDEO_TO_PROJECT',
+      );
+      expect(addCalls).toHaveLength(3);
+      expect(addCalls[0]?.[0]).toEqual({
+        type: 'ADD_VIDEO_TO_PROJECT',
+        projectId: 'p-p1-fail',
+        video: mockVideoA,
+      });
+      expect(addCalls[1]?.[0]).toEqual({
+        type: 'ADD_VIDEO_TO_PROJECT',
+        projectId: 'p-p1-fail',
+        video: mockVideoB,
+      });
+      expect(addCalls[2]?.[0]).toEqual({
+        type: 'ADD_VIDEO_TO_PROJECT',
+        projectId: 'p-p1-fail',
+        video: mockVideoC,
+      });
+
+      // Created project remains and batch result accurately reports P1 failed, P2/P3 succeeded
+      expect(res.project).not.toBeNull();
+      expect(res.project?.id).toBe('p-p1-fail');
+      expect(res.result.succeeded).toEqual([mockVideoB, mockVideoC]);
+      expect(res.result.failed).toEqual([mockVideoA]);
+      expect(res.result.stale).toBe(false);
+
+      // Current video (Video A) was P1 and failed, so it is not a member
+      expect(hook.current.memberProjectIds.has('p-p1-fail')).toBe(false);
+      expect(hook.current.projects.some((p) => p.id === 'p-p1-fail')).toBe(true);
+      expect(hook.current.error).toBe('P1 添加被拒');
+      expect(hook.current.isCreating).toBe(false);
+    });
+
+    it('all selected P adds reject; CREATE_PROJECT succeeds and resulting project remains (and zero successes / failures reported)', async () => {
+      let createdProj: Project | null = null;
+      sendMessageMock.mockImplementation(
+        async (msg: { type: string; name?: string; description?: string; video?: VideoInfo; projectId?: string }) => {
+          if (msg.type === 'GET_PROJECTS') return projectsList;
+          if (msg.type === 'GET_SOURCE_PROJECTS') return [];
+          if (msg.type === 'CREATE_PROJECT') {
+            createdProj = {
+              id: 'p-all-fail',
+              name: msg.name as string,
+              description: msg.description as string | undefined,
+              createdAt: 460,
+              updatedAt: 460,
+            };
+            projectsList.push(createdProj);
+            return createdProj;
+          }
+          if (msg.type === 'ADD_VIDEO_TO_PROJECT') {
+            throw new Error(`视频 ${msg.video?.vid} 添加失败`);
+          }
+          return null;
+        },
+      );
+
+      const hook = renderHook(mockVideoA, { enabled: true, isOpen: true });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      let res!: { project: Project | null; result: ProjectBatchResult };
+      await act(async () => {
+        res = await hook.current.createProjectAndAddVideos('全失败项目', undefined, [mockVideoA, mockVideoB]);
+      });
+
+      // Assert CREATE_PROJECT was called and CREATE_PROJECT_WITH_VIDEO was not
+      const createCalls = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) => (args[0] as { type: string }).type === 'CREATE_PROJECT',
+      );
+      expect(createCalls).toHaveLength(1);
+      const createWithVideoCalls = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) => (args[0] as { type: string }).type === 'CREATE_PROJECT_WITH_VIDEO',
+      );
+      expect(createWithVideoCalls).toHaveLength(0);
+
+      // Both videos were attempted
+      const addCalls = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) => (args[0] as { type: string }).type === 'ADD_VIDEO_TO_PROJECT',
+      );
+      expect(addCalls).toHaveLength(2);
+
+      // Project remains created!
+      expect(res.project).not.toBeNull();
+      expect(res.project?.id).toBe('p-all-fail');
+      // Zero successes, all failures reported
+      expect(res.result.succeeded).toEqual([]);
+      expect(res.result.failed).toEqual([mockVideoA, mockVideoB]);
+      expect(res.result.stale).toBe(false);
+
+      // Hook state
+      expect(hook.current.projects.some((p) => p.id === 'p-all-fail')).toBe(true);
+      expect(hook.current.memberProjectIds.has('p-all-fail')).toBe(false);
+      expect(hook.current.error).toBe('视频 video-b 添加失败');
+      expect(hook.current.isCreating).toBe(false);
+    });
+
+    it('stale video switch halts remaining mutations and does not mutate Video B membership/UI', async () => {
+      let resolveAddA!: (val: Source) => void;
+      const addAPromise = new Promise<Source>((resolve) => {
+        resolveAddA = resolve;
+      });
+
+      sendMessageMock.mockImplementation(async (msg: { type: string; video?: VideoInfo }) => {
+        if (msg.type === 'GET_PROJECTS') return projectsList;
+        if (msg.type === 'GET_SOURCE_PROJECTS') return [];
+        if (msg.type === 'ADD_VIDEO_TO_PROJECT') {
+          if (msg.video?.vid === 'video-a') return addAPromise;
+          return mockSourceA;
+        }
+        return null;
+      });
+
+      const hook = renderHook(mockVideoA, { enabled: true, isOpen: true });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      let batchPromise!: Promise<ProjectBatchResult>;
+      act(() => {
+        batchPromise = hook.current.addVideosToProject('p2', [mockVideoA, mockVideoB]);
+      });
+
+      expect(hook.current.actionLoadingProjectId).toBe('p2');
+
+      // User switches to Video B while first call (video A) is in-flight
+      hook.rerender(mockVideoB, { enabled: true, isOpen: true });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(hook.current.actionLoadingProjectId).toBeNull();
+
+      // Resolve video A
+      let batchResult!: ProjectBatchResult;
+      await act(async () => {
+        resolveAddA(mockSourceA);
+        batchResult = await batchPromise;
+      });
+
+      // Stale batch returns stale: true
+      expect(batchResult.stale).toBe(true);
+      expect(batchResult.succeeded).toEqual([mockVideoA]);
+
+      // Message for video B must NEVER have been sent because operation halted upon becoming stale!
+      const addCallsForB = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) =>
+          (args[0] as { type: string }).type === 'ADD_VIDEO_TO_PROJECT' &&
+          (args[0] as { video?: VideoInfo }).video?.vid === 'video-b',
+      );
+      expect(addCallsForB).toHaveLength(0);
+
+      // Video B's UI/membership is clean and unpolluted
+      expect(hook.current.memberProjectIds.has('p2')).toBe(false);
+      expect(hook.current.actionLoadingProjectId).toBeNull();
+      expect(hook.current.error).toBeNull();
+    });
+
+    it('CREATE_PROJECT rejection means zero ADD_VIDEO_TO_PROJECT sends and returns project null with all items failed without fabrication', async () => {
+      sendMessageMock.mockImplementation(async (msg: { type: string }) => {
+        if (msg.type === 'GET_PROJECTS') return projectsList;
+        if (msg.type === 'GET_SOURCE_PROJECTS') return [];
+        if (msg.type === 'CREATE_PROJECT') {
+          throw new Error('数据库拒绝创建项目');
+        }
+        return null;
+      });
+
+      const hook = renderHook(mockVideoA, { enabled: true, isOpen: true });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      let res!: { project: Project | null; result: ProjectBatchResult };
+      await act(async () => {
+        res = await hook.current.createProjectAndAddVideos('失败项目', undefined, [mockVideoA, mockVideoB]);
+      });
+
+      expect(res.project).toBeNull();
+      expect(res.result.succeeded).toEqual([]);
+      expect(res.result.failed).toEqual([mockVideoA, mockVideoB]);
+      expect(res.result.stale).toBe(false);
+
+      // Verify zero CREATE_PROJECT_WITH_VIDEO and zero ADD_VIDEO_TO_PROJECT calls were made
+      const createWithVideoCalls = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) => (args[0] as { type: string }).type === 'CREATE_PROJECT_WITH_VIDEO',
+      );
+      expect(createWithVideoCalls).toHaveLength(0);
+
+      const createCalls = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) => (args[0] as { type: string }).type === 'CREATE_PROJECT',
+      );
+      expect(createCalls).toHaveLength(1);
+
+      const addCalls = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) => (args[0] as { type: string }).type === 'ADD_VIDEO_TO_PROJECT',
+      );
+      expect(addCalls).toHaveLength(0);
+
+      // Hook state
+      expect(hook.current.isCreating).toBe(false);
+      expect(hook.current.error).toBe('数据库拒绝创建项目');
+      expect(hook.current.projects.some((p) => p.name === '失败项目')).toBe(false);
+    });
+
+    it('batch creation validates empty name or empty videos before IPC', async () => {
+      const hook = renderHook(mockVideoA, { enabled: true, isOpen: true });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      sendMessageMock.mockClear();
+
+      // Empty name
+      let emptyNameRes!: { project: Project | null; result: ProjectBatchResult };
+      await act(async () => {
+        emptyNameRes = await hook.current.createProjectAndAddVideos('   ', undefined, [mockVideoA]);
+      });
+      expect(emptyNameRes.project).toBeNull();
+      expect(emptyNameRes.result.failed).toEqual([mockVideoA]);
+      expect(hook.current.error).toBe('项目名称不能为空');
+      expect(sendMessageMock).not.toHaveBeenCalled();
+
+      // Empty videos
+      let emptyVideosRes!: { project: Project | null; result: ProjectBatchResult };
+      await act(async () => {
+        emptyVideosRes = await hook.current.createProjectAndAddVideos('有效名称', undefined, []);
+      });
+      expect(emptyVideosRes.project).toBeNull();
+      expect(emptyVideosRes.result.failed).toEqual([]);
+      expect(hook.current.error).toBe('请选择至少一个有效视频');
+      expect(sendMessageMock).not.toHaveBeenCalled();
+    });
+
+    it('production-shaped mutationActive false while in-flight halts mutations and clears flags without erasing reads or membership', async () => {
+      let resolveAddA!: (val: Source) => void;
+      const addAPromise = new Promise<Source>((resolve) => {
+        resolveAddA = resolve;
+      });
+
+      sendMessageMock.mockImplementation(async (msg: { type: string; video?: VideoInfo }) => {
+        if (msg.type === 'GET_PROJECTS') return projectsList;
+        if (msg.type === 'GET_SOURCE_PROJECTS') {
+          return projectsList.filter((p) => memberships.has(p.id));
+        }
+        if (msg.type === 'ADD_VIDEO_TO_PROJECT') {
+          if (msg.video?.vid === 'video-a') return addAPromise;
+          return mockSourceA;
+        }
+        return null;
+      });
+
+      // Hook starts with reads active (isOpen: true) and mutation active (drawer open: mutationActive: true)
+      const hook = renderHook(mockVideoA, { enabled: true, isOpen: true, mutationActive: true });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Normal read membership is populated
+      expect(hook.current.memberProjectIds.has('p1')).toBe(true);
+
+      // Start batch mutation
+      let batchPromise!: Promise<ProjectBatchResult>;
+      act(() => {
+        batchPromise = hook.current.addVideosToProject('p2', [mockVideoA, mockVideoB]);
+      });
+
+      expect(hook.current.actionLoadingProjectId).toBe('p2');
+
+      // Drawer closes in App: mutationActive becomes false, BUT reads remain active (isOpen: true)!
+      hook.rerender(mockVideoA, { enabled: true, isOpen: true, mutationActive: false });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Crucial: mutation flags synchronously clear...
+      expect(hook.current.actionLoadingProjectId).toBeNull();
+      // ...BUT ordinary current-video membership read state is NOT erased or disabled!
+      expect(hook.current.memberProjectIds.has('p1')).toBe(true);
+      expect(hook.current.loadingMemberships).toBe(false);
+
+      // Now resolve the in-flight write for Video A
+      let batchResult!: ProjectBatchResult;
+      await act(async () => {
+        resolveAddA(mockSourceA);
+        batchResult = await batchPromise;
+      });
+
+      // Stale batch returns stale: true
+      expect(batchResult.stale).toBe(true);
+      expect(batchResult.succeeded).toEqual([mockVideoA]);
+
+      // Video B write was never sent!
+      const addCallsForB = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) =>
+          (args[0] as { type: string }).type === 'ADD_VIDEO_TO_PROJECT' &&
+          (args[0] as { video?: VideoInfo }).video?.vid === 'video-b',
+      );
+      expect(addCallsForB).toHaveLength(0);
+
+      // Membership read remains clean and intact
+      expect(hook.current.memberProjectIds.has('p1')).toBe(true);
+      expect(hook.current.memberProjectIds.has('p2')).toBe(false);
+      expect(hook.current.actionLoadingProjectId).toBeNull();
+      expect(hook.current.error).toBeNull();
+    });
+
+    it('in-hook concurrency: deferred batch add rejects direct create call without sending CREATE, batch completes untruncated, both flags clear', async () => {
+      let resolveAddA!: (val: Source) => void;
+      const addAPromise = new Promise<Source>((resolve) => {
+        resolveAddA = resolve;
+      });
+
+      sendMessageMock.mockImplementation(async (msg: { type: string; video?: VideoInfo }) => {
+        if (msg.type === 'GET_PROJECTS') return projectsList;
+        if (msg.type === 'GET_SOURCE_PROJECTS') return [];
+        if (msg.type === 'ADD_VIDEO_TO_PROJECT') {
+          if (msg.video?.vid === 'video-a') return addAPromise;
+          return mockSourceA;
+        }
+        if (msg.type === 'CREATE_PROJECT_WITH_VIDEO') {
+          return { id: 'p-concur', name: '并发项目', createdAt: 500, updatedAt: 500 };
+        }
+        return null;
+      });
+
+      const hook = renderHook(mockVideoA, { enabled: true, isOpen: true, mutationActive: true });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Start batch add of [mockVideoA, mockVideoB]
+      let batchPromise!: Promise<ProjectBatchResult>;
+      act(() => {
+        batchPromise = hook.current.addVideosToProject('p2', [mockVideoA, mockVideoB]);
+      });
+
+      expect(hook.current.actionLoadingProjectId).toBe('p2');
+      expect(hook.current.isCreating).toBe(false);
+
+      // While batch is in-flight, attempt a concurrent direct create
+      let concurrentCreateResult: Project | null = 'not-null' as unknown as Project;
+      await act(async () => {
+        concurrentCreateResult = await hook.current.createProjectAndAddCurrentVideo('并发项目');
+      });
+
+      // Second operation was rejected by synchronous busy guard
+      expect(concurrentCreateResult).toBeNull();
+
+      // Verify NO CREATE_PROJECT_WITH_VIDEO message was sent!
+      const createCalls = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) => (args[0] as { type: string }).type === 'CREATE_PROJECT_WITH_VIDEO',
+      );
+      expect(createCalls).toHaveLength(0);
+
+      // Settle the deferred batch write for Video A
+      let batchResult!: ProjectBatchResult;
+      await act(async () => {
+        resolveAddA(mockSourceA);
+        batchResult = await batchPromise;
+      });
+
+      // First batch completed untruncated (both Video A and Video B succeeded)
+      expect(batchResult.stale).toBe(false);
+      expect(batchResult.succeeded).toEqual([mockVideoA, mockVideoB]);
+      expect(batchResult.failed).toEqual([]);
+
+      // Verify Video B was indeed sent
+      const addCallsForB = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) =>
+          (args[0] as { type: string }).type === 'ADD_VIDEO_TO_PROJECT' &&
+          (args[0] as { video?: VideoInfo }).video?.vid === 'video-b',
+      );
+      expect(addCallsForB).toHaveLength(1);
+
+      // Both loading/creating flags clear cleanly
+      expect(hook.current.actionLoadingProjectId).toBeNull();
+      expect(hook.current.isCreating).toBe(false);
+    });
+
+    it('single mutations honor mutationActive: false by rejecting without IPC', async () => {
+      const hook = renderHook(mockVideoA, { enabled: true, isOpen: true, mutationActive: false });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      sendMessageMock.mockClear();
+
+      let addResult = true;
+      await act(async () => {
+        addResult = await hook.current.addCurrentVideoToProject('p2');
+      });
+      expect(addResult).toBe(false);
+
+      let createResult: Project | null = null;
+      await act(async () => {
+        createResult = await hook.current.createProjectAndAddCurrentVideo('新项目');
+      });
+      expect(createResult).toBeNull();
+
+      expect(sendMessageMock).not.toHaveBeenCalled();
+    });
   });
 });

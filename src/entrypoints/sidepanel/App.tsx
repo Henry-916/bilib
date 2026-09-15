@@ -104,7 +104,7 @@ export function App() {
   const [showHistory, setShowHistory] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
   const [showScopeDrawer, setShowScopeDrawer] = useState(false);
-  const projects = useProjects(state.video);
+  const projects = useProjects(state.video, { mutationActive: showProjects });
   const prevShowProjectsRef = useRef(showProjects);
   useEffect(() => {
     if (showProjects && !prevShowProjectsRef.current) {

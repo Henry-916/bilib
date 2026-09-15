@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { videoKey as makeVideoKey, type VideoInfo, type VideoRef } from '@/core/transcript';
+import { send, type BilibiliPartsInfo } from '@/core/messaging';
+import type { VideoPart } from '@/capture/adapters/bilibili';
 import { useProjects, type UseProjectsResult } from './useProjects';
 import {
   AlertCircleIcon,
@@ -16,6 +18,18 @@ export interface ProjectSelectDrawerProps {
   onClose: () => void;
   video: VideoInfo | VideoRef | null;
   projectState?: UseProjectsResult;
+}
+
+function isVideoInfo(video: VideoInfo | VideoRef | null): video is VideoInfo {
+  if (!video) return false;
+  return (
+    'title' in video &&
+    typeof video.title === 'string' &&
+    video.title.trim().length > 0 &&
+    'url' in video &&
+    typeof video.url === 'string' &&
+    video.url.trim().length > 0
+  );
 }
 
 export function ProjectSelectDrawer({
@@ -37,6 +51,8 @@ export function ProjectSelectDrawer({
     clearError,
     addCurrentVideoToProject,
     createProjectAndAddCurrentVideo,
+    addVideosToProject,
+    createProjectAndAddVideos,
   } = hook;
 
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -44,23 +60,200 @@ export function ProjectSelectDrawer({
   const [newProjectDesc, setNewProjectDesc] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  // Bilibili Multi-P parts state record, scoped to videoKey
+  const [partsRecord, setPartsRecord] = useState<{
+    videoKey: string;
+    info: BilibiliPartsInfo;
+    selectedPartVids: Set<string>;
+  } | null>(null);
 
   const stableVideo = useMemo<VideoRef | null>(
     () => (video ? { tid: video.tid, vid: video.vid } : null),
     [video?.tid, video?.vid],
   );
   const currentVideoKey = stableVideo ? makeVideoKey(stableVideo) : null;
+  const currentVideoUrl = video && 'url' in video && typeof video.url === 'string' ? video.url : null;
+  const isBilibiliCurrentVideo = Boolean(
+    video &&
+      video.tid === 'bilibili' &&
+      currentVideoUrl &&
+      currentVideoUrl.trim().length > 0,
+  );
 
-  // Clear drawer transient states (create form, search, success banner, error)
-  // whenever video identity or isOpen changes
+  // Generations & refs for stale guards
+  const partsGenRef = useRef(0);
+  const videoKeyRef = useRef<string | null>(currentVideoKey);
+  const isOpenRef = useRef(isOpen);
+  videoKeyRef.current = currentVideoKey;
+  isOpenRef.current = isOpen;
+
+  // Clear drawer transient states whenever video identity or isOpen changes
   useEffect(() => {
     setIsCreateOpen(false);
     setNewProjectName('');
     setNewProjectDesc('');
     setSearchQuery('');
     setSuccessMessage(null);
+    setLocalError(null);
     clearError();
   }, [isOpen, currentVideoKey, clearError]);
+
+  // Request Bilibili parts when drawer is open on a complete Bilibili video
+  useEffect(() => {
+    if (!isOpen || !isBilibiliCurrentVideo || !currentVideoUrl || !stableVideo || !currentVideoKey) {
+      partsGenRef.current += 1;
+      setPartsRecord(null);
+      return;
+    }
+
+    const currentGen = ++partsGenRef.current;
+    const targetKey = currentVideoKey;
+    const targetVid = stableVideo.vid;
+    const targetUrl = currentVideoUrl;
+
+    let active = true;
+
+    (async () => {
+      try {
+        const info = await send({
+          type: 'GET_BILIBILI_PARTS',
+          pageUrl: targetUrl,
+        });
+
+        if (
+          !active ||
+          !isOpenRef.current ||
+          currentGen !== partsGenRef.current ||
+          videoKeyRef.current !== targetKey
+        ) {
+          return;
+        }
+
+        if (info && Array.isArray(info.parts) && info.parts.length > 1) {
+          // Default select exactly current P by comparing current video.vid to part video.vid
+          const matching = info.parts.find((p: VideoPart) => p.video.vid === targetVid);
+          const initialSelected = new Set<string>();
+          if (matching) {
+            initialSelected.add(matching.video.vid);
+          } else if (info.parts[0]) {
+            initialSelected.add(info.parts[0].video.vid);
+          }
+
+          setPartsRecord({
+            videoKey: targetKey,
+            info,
+            selectedPartVids: initialSelected,
+          });
+        } else {
+          setPartsRecord(null);
+        }
+      } catch {
+        if (
+          !active ||
+          !isOpenRef.current ||
+          currentGen !== partsGenRef.current ||
+          videoKeyRef.current !== targetKey
+        ) {
+          return;
+        }
+        // On metadata fetch error, preserve normal current-video single flow rather than blocking drawer
+        setPartsRecord(null);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [isOpen, isBilibiliCurrentVideo, currentVideoKey, currentVideoUrl, stableVideo]);
+
+  // Derive visible parts record synchronously scoped to the exact currentVideoKey
+  const activeRecord = useMemo(() => {
+    if (!currentVideoKey || !partsRecord || partsRecord.videoKey !== currentVideoKey) {
+      return null;
+    }
+    return partsRecord;
+  }, [currentVideoKey, partsRecord]);
+
+  const partsInfo = activeRecord ? activeRecord.info : null;
+  const selectedPartVids = useMemo(() => {
+    return activeRecord ? activeRecord.selectedPartVids : new Set<string>();
+  }, [activeRecord]);
+
+  const hasMultiParts = Boolean(partsInfo && partsInfo.parts.length > 1);
+
+  const selectedParts = useMemo(() => {
+    if (!hasMultiParts || !partsInfo) return [];
+    return partsInfo.parts.filter((p) => selectedPartVids.has(p.video.vid));
+  }, [hasMultiParts, partsInfo, selectedPartVids]);
+
+  const allSelected = Boolean(
+    hasMultiParts &&
+      partsInfo &&
+      partsInfo.parts.length > 0 &&
+      partsInfo.parts.every((p) => selectedPartVids.has(p.video.vid)),
+  );
+
+  const isDefaultCurrentOnly = useMemo(() => {
+    if (!hasMultiParts) return true;
+    if (selectedParts.length !== 1) return false;
+    return Boolean(stableVideo && selectedParts[0]?.video.vid === stableVideo.vid);
+  }, [hasMultiParts, selectedParts, stableVideo]);
+
+  // Convert selected parts to full VideoInfo for batch mutation
+  const selectedVideos = useMemo<VideoInfo[]>(() => {
+    if (!hasMultiParts) {
+      return isVideoInfo(video) ? [video] : [];
+    }
+    return selectedParts.map((part) => {
+      const isCurrent = Boolean(stableVideo && part.video.vid === stableVideo.vid);
+      const safeDuration =
+        isCurrent && isVideoInfo(video) && Number.isFinite(video.durationMs) && video.durationMs >= 0
+          ? video.durationMs
+          : 0;
+      return {
+        tid: part.video.tid,
+        vid: part.video.vid,
+        title: part.title,
+        url: part.url,
+        durationMs: safeDuration,
+      };
+    });
+  }, [hasMultiParts, selectedParts, video, stableVideo]);
+
+  const togglePart = (vid: string) => {
+    if (!currentVideoKey) return;
+    setPartsRecord((prev) => {
+      if (!prev || prev.videoKey !== currentVideoKey) return prev;
+      const next = new Set(prev.selectedPartVids);
+      if (next.has(vid)) {
+        next.delete(vid);
+      } else {
+        next.add(vid);
+      }
+      return {
+        ...prev,
+        selectedPartVids: next,
+      };
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (!currentVideoKey) return;
+    setPartsRecord((prev) => {
+      if (!prev || prev.videoKey !== currentVideoKey) return prev;
+      const allSelectedNow =
+        prev.info.parts.length > 0 &&
+        prev.info.parts.every((p) => prev.selectedPartVids.has(p.video.vid));
+      return {
+        ...prev,
+        selectedPartVids: allSelectedNow
+          ? new Set()
+          : new Set(prev.info.parts.map((p) => p.video.vid)),
+      };
+    });
+  };
 
   const filteredProjects = useMemo(() => {
     if (!searchQuery.trim()) return projects;
@@ -71,6 +264,68 @@ export function ProjectSelectDrawer({
         (p.description && p.description.toLowerCase().includes(query)),
     );
   }, [projects, searchQuery]);
+
+  const displayError = localError || error;
+
+  const handleAddToProject = async (p: { id: string; name: string }) => {
+    clearError();
+    setLocalError(null);
+
+    if (!isDefaultCurrentOnly && addVideosToProject) {
+      const res = await addVideosToProject(p.id, selectedVideos);
+      if (res.stale) return;
+      if (res.failed.length > 0) {
+        setLocalError(`${res.failed.length} 个分P加入失败`);
+        if (res.succeeded.length > 0) {
+          setSuccessMessage(`已加入 ${res.succeeded.length} 个分P（${res.failed.length} 个失败）`);
+        }
+      } else if (res.succeeded.length > 0) {
+        setSuccessMessage(`已将 ${res.succeeded.length} 个分P加入「${p.name}」`);
+      }
+    } else {
+      const ok = await addCurrentVideoToProject(p.id);
+      if (ok) {
+        setSuccessMessage(`已将视频加入「${p.name}」`);
+      }
+    }
+  };
+
+  const handleCreateProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newProjectName.trim() || isCreating || actionLoadingProjectId !== null) return;
+    clearError();
+    setLocalError(null);
+
+    if (!isDefaultCurrentOnly && createProjectAndAddVideos) {
+      const { project, result } = await createProjectAndAddVideos(
+        newProjectName,
+        newProjectDesc || undefined,
+        selectedVideos,
+      );
+      if (result.stale) return;
+      if (project) {
+        setNewProjectName('');
+        setNewProjectDesc('');
+        setIsCreateOpen(false);
+        if (result.failed.length > 0) {
+          setLocalError(`${result.failed.length} 个分P加入失败`);
+          setSuccessMessage(
+            `已创建「${project.name}」并加入 ${result.succeeded.length} 个分P（${result.failed.length} 个失败）`,
+          );
+        } else {
+          setSuccessMessage(`已创建「${project.name}」并加入 ${result.succeeded.length} 个分P`);
+        }
+      }
+    } else {
+      const created = await createProjectAndAddCurrentVideo(newProjectName, newProjectDesc);
+      if (created) {
+        setNewProjectName('');
+        setNewProjectDesc('');
+        setIsCreateOpen(false);
+        setSuccessMessage(`已创建并加入项目「${created.name}」`);
+      }
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -90,11 +345,13 @@ export function ProjectSelectDrawer({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            disabled={isCreating || actionLoadingProjectId !== null}
             onClick={() => {
               clearError();
+              setLocalError(null);
               setIsCreateOpen((prev) => !prev);
             }}
-            className="inline-flex items-center gap-1 rounded bg-blue-50 px-2 py-1 text-xs font-medium text-blue-600 transition hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
+            className="inline-flex items-center gap-1 rounded bg-blue-50 px-2 py-1 text-xs font-medium text-blue-600 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-blue-950/60 dark:text-blue-300"
           >
             <PlusIcon className="h-3 w-3" />
             <span>新建项目</span>
@@ -133,19 +390,89 @@ export function ProjectSelectDrawer({
         </div>
       )}
 
+      {/* Part Selector - rendered ONLY after returned parts has length > 1 */}
+      {hasMultiParts && partsInfo && (
+        <div
+          data-testid="bilibili-part-selector"
+          className="border-b border-neutral-200/80 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-800/40"
+        >
+          <div className="mb-2 flex items-center justify-between">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-neutral-700 dark:text-neutral-200">
+              <span>分P选择</span>
+              <span
+                data-testid="bilibili-parts-selection-count"
+                className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:bg-blue-950/60 dark:text-blue-300"
+              >
+                已选 {selectedParts.length}/{partsInfo.parts.length}
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="bilibili-select-all-parts"
+              onClick={toggleSelectAll}
+              className="text-[11px] font-medium text-blue-600 transition hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
+            >
+              {allSelected ? '取消全选' : '全选'}
+            </button>
+          </div>
+
+          <div className="max-h-36 space-y-1 overflow-y-auto pr-1 text-xs">
+            {partsInfo.parts.map((part) => {
+              const isChecked = selectedPartVids.has(part.video.vid);
+              const isCurrent = Boolean(stableVideo && part.video.vid === stableVideo.vid);
+              return (
+                <label
+                  key={part.video.vid}
+                  className={`group flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 transition ${
+                    isChecked
+                      ? 'bg-blue-50/80 dark:bg-blue-950/50'
+                      : 'hover:bg-neutral-100/70 dark:hover:bg-neutral-800/60'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    data-testid={`bilibili-part-checkbox-${part.index}`}
+                    checked={isChecked}
+                    onChange={() => togglePart(part.video.vid)}
+                    className="h-3.5 w-3.5 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 dark:border-neutral-700 dark:bg-neutral-800"
+                  />
+                  <span className="shrink-0 rounded bg-neutral-200/80 px-1 py-0.5 text-[10px] font-semibold text-neutral-600 dark:bg-neutral-700 dark:text-neutral-300">
+                    P{part.index}
+                  </span>
+                  <span
+                    className="min-w-0 flex-1 truncate text-[11px] text-neutral-700 dark:text-neutral-200"
+                    title={part.title}
+                  >
+                    {part.title}
+                  </span>
+                  {isCurrent && (
+                    <span className="shrink-0 rounded bg-amber-50 px-1 py-0.5 text-[9px] font-medium text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+                      当前
+                    </span>
+                  )}
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Error Banner */}
-      {error && (
+      {displayError && (
         <div
           role="alert"
           className="flex items-center justify-between border-b border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200"
         >
           <div className="flex items-center gap-1.5 truncate">
             <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-rose-500" />
-            <span className="truncate">{error}</span>
+            <span className="truncate">{displayError}</span>
           </div>
           <button
             type="button"
-            onClick={clearError}
+            onClick={() => {
+              clearError();
+              setLocalError(null);
+            }}
             className="shrink-0 rounded p-0.5 text-rose-500 hover:bg-rose-100 dark:hover:bg-rose-900/50"
             title="关闭提示"
           >
@@ -175,23 +502,9 @@ export function ProjectSelectDrawer({
       {/* Inline Create Form */}
       {isCreateOpen && (
         <div className="border-b border-neutral-200/80 bg-neutral-50/90 p-3 dark:border-neutral-800 dark:bg-neutral-800/50">
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!newProjectName.trim()) return;
-              clearError();
-              const created = await createProjectAndAddCurrentVideo(newProjectName, newProjectDesc);
-              if (created) {
-                setNewProjectName('');
-                setNewProjectDesc('');
-                setIsCreateOpen(false);
-                setSuccessMessage(`已创建并加入项目「${created.name}」`);
-              }
-            }}
-            className="space-y-2"
-          >
+          <form onSubmit={handleCreateProject} className="space-y-2">
             <div className="text-[11px] font-medium text-neutral-600 dark:text-neutral-300">
-              新建项目并加入当前视频
+              {!isDefaultCurrentOnly ? '新建项目并加入所选 P' : '新建项目并加入当前视频'}
             </div>
             <input
               type="text"
@@ -218,6 +531,7 @@ export function ProjectSelectDrawer({
                   setNewProjectName('');
                   setNewProjectDesc('');
                   clearError();
+                  setLocalError(null);
                 }}
                 disabled={isCreating}
                 className="rounded px-2.5 py-1 text-xs text-neutral-600 hover:bg-neutral-200/60 dark:text-neutral-400 dark:hover:bg-neutral-700/60"
@@ -226,7 +540,13 @@ export function ProjectSelectDrawer({
               </button>
               <button
                 type="submit"
-                disabled={!newProjectName.trim() || isCreating || !video}
+                disabled={
+                  !newProjectName.trim() ||
+                  isCreating ||
+                  actionLoadingProjectId !== null ||
+                  !video ||
+                  (!isDefaultCurrentOnly && selectedVideos.length === 0)
+                }
                 className="inline-flex items-center gap-1 rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-blue-500 dark:hover:bg-blue-600"
               >
                 {isCreating ? (
@@ -235,7 +555,7 @@ export function ProjectSelectDrawer({
                     <span>创建中…</span>
                   </>
                 ) : (
-                  <span>创建并加入</span>
+                  <span>{!isDefaultCurrentOnly ? '创建并加入所选 P' : '创建并加入'}</span>
                 )}
               </button>
             </div>
@@ -287,8 +607,9 @@ export function ProjectSelectDrawer({
             </p>
             <button
               type="button"
+              disabled={isCreating || actionLoadingProjectId !== null}
               onClick={() => setIsCreateOpen(true)}
-              className="mt-3 inline-flex items-center gap-1 rounded-md bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-600 transition hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
+              className="mt-3 inline-flex items-center gap-1 rounded-md bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-600 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-blue-950/60 dark:text-blue-300"
             >
               <PlusIcon className="h-3 w-3" />
               <span>新建第一个项目</span>
@@ -302,6 +623,7 @@ export function ProjectSelectDrawer({
           filteredProjects.map((p) => {
             const isMember = memberProjectIds.has(p.id);
             const isActionLoading = actionLoadingProjectId === p.id;
+            const showStaticMember = isMember && isDefaultCurrentOnly;
 
             return (
               <div
@@ -323,7 +645,7 @@ export function ProjectSelectDrawer({
                 </div>
 
                 <div className="shrink-0">
-                  {isMember ? (
+                  {showStaticMember ? (
                     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
                       <CheckIcon className="h-3 w-3" />
                       <span>已加入</span>
@@ -336,18 +658,26 @@ export function ProjectSelectDrawer({
                   ) : (
                     <button
                       type="button"
-                      disabled={!video || isCreating || actionLoadingProjectId != null}
-                      onClick={async () => {
-                        const ok = await addCurrentVideoToProject(p.id);
-                        if (ok) {
-                          setSuccessMessage(`已将视频加入「${p.name}」`);
-                        }
-                      }}
+                      disabled={
+                        !video ||
+                        isCreating ||
+                        actionLoadingProjectId != null ||
+                        (!isDefaultCurrentOnly && selectedVideos.length === 0)
+                      }
+                      onClick={() => handleAddToProject(p)}
                       className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-2 py-1 text-xs font-medium text-neutral-700 transition hover:bg-blue-50 hover:text-blue-600 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-blue-950/50 dark:hover:text-blue-300"
-                      title={video ? `加入到 ${p.name}` : '当前无视频'}
+                      title={
+                        !video
+                          ? '当前无视频'
+                          : !isDefaultCurrentOnly && selectedVideos.length === 0
+                            ? '请选择至少一个分P'
+                            : !isDefaultCurrentOnly
+                              ? `将所选 ${selectedVideos.length} 个分P加入到 ${p.name}`
+                              : `加入到 ${p.name}`
+                      }
                     >
                       <PlusIcon className="h-3 w-3" />
-                      <span>加入</span>
+                      <span>{!isDefaultCurrentOnly ? '加入所选 P' : '加入'}</span>
                     </button>
                   )}
                 </div>

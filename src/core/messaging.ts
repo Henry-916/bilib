@@ -9,9 +9,11 @@ import type {
   AsrMediaEventType,
   AsrMediaSnapshot,
 } from '@/asr/protocol';
+import type { BilibiliPartsInfo } from '@/capture/adapters/bilibili';
 
 export type { AsrMediaEventMessage, AsrMediaEventType, AsrMediaSnapshot };
 export type { Project, ProjectSource, Source, SourceType } from './domain';
+export type { BilibiliPartsInfo };
 
 /**
  * One typed union for every cross-context message. Keeping it in a single file
@@ -26,6 +28,7 @@ export type { Project, ProjectSource, Source, SourceType } from './domain';
 export type Request =
   | { type: 'GET_VIDEO_STATE'; tabId?: number }
   | { type: 'FETCH_TRANSCRIPT'; tabId: number; force?: boolean }
+  | { type: 'GET_BILIBILI_PARTS'; pageUrl: string }
   | { type: 'SEEK'; tabId: number; ms: number }
   | { type: 'GET_SETTINGS' }
   | { type: 'SET_SETTINGS'; settings: Settings }
@@ -115,6 +118,8 @@ export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
             };
           }
         | { ok: false; reason: FetchFailure }
+    : R extends 'GET_BILIBILI_PARTS'
+      ? BilibiliPartsInfo | null
     : R extends 'GET_SETTINGS' | 'UPDATE_SETTINGS'
       ? Settings
       : R extends 'SET_SETTINGS' | 'SEEK' | 'DELETE_CONVERSATION'

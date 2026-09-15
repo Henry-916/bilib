@@ -47,6 +47,7 @@ import {
 } from '@/core/repositories/knowledge';
 import { batchTranslate } from '@/core/translation';
 import { capture, clearSniffedPayloads, recordSniffedPayload } from '@/capture';
+import { fetchBilibiliPartsInfo } from '@/capture/adapters/bilibili';
 import {
   autoIndexTranscript,
   clearAutoIndexStatus,
@@ -356,6 +357,9 @@ export async function handleMessage(
 
       return await recordSniffedPayload(message.payload, attribution);
     }
+
+    case 'GET_BILIBILI_PARTS':
+      return await fetchBilibiliPartsInfo(message.pageUrl);
 
     case 'GET_VIDEO_STATE': {
       const tabId = message.tabId ?? (await activeTabId());
