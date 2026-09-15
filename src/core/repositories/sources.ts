@@ -160,6 +160,65 @@ export async function hasSourceMembership(sourceId: string): Promise<boolean> {
 }
 
 /**
+ * Loads and verifies the exact effective membership for (projectId, sourceId) in one transaction.
+ * Returns null if the project, source, or valid canonical membership does not exist.
+ */
+export async function getExactProjectSource(
+  projectId: string,
+  sourceId: string,
+): Promise<{ project: Project; source: Source; membership: ProjectSource } | null> {
+  if (!isUsableMembershipId(projectId) || !isUsableMembershipId(sourceId)) return null;
+  return dbTransaction<{ project: Project; source: Source; membership: ProjectSource } | null>(
+    [STORES.projects, STORES.sources, STORES.projectSources],
+    'readonly',
+    (transaction, complete, fail) => {
+      const projects = transaction.objectStore(STORES.projects);
+      const sources = transaction.objectStore(STORES.sources);
+      const memberships = transaction.objectStore(STORES.projectSources);
+
+      const membershipId = `${projectId}:${sourceId}`;
+      const membershipReq = memberships.get(membershipId);
+      membershipReq.onsuccess = () => {
+        const membership = membershipReq.result as unknown;
+        if (!isCanonicalMembership(membership)) {
+          complete(null);
+          return;
+        }
+        const projectReq = projects.get(projectId);
+        projectReq.onsuccess = () => {
+          const project = projectReq.result as Project | undefined;
+          if (!project) {
+            complete(null);
+            return;
+          }
+          const sourceReq = sources.get(sourceId);
+          sourceReq.onsuccess = () => {
+            const source = sourceReq.result as Source | undefined;
+            if (!source) {
+              complete(null);
+              return;
+            }
+            complete({ project, source, membership });
+          };
+          sourceReq.onerror = () => fail(sourceReq.error);
+        };
+        projectReq.onerror = () => fail(projectReq.error);
+      };
+      membershipReq.onerror = () => fail(membershipReq.error);
+    },
+  );
+}
+
+/** Whether a Source is an effective member of a specific Project. */
+export async function hasExactProjectSourceMembership(
+  projectId: string,
+  sourceId: string,
+): Promise<boolean> {
+  const result = await getExactProjectSource(projectId, sourceId);
+  return result !== null;
+}
+
+/**
  * Atomically adds a video to a project. The project existence check, source
  * upsert, and membership dedupe all happen in one transaction. Consequently a
  * missing project or any later constraint/request failure rolls back a newly

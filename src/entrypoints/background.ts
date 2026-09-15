@@ -9,6 +9,7 @@ import {
   type ChatPortEvent,
   type Conversation,
   type ConversationMessage,
+  type ImportProjectSourceResult,
   type PageMessage,
   type PageVideo,
   type Request,
@@ -47,7 +48,14 @@ import {
 } from '@/core/repositories/knowledge';
 import { batchTranslate } from '@/core/translation';
 import { capture, clearSniffedPayloads, recordSniffedPayload } from '@/capture';
-import { fetchBilibiliPartsInfo } from '@/capture/adapters/bilibili';
+import {
+  fetchBilibiliPartsInfo,
+  fetchMeta,
+  fetchSubtitle,
+  isConsistentBilibiliSource,
+  pickSubtitle,
+  type BilibiliMeta,
+} from '@/capture/adapters/bilibili';
 import {
   autoIndexTranscript,
   clearAutoIndexStatus,
@@ -70,7 +78,7 @@ import { CALLBACK_PATH, completeAuthorize } from '@/mcp/oauth';
 import type { ChatMessage, ToolSchema } from '@/llm/openai-compat';
 import type { Source } from '@/core/domain';
 import type { MessageReference } from '@/core/references';
-import type { Tid, Transcript, VideoInfo, VideoRef } from '@/core/transcript';
+import type { Cue, Tid, Transcript, VideoInfo, VideoRef } from '@/core/transcript';
 
 /**
  * Service worker: message router, capture orchestrator, and agent host.
@@ -136,6 +144,23 @@ export default defineBackground(() => {
         return;
       }
 
+      if (message.type === 'IMPORT_PROJECT_SOURCE') {
+        sendResponse({
+          ok: false,
+          reason: 'network-error',
+          operationId: typeof message.operationId === 'string' ? message.operationId : '',
+          projectId: typeof message.projectId === 'string' ? message.projectId : '',
+          sourceId: typeof message.sourceId === 'string' ? message.sourceId : '',
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+
+      if (message.type === 'CANCEL_PROJECT_SOURCE_IMPORT' || message.type === 'CANCEL_OPERATION') {
+        sendResponse({ ok: false });
+        return;
+      }
+
       // `reason` matters: FETCH_TRANSCRIPT's contract is a FetchFailure, and a
       // response carrying only `error` left the panel rendering a blank
       // warning while still marking the video as attempted — so auto-fetch
@@ -181,6 +206,9 @@ const RESULT_SHAPED_REQUESTS = new Set<string>([
   'ASR_SLICE',
   'ASR_MEDIA_EVENT',
   'PAGE_EVENT',
+  'IMPORT_PROJECT_SOURCE',
+  'CANCEL_PROJECT_SOURCE_IMPORT',
+  'CANCEL_OPERATION',
 ]);
 
 export type RouterMessage =
@@ -265,6 +293,457 @@ async function indexExistingTranscriptForSourceBestEffort(source: Source): Promi
     }
   } catch (error: unknown) {
     console.error('[vsub] auto-index on project membership failed', error);
+  }
+}
+
+export function isExtensionPageSender(sender?: chrome.runtime.MessageSender): boolean {
+  if (!sender) return false;
+  const runtimeId = typeof chrome !== 'undefined' ? chrome.runtime?.id : undefined;
+  if (!runtimeId || sender.id !== runtimeId) return false;
+  if (typeof sender.url !== 'string') return false;
+  try {
+    const parsed = new URL(sender.url);
+    if (parsed.protocol !== 'chrome-extension:') return false;
+    return parsed.host === runtimeId || sender.url.startsWith(`chrome-extension://${runtimeId}/`);
+  } catch {
+    return false;
+  }
+}
+
+export const activeImportOperations = new Map<string, AbortController>();
+
+export function resetImportOperationsForTesting(): void {
+  activeImportOperations.clear();
+}
+
+async function handleImportProjectSource(
+  message: Extract<Request, { type: 'IMPORT_PROJECT_SOURCE' }>,
+): Promise<ImportProjectSourceResult> {
+  const { operationId, projectId, sourceId, force } = message;
+
+  if (
+    typeof operationId !== 'string' ||
+    !operationId.trim() ||
+    typeof projectId !== 'string' ||
+    !projectId.trim() ||
+    typeof sourceId !== 'string' ||
+    !sourceId.trim()
+  ) {
+    return {
+      ok: false,
+      reason: 'unsupported',
+      error: 'Invalid or missing operationId, projectId, or sourceId',
+      operationId: operationId ?? '',
+      projectId: projectId ?? '',
+      sourceId: sourceId ?? '',
+    };
+  }
+
+  if (activeImportOperations.has(operationId)) {
+    return {
+      ok: false,
+      reason: 'unsupported',
+      error: `An active import operation with id "${operationId}" is already in progress`,
+      operationId,
+      projectId,
+      sourceId,
+    };
+  }
+
+  const controller = new AbortController();
+  activeImportOperations.set(operationId, controller);
+
+  try {
+    if (controller.signal.aborted) {
+      return {
+        ok: false,
+        reason: 'cancelled',
+        error: 'Operation cancelled',
+        operationId,
+        projectId,
+        sourceId,
+      };
+    }
+
+    // 1. Independently load durable Project/Source and verify exact effective membership before acquisition
+    const exactRecord = await sourceRepository.getExactProjectSource(projectId, sourceId);
+    if (!exactRecord) {
+      const project = await projectRepository.getProject(projectId);
+      if (!project) {
+        return {
+          ok: false,
+          reason: 'project-not-found',
+          error: `Project ${projectId} not found`,
+          operationId,
+          projectId,
+          sourceId,
+        };
+      }
+      const source = await sourceRepository.getSource(sourceId);
+      if (!source) {
+        return {
+          ok: false,
+          reason: 'source-not-found',
+          error: `Source ${sourceId} not found`,
+          operationId,
+          projectId,
+          sourceId,
+        };
+      }
+      return {
+        ok: false,
+        reason: 'membership-revoked',
+        error: `Source ${sourceId} is not an effective member of project ${projectId}`,
+        operationId,
+        projectId,
+        sourceId,
+      };
+    }
+
+    const { source } = exactRecord;
+
+    // 2. Validate source is consistent Bilibili video source
+    const consistency = isConsistentBilibiliSource(source);
+    if (!consistency.ok) {
+      return {
+        ok: false,
+        reason: consistency.reason,
+        error: consistency.error,
+        operationId,
+        projectId,
+        sourceId,
+      };
+    }
+
+    const videoRef = consistency.video;
+
+    if (controller.signal.aborted) {
+      return {
+        ok: false,
+        reason: 'cancelled',
+        error: 'Operation cancelled',
+        operationId,
+        projectId,
+        sourceId,
+      };
+    }
+
+    // 3. Reuse usable original transcript if already exists in IDB/storage
+    let transcript: Transcript | null = null;
+    let fromIDB = false;
+    try {
+      const idbTranscript = await loadTranscriptFromDB(videoRef, undefined, undefined, 'original');
+      if (isUsableOriginalTranscript(idbTranscript, videoRef)) {
+        transcript = idbTranscript;
+        fromIDB = true;
+      }
+    } catch (loadErr) {
+      console.warn('[vsub] loadTranscriptFromDB failed during source import', loadErr);
+    }
+
+    if (!transcript) {
+      try {
+        const cached = await loadOriginalTranscript(videoRef.tid, videoRef.vid);
+        if (isUsableOriginalTranscript(cached, videoRef)) {
+          transcript = cached;
+          fromIDB = false;
+        }
+      } catch {
+        // IDB is authoritative; cache miss is expected
+      }
+    }
+
+    // 4. If usable transcript was only found in cache (not IDB), persist to IDB before indexing
+    if (transcript && !fromIDB) {
+      if (controller.signal.aborted) {
+        return {
+          ok: false,
+          reason: 'cancelled',
+          error: 'Operation cancelled',
+          operationId,
+          projectId,
+          sourceId,
+        };
+      }
+
+      const isStillMember = await sourceRepository.hasExactProjectSourceMembership(projectId, sourceId);
+      if (!isStillMember) {
+        return {
+          ok: false,
+          reason: 'membership-revoked',
+          error: `Source ${sourceId} is no longer an effective member of project ${projectId}`,
+          operationId,
+          projectId,
+          sourceId,
+        };
+      }
+
+      try {
+        await saveTranscriptToDB(transcript);
+      } catch (persistErr) {
+        return {
+          ok: false,
+          reason: 'persistence-failure',
+          error: persistErr instanceof Error ? persistErr.message : String(persistErr),
+          operationId,
+          projectId,
+          sourceId,
+        };
+      }
+    }
+
+    // 5. If no existing usable transcript, fetch tablessly using Bilibili adapter primitives
+    if (!transcript) {
+      if (controller.signal.aborted) {
+        return {
+          ok: false,
+          reason: 'cancelled',
+          error: 'Operation cancelled',
+          operationId,
+          projectId,
+          sourceId,
+        };
+      }
+
+      let meta: BilibiliMeta | null = null;
+      try {
+        meta = await fetchMeta(source.url, {
+          signal: controller.signal,
+          strictPart: true,
+        });
+      } catch (err) {
+        if (controller.signal.aborted) {
+          return {
+            ok: false,
+            reason: 'cancelled',
+            error: 'Operation cancelled',
+            operationId,
+            projectId,
+            sourceId,
+          };
+        }
+        return {
+          ok: false,
+          reason: 'network-error',
+          error: err instanceof Error ? err.message : String(err),
+          operationId,
+          projectId,
+          sourceId,
+        };
+      }
+
+      if (controller.signal.aborted) {
+        return {
+          ok: false,
+          reason: 'cancelled',
+          error: 'Operation cancelled',
+          operationId,
+          projectId,
+          sourceId,
+        };
+      }
+
+      if (!meta) {
+        return {
+          ok: false,
+          reason: 'identity-mismatch',
+          error: 'Requested video part was not found or is out of range',
+          operationId,
+          projectId,
+          sourceId,
+        };
+      }
+
+      if (meta.needLogin) {
+        return {
+          ok: false,
+          reason: 'login-required',
+          error: 'Login required to view subtitles for this video',
+          operationId,
+          projectId,
+          sourceId,
+        };
+      }
+
+      if (!meta.subtitles || meta.subtitles.length === 0) {
+        return {
+          ok: false,
+          reason: 'no-subtitles',
+          error: 'No subtitles available for this video',
+          operationId,
+          projectId,
+          sourceId,
+        };
+      }
+
+      const settings = await getSettings();
+      const preferLang = settings?.language ?? 'zh-CN';
+      const chosenSub = pickSubtitle(meta.subtitles, preferLang);
+      if (!chosenSub) {
+        return {
+          ok: false,
+          reason: 'no-subtitles',
+          error: 'No suitable subtitle found for preferred language',
+          operationId,
+          projectId,
+          sourceId,
+        };
+      }
+
+      let cues: Cue[] = [];
+      try {
+        cues = await fetchSubtitle(chosenSub, { signal: controller.signal });
+      } catch (err) {
+        if (controller.signal.aborted) {
+          return {
+            ok: false,
+            reason: 'cancelled',
+            error: 'Operation cancelled',
+            operationId,
+            projectId,
+            sourceId,
+          };
+        }
+        return {
+          ok: false,
+          reason: 'network-error',
+          error: err instanceof Error ? err.message : String(err),
+          operationId,
+          projectId,
+          sourceId,
+        };
+      }
+
+      if (controller.signal.aborted) {
+        return {
+          ok: false,
+          reason: 'cancelled',
+          error: 'Operation cancelled',
+          operationId,
+          projectId,
+          sourceId,
+        };
+      }
+
+      if (!Array.isArray(cues) || cues.length === 0) {
+        return {
+          ok: false,
+          reason: 'no-subtitles',
+          error: 'Subtitle contains no cues',
+          operationId,
+          projectId,
+          sourceId,
+        };
+      }
+
+      const fetchedTranscript: Transcript = {
+        tid: videoRef.tid,
+        vid: videoRef.vid,
+        lang: chosenSub.lan,
+        cues,
+        source: 'native',
+        fetchedAt: Date.now(),
+      };
+
+      // 5. Durably persist original transcript with exact Source VideoRef
+      try {
+        await saveTranscriptToDB(fetchedTranscript);
+      } catch (persistErr) {
+        return {
+          ok: false,
+          reason: 'persistence-failure',
+          error: persistErr instanceof Error ? persistErr.message : String(persistErr),
+          operationId,
+          projectId,
+          sourceId,
+        };
+      }
+
+      try {
+        await saveTranscript(fetchedTranscript);
+      } catch {
+        // Cache mirror failure is non-fatal
+      }
+
+      transcript = fetchedTranscript;
+    }
+
+    if (controller.signal.aborted) {
+      return {
+        ok: false,
+        reason: 'cancelled',
+        error: 'Operation cancelled',
+        operationId,
+        projectId,
+        sourceId,
+      };
+    }
+
+    // 6. Revalidate exact target membership after network work before durable commit/index
+    const isStillMember = await sourceRepository.hasExactProjectSourceMembership(projectId, sourceId);
+    if (!isStillMember) {
+      return {
+        ok: false,
+        reason: 'membership-revoked',
+        error: `Source ${sourceId} is no longer an effective member of project ${projectId}`,
+        operationId,
+        projectId,
+        sourceId,
+      };
+    }
+
+    // 7. Auto-index transcript with explicit project-membership semantics
+    let indexOutcome;
+    try {
+      indexOutcome = await autoIndexTranscript({
+        video: videoRef,
+        title: source.title,
+        url: source.url,
+        transcript,
+        force,
+        trigger: 'project-membership',
+        projectId,
+      });
+    } catch (indexErr) {
+      return {
+        ok: false,
+        reason: 'index-failure',
+        error: indexErr instanceof Error ? indexErr.message : String(indexErr),
+        operationId,
+        projectId,
+        sourceId,
+      };
+    }
+
+    if (!indexOutcome.ok) {
+      return {
+        ok: false,
+        reason: indexOutcome.reason === 'membership-revoked' ? 'membership-revoked' : 'index-failure',
+        error: indexOutcome.error ?? indexOutcome.reason ?? 'Failed to index transcript',
+        operationId,
+        projectId,
+        sourceId,
+      };
+    }
+
+    const finalStatus =
+      indexOutcome.reason === 'already-indexed' || indexOutcome.status === 'skipped'
+        ? 'already-indexed'
+        : 'indexed';
+
+    return {
+      ok: true,
+      status: finalStatus,
+      operationId,
+      projectId,
+      sourceId,
+      video: videoRef,
+      documentId: indexOutcome.document?.id ?? `doc_bilibili:${videoRef.vid}`,
+    };
+  } finally {
+    if (activeImportOperations.get(operationId) === controller) {
+      activeImportOperations.delete(operationId);
+    }
   }
 }
 
@@ -627,6 +1106,42 @@ export async function handleMessage(
         return sourceRepository.listSourceProjectsByVideo(message.video);
       }
       return [];
+    }
+
+    case 'IMPORT_PROJECT_SOURCE': {
+      if (!isExtensionPageSender(sender)) {
+        throw new Error('Unauthorized sender: mutating import requests are restricted to extension pages');
+      }
+      try {
+        return await handleImportProjectSource(message);
+      } catch (error: unknown) {
+        const messageText = error instanceof Error ? error.message : String(error);
+        return {
+          ok: false,
+          reason: 'network-error',
+          operationId: typeof message?.operationId === 'string' ? message.operationId : '',
+          projectId: typeof message?.projectId === 'string' ? message.projectId : '',
+          sourceId: typeof message?.sourceId === 'string' ? message.sourceId : '',
+          error: messageText,
+        };
+      }
+    }
+
+    case 'CANCEL_PROJECT_SOURCE_IMPORT':
+    case 'CANCEL_OPERATION': {
+      if (!isExtensionPageSender(sender)) {
+        throw new Error('Unauthorized sender: cancellation requests are restricted to extension pages');
+      }
+      try {
+        const controller = activeImportOperations.get(message.operationId);
+        if (controller) {
+          controller.abort(new DOMException('Operation cancelled', 'AbortError'));
+          activeImportOperations.delete(message.operationId);
+        }
+        return { ok: true };
+      } catch {
+        return { ok: false };
+      }
     }
 
     case 'GET_TRANSLATION':
@@ -2273,6 +2788,7 @@ export {
   autoIndexTranscript,
   clearAutoIndexStatus,
   getAutoIndexStatus,
+  handleImportProjectSource,
   recordManualIndexSuccess,
   resetAutoIndexStateForTesting,
   trackPendingAutoIndex,

@@ -4,7 +4,7 @@ import type { ChatMessage } from './openai-compat';
 import type { ChatPortEvent, Provider } from '@/core/messaging';
 import type { MessageReference } from '@/core/references';
 import type { KnowledgeChunk, KnowledgeHit } from '@/core/repositories/knowledge';
-import type { Transcript } from '@/core/transcript';
+import type { Transcript, VideoRef } from '@/core/transcript';
 
 // P4-2B lane B: the trusted knowledge repository is faked so reference
 // collection can be asserted without IndexedDB. No pre-existing test in this
@@ -811,7 +811,7 @@ describe('Agent trusted reference collection (P4-2B lane B)', () => {
   }
 
   /** Mirrors the repository's trusted shape: Source title/url, never chunk text. */
-  function refFixture(chunk: KnowledgeChunk, projectId?: string): MessageReference {
+  function refFixture(chunk: KnowledgeChunk, projectId?: string, video?: VideoRef): MessageReference {
     const reference: MessageReference = {
       id: `knowledge:${chunk.id}`,
       kind: 'video',
@@ -823,6 +823,7 @@ describe('Agent trusted reference collection (P4-2B lane B)', () => {
       fromMs: chunk.fromMs,
       toMs: chunk.toMs,
     };
+    if (video) reference.video = video;
     if (projectId) reference.projectId = projectId;
     return reference;
   }
@@ -1200,6 +1201,26 @@ describe('Agent trusted reference collection (P4-2B lane B)', () => {
 
     expect(result.status).toBe('complete');
     expect(reported).toEqual([]);
+  });
+
+  it('preserves trusted video identity on reported MessageReferences', async () => {
+    const chunk = chunkFixture('doc_video_ref_chunk_0');
+    const trustedVideo: VideoRef = { tid: 'bilibili', vid: 'BV1multi_2' };
+    const reference = refFixture(chunk, 'p1', trustedVideo);
+    const hit = hitFixture(chunk, reference);
+
+    knowledgeMocks.searchKnowledge.mockResolvedValue([hit]);
+    scriptedFetch([
+      toolCallSse([{ id: 'call_video', name: 'search_knowledge', args: '{"query":"video ref test"}' }]),
+      finalAnswer(),
+    ]);
+
+    const reported: MessageReference[][] = [];
+    const result = await runTurn([], 'test video ref', knowledgeDeps([], (refs) => reported.push(refs)));
+
+    expect(result.status).toBe('complete');
+    expect(reported.length).toBe(1);
+    expect(reported[0]![0]!.video).toEqual({ tid: 'bilibili', vid: 'BV1multi_2' });
   });
 });
 

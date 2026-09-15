@@ -4,13 +4,18 @@ import {
   computeTranscriptVersion,
   getKnowledgeDocument,
   indexSourceTranscript,
+  isRequiredProjectMembershipRevokedError,
   recordSourceKnowledgeFailure,
   type KnowledgeDocument,
 } from './repositories/knowledge';
-import { getSourceByVideo, hasSourceMembership } from './repositories/sources';
+import {
+  getSourceByVideo,
+  hasExactProjectSourceMembership,
+  hasSourceMembership,
+} from './repositories/sources';
 import type { AutoIndexStatus } from './messaging';
 
-export type AutoIndexTrigger = 'transcript-persisted' | 'project-membership';
+export type AutoIndexTrigger = 'transcript-persisted' | 'project-membership' | 'project-import';
 
 export interface AutoIndexOptions {
   video: VideoRef;
@@ -19,6 +24,7 @@ export interface AutoIndexOptions {
   transcript: Transcript;
   force?: boolean;
   trigger?: AutoIndexTrigger;
+  projectId?: string;
 }
 
 export interface AutoIndexResult {
@@ -131,8 +137,8 @@ export async function autoIndexTranscript(options: AutoIndexOptions): Promise<Au
 
   // 3. Read current settings (durable order: after transcript save)
   // Only normal/default trigger reads/respects settings.knowledgeBase.autoIndex;
-  // project-membership skips that settings check completely.
-  if (trigger !== 'project-membership') {
+  // project-membership and project-import skip that settings check completely.
+  if (trigger !== 'project-membership' && trigger !== 'project-import') {
     const settings = await getSettings();
     if (!settings?.knowledgeBase?.autoIndex) {
       return {
@@ -153,7 +159,18 @@ export async function autoIndexTranscript(options: AutoIndexOptions): Promise<Au
       reason: 'source-not-found',
     };
   }
-  if (!(await hasSourceMembership(source.id))) {
+  if (options.projectId) {
+    const isMember = await hasExactProjectSourceMembership(options.projectId, source.id);
+    if (!isMember) {
+      return {
+        ok: false,
+        status: 'failed',
+        videoKey: vKey,
+        reason: 'membership-revoked',
+        error: `Source ${source.id} is not an effective member of project ${options.projectId}`,
+      };
+    }
+  } else if (!(await hasSourceMembership(source.id))) {
     return {
       ok: true,
       status: 'skipped',
@@ -177,10 +194,30 @@ export async function autoIndexTranscript(options: AutoIndexOptions): Promise<Au
   const previousTail = videoSerialTails.get(vKey) ?? Promise.resolve();
 
   const run = (async (): Promise<AutoIndexResult> => {
-    // Wait for prior version mutation on this video to settle
-    await previousTail.catch(() => undefined);
-
     try {
+      // Wait for prior version mutation on this video to settle
+      await previousTail.catch(() => undefined);
+
+      if (options.projectId) {
+        const isMember = await hasExactProjectSourceMembership(options.projectId, source.id);
+        if (!isMember) {
+          return {
+            ok: false,
+            status: 'failed',
+            videoKey: vKey,
+            reason: 'membership-revoked',
+            error: `Source ${source.id} is not an effective member of project ${options.projectId}`,
+          };
+        }
+      } else if (!(await hasSourceMembership(source.id))) {
+        return {
+          ok: true,
+          status: 'skipped',
+          videoKey: vKey,
+          reason: 'source-not-in-project',
+        };
+      }
+
       // Version deduplication against stored index (unless force)
       if (!force) {
         const existingDoc = await getKnowledgeDocument(`doc_${vKey}`);
@@ -219,6 +256,7 @@ export async function autoIndexTranscript(options: AutoIndexOptions): Promise<Au
 
       const doc = await indexSourceTranscript(source, transcript, {
         transcriptVersion: version,
+        requiredProjectId: options.projectId,
       });
 
       const outcome: AutoIndexResult = {
@@ -237,6 +275,17 @@ export async function autoIndexTranscript(options: AutoIndexOptions): Promise<Au
       return outcome;
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : String(error);
+
+      if (options.projectId && isRequiredProjectMembershipRevokedError(error)) {
+        return {
+          ok: false,
+          status: 'failed',
+          videoKey: vKey,
+          version,
+          reason: 'membership-revoked',
+          error: errorMessage,
+        };
+      }
 
       let failedDoc: KnowledgeDocument | undefined;
       try {

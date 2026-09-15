@@ -1,5 +1,6 @@
 import { parseBilibiliJson } from '../parsers';
 import type { Cue, Tid, VideoRef } from '@/core/transcript';
+import type { Source } from '@/core/domain';
 import {
   BILIBILI_API_BODY_TIMEOUT_MS,
   BILIBILI_API_HEADER_TIMEOUT_MS,
@@ -57,6 +58,7 @@ export interface FetchMetaOptions {
   signal?: AbortSignal;
   headerTimeoutMs?: number;
   bodyTimeoutMs?: number;
+  strictPart?: boolean;
 }
 
 export class BilibiliApiTimeoutError extends Error {
@@ -291,14 +293,38 @@ export async function fetchMeta(
   const signal = options instanceof AbortSignal ? options : options?.signal;
   const bvid = /\/video\/(BV[\w]+)/.exec(pageUrl)?.[1];
   if (!bvid) return null;
-  const page = Number(new URL(pageUrl).searchParams.get('p') ?? '1');
+
+  const isStrict = Boolean(options && !(options instanceof AbortSignal) && options.strictPart);
+  let page: number;
+  if (isStrict) {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(pageUrl);
+    } catch {
+      return null;
+    }
+    const rawP = parsedUrl.searchParams.get('p');
+    if (rawP === null) {
+      page = 1;
+    } else {
+      if (!/^[1-9]\d*$/.test(rawP)) {
+        return null;
+      }
+      page = Number.parseInt(rawP, 10);
+    }
+  } else {
+    page = Number(new URL(pageUrl).searchParams.get('p') ?? '1');
+  }
 
   const view = await getJson<{ aid: number; title: string; pages: Array<{ cid: number; part: string }> }>(
     `${API}/x/web-interface/view?bvid=${bvid}`,
     options,
     'view',
   );
-  const part = view.pages[page - 1] ?? view.pages[0];
+
+  const part = isStrict
+    ? (Number.isInteger(page) && page >= 1 && page <= view.pages.length ? view.pages[page - 1] : undefined)
+    : (view.pages[page - 1] ?? view.pages[0]);
   if (!part) return null;
 
   // `view_points` here carries Bilibili's native chapter markers. Not read
@@ -400,4 +426,78 @@ export function pickSubtitle(subs: BiliSubtitle[], preferLang: string): BiliSubt
   if (subs.length === 0) return null;
   const base = preferLang.split('-')[0]!;
   return subs.find((s) => s.lan.startsWith(base)) ?? subs[0]!;
+}
+
+export function parseBilibiliPart(url: string): { bvid: string; part: number } | null {
+  const bvid = /\/video\/(BV[\w]+)/.exec(url)?.[1];
+  if (!bvid) return null;
+  try {
+    const parsed = new URL(url);
+    const pParam = parsed.searchParams.get('p');
+    if (pParam === null) {
+      return { bvid, part: 1 };
+    }
+    if (!/^[1-9]\d*$/.test(pParam)) {
+      return null;
+    }
+    const part = Number.parseInt(pParam, 10);
+    return { bvid, part };
+  } catch {
+    return null;
+  }
+}
+
+export function parseBilibiliVideoRef(video: VideoRef): { bvid: string; part: number } | null {
+  if (video.tid !== BILIBILI_TID) return null;
+  const multiPartMatch = /^(BV[\w]+)_([1-9]\d*)$/.exec(video.vid);
+  if (multiPartMatch && multiPartMatch[1] && multiPartMatch[2]) {
+    return {
+      bvid: multiPartMatch[1],
+      part: Number.parseInt(multiPartMatch[2], 10),
+    };
+  }
+  const singlePartMatch = /^(BV[\w]+)$/.exec(video.vid);
+  if (singlePartMatch && singlePartMatch[1]) {
+    return {
+      bvid: singlePartMatch[1],
+      part: 1,
+    };
+  }
+  return null;
+}
+
+export function isConsistentBilibiliSource(
+  source: Source,
+): { ok: true; bvid: string; part: number; video: VideoRef } | { ok: false; reason: 'unsupported' | 'identity-mismatch'; error: string } {
+  if (source.type !== 'video' || !source.video || source.video.tid !== BILIBILI_TID) {
+    return { ok: false, reason: 'unsupported', error: 'Source is not a Bilibili video' };
+  }
+  if (!isBilibili(source.url)) {
+    return { ok: false, reason: 'unsupported', error: 'Source URL is not a valid Bilibili URL' };
+  }
+  const urlPart = parseBilibiliPart(source.url);
+  if (!urlPart) {
+    return { ok: false, reason: 'identity-mismatch', error: 'Invalid Bilibili URL or part parameter' };
+  }
+  const refPart = parseBilibiliVideoRef(source.video);
+  if (!refPart) {
+    return { ok: false, reason: 'identity-mismatch', error: 'Invalid Bilibili video reference vid' };
+  }
+  if (urlPart.bvid !== refPart.bvid || urlPart.part !== refPart.part) {
+    return { ok: false, reason: 'identity-mismatch', error: 'Bilibili video reference part does not match URL part' };
+  }
+  const expectedVid = bilibiliPartVid(urlPart.bvid, urlPart.part);
+  if (source.video.vid !== expectedVid) {
+    return { ok: false, reason: 'identity-mismatch', error: 'Source video vid does not match canonical part vid' };
+  }
+  const expectedCanonicalKey = `video:${BILIBILI_TID}:${expectedVid}`;
+  if (source.canonicalKey !== expectedCanonicalKey) {
+    return { ok: false, reason: 'identity-mismatch', error: 'Source canonical key mismatch' };
+  }
+  return {
+    ok: true,
+    bvid: urlPart.bvid,
+    part: urlPart.part,
+    video: { tid: BILIBILI_TID, vid: expectedVid },
+  };
 }

@@ -3,7 +3,12 @@ import type { ChatAttachment } from '@/core/messaging';
 import type { MessageReference } from '@/core/references';
 import type { VideoInfo } from '@/core/transcript';
 import { MarkdownMessage } from '@/entrypoints/sidepanel/MarkdownMessage';
-import { ReferenceList, openExternalUrl } from '@/entrypoints/sidepanel/ReferenceList';
+import {
+  ReferenceList,
+  handleReferenceTimeAction,
+  openExternalUrl,
+  type MessageReferenceWithVideo,
+} from '@/entrypoints/sidepanel/ReferenceList';
 import {
   AlertCircleIcon,
   CheckIcon,
@@ -29,14 +34,14 @@ export interface ChatEntryDisplay {
   tools?: ToolRunDisplay[];
   progress?: { done: number; total: number } | null;
   pending?: boolean;
-  references?: MessageReference[];
+  references?: MessageReferenceWithVideo[];
 }
 
 export interface ChatMessageBubbleProps {
   entry: ChatEntryDisplay;
   onSeek?: (ms: number) => void;
   onConfirm?: (id: string, ok: boolean) => void;
-  onReferenceTime?: (reference: MessageReference) => void;
+  onReferenceTime?: (reference: MessageReferenceWithVideo) => void;
   currentVideo?: VideoInfo | null;
 }
 
@@ -49,10 +54,8 @@ export function ChatMessageBubble({
 }: ChatMessageBubbleProps) {
   const effectiveOnReferenceTime =
     onReferenceTime ??
-    ((ref: MessageReference) => {
-      if (ref.url) {
-        openExternalUrl(ref.url);
-      }
+    ((ref: MessageReferenceWithVideo) => {
+      handleReferenceTimeAction(ref, { currentVideo, onSeek });
     });
 
   if (entry.role === 'user') {
@@ -120,7 +123,7 @@ export interface ChatMessageListProps {
   entries: ChatEntryDisplay[];
   onSeek?: (ms: number) => void;
   onConfirm?: (id: string, ok: boolean) => void;
-  onReferenceTime?: (reference: MessageReference) => void;
+  onReferenceTime?: (reference: MessageReferenceWithVideo) => void;
   currentVideo?: VideoInfo | null;
 }
 

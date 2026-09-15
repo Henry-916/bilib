@@ -97,6 +97,7 @@ export function WorkspaceConversationChat({ conversation }: WorkspaceConversatio
             key={`${entry.role}-${index}`}
             entry={entry}
             onConfirm={chat.answerConfirm}
+            currentVideo={null}
           />
         ))}
 

@@ -6,7 +6,9 @@ import { createProject, deleteProject } from './projects';
 import {
   addSourceToProject,
   addVideoToProject,
+  getExactProjectSource,
   getSource,
+  hasExactProjectSourceMembership,
   hasSourceMembership,
   removeSourceFromProject,
   upsertVideoSource,
@@ -223,5 +225,44 @@ describe('effective ProjectSource memberships', () => {
     await deleteProject(project.id);
 
     expect(await dbGet(STORES.projectSources, `${project.id}:missing-source-gc`)).toBeNull();
+  });
+
+  describe('getExactProjectSource & hasExactProjectSourceMembership', () => {
+    it('verifies exact effective membership for (projectId, sourceId)', async () => {
+      const p1 = await createProject('Project 1');
+      const p2 = await createProject('Project 2');
+      const s1 = await addVideoToProject(p1.id, {
+        video: { tid: 'bilibili', vid: 'BV1exact' },
+        title: 'Bilibili Exact',
+        url: 'https://www.bilibili.com/video/BV1exact',
+      });
+
+      // s1 is member of p1
+      expect(await hasExactProjectSourceMembership(p1.id, s1.id)).toBe(true);
+      const exact = await getExactProjectSource(p1.id, s1.id);
+      expect(exact).not.toBeNull();
+      expect(exact?.project.id).toBe(p1.id);
+      expect(exact?.source.id).toBe(s1.id);
+
+      // s1 is NOT member of p2
+      expect(await hasExactProjectSourceMembership(p2.id, s1.id)).toBe(false);
+      expect(await getExactProjectSource(p2.id, s1.id)).toBeNull();
+
+      // Add s1 to p2 as well
+      await addSourceToProject(p2.id, s1.id);
+      expect(await hasExactProjectSourceMembership(p2.id, s1.id)).toBe(true);
+
+      // Remove s1 from p1
+      await removeSourceFromProject(p1.id, s1.id);
+      expect(await hasExactProjectSourceMembership(p1.id, s1.id)).toBe(false);
+      expect(await hasExactProjectSourceMembership(p2.id, s1.id)).toBe(true);
+    });
+
+    it('returns null and false for malformed or missing IDs', async () => {
+      expect(await hasExactProjectSourceMembership('', 's1')).toBe(false);
+      expect(await hasExactProjectSourceMembership('p1', '')).toBe(false);
+      expect(await getExactProjectSource('', 's1')).toBeNull();
+      expect(await getExactProjectSource('p1', '')).toBeNull();
+    });
   });
 });

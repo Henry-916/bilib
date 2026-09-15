@@ -9,6 +9,7 @@ const indexSourceTranscriptMock = vi.fn();
 const recordSourceKnowledgeFailureMock = vi.fn();
 const getSourceByVideoMock = vi.fn();
 const hasSourceMembershipMock = vi.fn();
+const hasExactProjectSourceMembershipMock = vi.fn();
 
 vi.mock('./storage', () => ({ getSettings: (...args: unknown[]) => getSettingsMock(...args) }));
 vi.mock('./repositories/knowledge', () => ({
@@ -20,6 +21,7 @@ vi.mock('./repositories/knowledge', () => ({
 vi.mock('./repositories/sources', () => ({
   getSourceByVideo: (...args: unknown[]) => getSourceByVideoMock(...args),
   hasSourceMembership: (...args: unknown[]) => hasSourceMembershipMock(...args),
+  hasExactProjectSourceMembership: (...args: unknown[]) => hasExactProjectSourceMembershipMock(...args),
 }));
 
 const {
@@ -259,6 +261,98 @@ describe('membership-aware auto-index', () => {
       expect(nonMemberResult).toMatchObject({ status: 'skipped', reason: 'source-not-in-project' });
 
       expect(indexSourceTranscriptMock).not.toHaveBeenCalled();
+    });
+
+    it('indexes when explicit projectId has exact effective membership, even if autoIndex is disabled', async () => {
+      getSettingsMock.mockResolvedValueOnce({ knowledgeBase: { autoIndex: false } });
+      getSourceByVideoMock.mockResolvedValue(source);
+      hasExactProjectSourceMembershipMock.mockResolvedValue(true);
+      indexSourceTranscriptMock.mockResolvedValueOnce(indexedDocument);
+
+      const result = await autoIndexTranscript({
+        video: source.video!,
+        title: source.title,
+        url: source.url,
+        transcript,
+        projectId: 'project-exact-1',
+        trigger: 'project-import',
+      });
+
+      expect(result).toMatchObject({ ok: true, status: 'indexed' });
+      expect(hasExactProjectSourceMembershipMock).toHaveBeenCalledWith('project-exact-1', source.id);
+      expect(indexSourceTranscriptMock).toHaveBeenCalledWith(source, transcript, {
+        transcriptVersion: 'version:1',
+        requiredProjectId: 'project-exact-1',
+      });
+    });
+
+    it('rejects indexing and fails closed when explicit projectId is missing exact membership, even if source belongs to another project', async () => {
+      getSourceByVideoMock.mockResolvedValue(source);
+      // Source belongs to SOME project, but NOT project-target
+      hasSourceMembershipMock.mockResolvedValue(true);
+      hasExactProjectSourceMembershipMock.mockResolvedValue(false);
+
+      const result = await autoIndexTranscript({
+        video: source.video!,
+        title: source.title,
+        url: source.url,
+        transcript,
+        projectId: 'project-target',
+        trigger: 'project-import',
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        status: 'failed',
+        reason: 'membership-revoked',
+      });
+      expect(hasExactProjectSourceMembershipMock).toHaveBeenCalledWith('project-target', source.id);
+      expect(indexSourceTranscriptMock).not.toHaveBeenCalled();
+    });
+
+    it('cleans up in-flight dedupe on membership revocation during serial wait and indexes upon retry when restored', async () => {
+      getSourceByVideoMock.mockResolvedValue(source);
+      // First attempt: outer check passes, but revoked while serially waiting inside run
+      hasExactProjectSourceMembershipMock.mockResolvedValueOnce(true);
+      hasExactProjectSourceMembershipMock.mockResolvedValueOnce(false);
+
+      const firstResult = await autoIndexTranscript({
+        video: source.video!,
+        title: source.title,
+        url: source.url,
+        transcript,
+        projectId: 'project-retry',
+        trigger: 'project-import',
+      });
+
+      expect(firstResult).toMatchObject({
+        ok: false,
+        status: 'failed',
+        reason: 'membership-revoked',
+      });
+
+      // Second attempt: membership is restored, same version of transcript
+      hasExactProjectSourceMembershipMock.mockResolvedValue(true);
+      indexSourceTranscriptMock.mockResolvedValueOnce(indexedDocument);
+
+      const secondResult = await autoIndexTranscript({
+        video: source.video!,
+        title: source.title,
+        url: source.url,
+        transcript,
+        projectId: 'project-retry',
+        trigger: 'project-import',
+      });
+
+      // Must index successfully rather than returning the stale failed in-flight result!
+      expect(secondResult).toMatchObject({
+        ok: true,
+        status: 'indexed',
+      });
+      expect(indexSourceTranscriptMock).toHaveBeenCalledWith(source, transcript, {
+        transcriptVersion: 'version:1',
+        requiredProjectId: 'project-retry',
+      });
     });
   });
 });

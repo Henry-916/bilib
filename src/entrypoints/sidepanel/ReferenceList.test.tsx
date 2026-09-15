@@ -4,14 +4,18 @@ import type { MessageReference } from '@/core/references';
 import type { VideoInfo } from '@/core/transcript';
 import {
   ReferenceList,
+  buildReferenceTimestampNavigationUrl,
   dedupeReferences,
   formatReferenceRange,
+  getReferenceNavigationUrl,
+  handleReferenceTimeAction,
   isCurrentVideoReference,
   normalizeUrlForComparison,
   openExternalUrl,
+  type MessageReferenceWithVideo,
 } from './ReferenceList';
 
-function makeReference(overrides: Partial<MessageReference> = {}): MessageReference {
+function makeReference(overrides: Partial<MessageReferenceWithVideo> = {}): MessageReferenceWithVideo {
   return {
     id: 'knowledge:chunk-1',
     kind: 'video',
@@ -452,6 +456,635 @@ describe('ReferenceList Component & Interaction Layer', () => {
     it('returns false when current video is null', () => {
       const ref = makeReference();
       expect(isCurrentVideoReference(ref, null)).toBe(false);
+    });
+  });
+
+  describe('Phase 3: Bilibili multi-P canonical timestamp navigation & current-reference matching', () => {
+    const activeBiliP1: VideoInfo = {
+      tid: 'bilibili',
+      vid: 'BV1xx411c7mD',
+      url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+      title: 'Course - Part 1',
+      durationMs: 600000,
+    };
+
+    describe('buildReferenceTimestampNavigationUrl', () => {
+      it('Bili time floor conversion: converts fromMs with Math.floor(fromMs / 1000) for P2', () => {
+        const refP2 = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD_2' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+          fromMs: 65999, // 65.999 seconds -> 65
+          toMs: 120000,
+        });
+
+        const url = buildReferenceTimestampNavigationUrl(refP2);
+        expect(url).toBe('https://www.bilibili.com/video/BV1xx411c7mD?p=2&t=65');
+      });
+
+      it('Bili time floor conversion: converts fromMs 0 to t=0', () => {
+        const refP2Zero = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD_2' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+          fromMs: 0,
+        });
+        expect(buildReferenceTimestampNavigationUrl(refP2Zero)).toBe(
+          'https://www.bilibili.com/video/BV1xx411c7mD?p=2&t=0',
+        );
+      });
+
+      it('Bili time floor conversion: converts fromMs 1250 to t=1', () => {
+        const refP1 = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+          fromMs: 1250,
+        });
+        expect(buildReferenceTimestampNavigationUrl(refP1)).toBe(
+          'https://www.bilibili.com/video/BV1xx411c7mD?p=1&t=1',
+        );
+      });
+
+      it('returns null for negative or non-finite fromMs (core validation)', () => {
+        const refNegativeTime = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD_3' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=3',
+          fromMs: -500,
+        });
+        expect(buildReferenceTimestampNavigationUrl(refNegativeTime)).toBeNull();
+
+        const refNonFinite = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD_3' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=3',
+          fromMs: Number.NaN,
+        });
+        expect(buildReferenceTimestampNavigationUrl(refNonFinite)).toBeNull();
+      });
+
+      it('supports BV..._1 as part 1 correctly', () => {
+        const refP1Explicit = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD_1' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=1',
+          fromMs: 30000,
+        });
+        expect(buildReferenceTimestampNavigationUrl(refP1Explicit)).toBe(
+          'https://www.bilibili.com/video/BV1xx411c7mD?p=1&t=30',
+        );
+      });
+
+      it('disagreement regression: returns null when video and raw URL disagree on part or BVID', () => {
+        // Disagree on part (video is P2, url is P1)
+        const refPartMismatch = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD_2' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=1',
+          fromMs: 50000,
+        });
+        expect(buildReferenceTimestampNavigationUrl(refPartMismatch)).toBeNull();
+
+        // Disagree on BVID
+        const refBvidMismatch = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+          url: 'https://www.bilibili.com/video/BV2yy411c7mE',
+          fromMs: 50000,
+        });
+        expect(buildReferenceTimestampNavigationUrl(refBvidMismatch)).toBeNull();
+      });
+
+      it('fallback malformed/legacy/non-Bili behavior: returns null for YouTube reference', () => {
+        const ytRef = makeReference({
+          video: { tid: 'youtube', vid: 'yt-123' },
+          url: 'https://www.youtube.com/watch?v=yt-123',
+          fromMs: 15000,
+        });
+        expect(buildReferenceTimestampNavigationUrl(ytRef)).toBeNull();
+      });
+
+      it('fallback malformed/legacy/non-Bili behavior: returns null for legacy reference without video field', () => {
+        const legacyRef = makeReference({
+          video: undefined,
+          url: 'https://www.youtube.com/watch?v=legacy-vid',
+          fromMs: 25000,
+        });
+        expect(buildReferenceTimestampNavigationUrl(legacyRef)).toBeNull();
+      });
+
+      it('fallback malformed/legacy/non-Bili behavior: returns null for malformed vid string', () => {
+        const malformedRef = makeReference({
+          video: { tid: 'bilibili', vid: 'not_a_valid_bvid' },
+          url: 'https://www.bilibili.com/video/not_a_valid_bvid',
+          fromMs: 10000,
+        });
+        expect(buildReferenceTimestampNavigationUrl(malformedRef)).toBeNull();
+      });
+    });
+
+    describe('getReferenceNavigationUrl', () => {
+      it('prefers canonical timestamped URL for Bilibili multi-P citation', () => {
+        const refP2 = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD_2' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+          fromMs: 80000,
+        });
+        expect(getReferenceNavigationUrl(refP2)).toBe(
+          'https://www.bilibili.com/video/BV1xx411c7mD?p=2&t=80',
+        );
+      });
+
+      it('falls back to raw reference.url for legacy or non-Bilibili citations', () => {
+        const legacyYtRef = makeReference({
+          video: undefined,
+          url: 'https://www.youtube.com/watch?v=sample',
+          fromMs: 45000,
+        });
+        expect(getReferenceNavigationUrl(legacyYtRef)).toBe('https://www.youtube.com/watch?v=sample');
+      });
+
+      it('Bilibili-identity references fail-closed: returns null (no raw fallback) when core rejects validation', () => {
+        // Disagreement between video (P2) and raw URL (P1)
+        const mismatchedRef = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD_2' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=1',
+          fromMs: 45000,
+        });
+        expect(getReferenceNavigationUrl(mismatchedRef)).toBeNull();
+
+        // Negative fromMs
+        const negativeTimeRef = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD_2' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+          fromMs: -1000,
+        });
+        expect(getReferenceNavigationUrl(negativeTimeRef)).toBeNull();
+
+        // Malformed p (?p=0)
+        const pZeroRef = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=0',
+          fromMs: 15000,
+        });
+        expect(getReferenceNavigationUrl(pZeroRef)).toBeNull();
+
+        // Nonnumeric p (?p=abc)
+        const nonnumericPRef = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=abc',
+          fromMs: 15000,
+        });
+        expect(getReferenceNavigationUrl(nonnumericPRef)).toBeNull();
+
+        // Missing url falls back to null
+        const missingUrlRef = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD_2' },
+          url: '',
+          fromMs: 45000,
+        });
+        expect(getReferenceNavigationUrl(missingUrlRef)).toBeNull();
+      });
+
+      it('legacy no-video references and non-Bili references still fall back to raw reference.url', () => {
+        // Legacy no-video Bilibili
+        const legacyBiliRef = makeReference({
+          video: undefined,
+          sourceId: 'other-source-id',
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=0',
+          fromMs: 45000,
+        });
+        expect(getReferenceNavigationUrl(legacyBiliRef)).toBe(
+          'https://www.bilibili.com/video/BV1xx411c7mD?p=0',
+        );
+
+        // Non-Bili YouTube
+        const ytRef = makeReference({
+          video: { tid: 'youtube', vid: 'yt-123' },
+          url: 'https://www.youtube.com/watch?v=sample',
+          fromMs: 45000,
+        });
+        expect(getReferenceNavigationUrl(ytRef)).toBe('https://www.youtube.com/watch?v=sample');
+      });
+    });
+
+    describe('isCurrentVideoReference with video metadata & URL matching', () => {
+      it('prefers reference.video exact tid+vid: matches exact current part P1', () => {
+        const refP1 = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+          sourceId: 'arbitrary-id',
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+        });
+        expect(isCurrentVideoReference(refP1, activeBiliP1)).toBe(true);
+      });
+
+      it('prefers reference.video exact tid+vid: never seeks P2 citation in P1', () => {
+        const refP2 = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD_2' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+        });
+        expect(isCurrentVideoReference(refP2, activeBiliP1)).toBe(false);
+      });
+
+      it('treats Bilibili-identity refs with unparsable/malformed URL/part or core-invalid identity as false', () => {
+        // Malformed p (?p=0)
+        const refP0 = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=0',
+        });
+        expect(isCurrentVideoReference(refP0, activeBiliP1)).toBe(false);
+
+        // Nonnumeric p (?p=abc)
+        const refPAbc = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=abc',
+        });
+        expect(isCurrentVideoReference(refPAbc, activeBiliP1)).toBe(false);
+
+        // Malformed URL/path
+        const refBadPath = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+          url: 'https://www.bilibili.com/read/cv123',
+        });
+        expect(isCurrentVideoReference(refBadPath, activeBiliP1)).toBe(false);
+
+        // Video claims P1 (which matches activeBiliP1), but raw URL is P2
+        const refDisagreement = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+        });
+        expect(isCurrentVideoReference(refDisagreement, activeBiliP1)).toBe(false);
+
+        // Video claims P1, but url is for a different BVID
+        const refDiffBvid = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+          url: 'https://www.bilibili.com/video/BVother123',
+        });
+        expect(isCurrentVideoReference(refDiffBvid, activeBiliP1)).toBe(false);
+      });
+
+      it('P1 canonical/default URL matching: matches default URL without ?p and canonical ?p=1', () => {
+        const refP1Canonical = makeReference({
+          video: undefined,
+          sourceId: 'other-source-id',
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=1',
+        });
+        // activeBiliP1 has url 'https://www.bilibili.com/video/BV1xx411c7mD' without ?p
+        expect(isCurrentVideoReference(refP1Canonical, activeBiliP1)).toBe(true);
+
+        // Vice versa: active video has ?p=1 and reference has default URL without ?p
+        const activeWithP1Param: VideoInfo = {
+          ...activeBiliP1,
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=1',
+        };
+        const refP1Default = makeReference({
+          video: undefined,
+          sourceId: 'other-source-id',
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+        });
+        expect(isCurrentVideoReference(refP1Default, activeWithP1Param)).toBe(true);
+      });
+
+      it('P1 canonical/default URL matching: does NOT match P2 URL against P1 video', () => {
+        const refP2Url = makeReference({
+          video: undefined,
+          sourceId: 'other-source-id',
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+        });
+        expect(isCurrentVideoReference(refP2Url, activeBiliP1)).toBe(false);
+      });
+    });
+
+    describe('UI interactions: seek vs timestamp URL opening', () => {
+      it('exact current P seek: clicks P1 time chip while P1 active triggers seek without opening new tab', () => {
+        const onSeek = vi.fn();
+        const tabsCreate = vi.fn();
+        vi.stubGlobal('chrome', { tabs: { create: tabsCreate } });
+
+        const refP1 = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+          fromMs: 45000,
+          toMs: 90000,
+        });
+
+        let renderer!: ReactTestRenderer;
+        act(() => {
+          renderer = create(
+            <ReferenceList
+              references={[refP1]}
+              currentVideo={activeBiliP1}
+              onReferenceTime={(r) => handleReferenceTimeAction(r, { currentVideo: activeBiliP1, onSeek })}
+            />,
+          );
+        });
+
+        const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+        expect(chip.props.title).toBe('跳转到时间 00:45 - 01:30');
+
+        act(() => {
+          chip.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+        });
+
+        expect(onSeek).toHaveBeenCalledWith(45000);
+        expect(tabsCreate).not.toHaveBeenCalled();
+      });
+
+      it('P2 citation while P1 active opens P2 timestamp URL (not seek)', () => {
+        const onSeek = vi.fn();
+        const tabsCreate = vi.fn();
+        vi.stubGlobal('chrome', { tabs: { create: tabsCreate } });
+
+        const refP2 = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD_2' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+          fromMs: 75400, // 75 seconds
+          toMs: 120000,
+        });
+
+        let renderer!: ReactTestRenderer;
+        act(() => {
+          renderer = create(
+            <ReferenceList
+              references={[refP2]}
+              currentVideo={activeBiliP1}
+              onReferenceTime={(r) => handleReferenceTimeAction(r, { currentVideo: activeBiliP1, onSeek })}
+            />,
+          );
+        });
+
+        const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+        expect(chip.props.title).toBe('打开来源，引用时间 01:15 - 02:00');
+
+        act(() => {
+          chip.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+        });
+
+        // Must NOT seek P1
+        expect(onSeek).not.toHaveBeenCalled();
+        // Opens canonical timestamped URL
+        expect(tabsCreate).toHaveBeenCalledWith({
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2&t=75',
+        });
+      });
+
+      it('source title remains raw URL without forced timestamp', () => {
+        const tabsCreate = vi.fn();
+        vi.stubGlobal('chrome', { tabs: { create: tabsCreate } });
+
+        const refP2 = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD_2' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+          fromMs: 75400,
+          toMs: 120000,
+        });
+
+        let renderer!: ReactTestRenderer;
+        act(() => {
+          renderer = create(<ReferenceList references={[refP2]} currentVideo={activeBiliP1} />);
+        });
+
+        const link = renderer.root.findByProps({ 'data-testid': 'reference-title-link' });
+        // Raw URL preserved in href
+        expect(link.props.href).toBe('https://www.bilibili.com/video/BV1xx411c7mD?p=2');
+
+        act(() => {
+          link.props.onClick({ preventDefault: vi.fn() });
+        });
+
+        // Opens raw URL without ?t=
+        expect(tabsCreate).toHaveBeenCalledWith({
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+        });
+      });
+
+      it('Workspace P2 time opens timestamped P2 and does not pretend to seek', () => {
+        const onSeek = vi.fn();
+        const tabsCreate = vi.fn();
+        vi.stubGlobal('chrome', { tabs: { create: tabsCreate } });
+
+        const refP2 = makeReference({
+          video: { tid: 'bilibili', vid: 'BV1xx411c7mD_2' },
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+          fromMs: 90000,
+          toMs: 150000,
+        });
+
+        // Workspace mode: currentVideo is null
+        let renderer!: ReactTestRenderer;
+        act(() => {
+          renderer = create(
+            <ReferenceList
+              references={[refP2]}
+              currentVideo={null}
+              onReferenceTime={(r) => handleReferenceTimeAction(r, { currentVideo: null, onSeek })}
+            />,
+          );
+        });
+
+        const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+        expect(chip.props.title).toBe('打开来源，引用时间 01:30 - 02:30');
+
+        act(() => {
+          chip.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+        });
+
+        expect(onSeek).not.toHaveBeenCalled();
+        expect(tabsCreate).toHaveBeenCalledWith({
+          url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2&t=90',
+        });
+      });
+
+      describe('Bilibili-identity fail-closed time action regressions (Sidepanel and Workspace)', () => {
+        const invalidBiliCases = [
+          {
+            name: 'malformed p (?p=0)',
+            ref: makeReference({
+              video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+              url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=0',
+              fromMs: 45000,
+              toMs: 90000,
+            }),
+          },
+          {
+            name: 'nonnumeric p (?p=abc)',
+            ref: makeReference({
+              video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+              url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=abc',
+              fromMs: 45000,
+              toMs: 90000,
+            }),
+          },
+          {
+            name: 'malformed Bilibili URL/path',
+            ref: makeReference({
+              video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+              url: 'https://www.bilibili.com/read/cv123',
+              fromMs: 45000,
+              toMs: 90000,
+            }),
+          },
+          {
+            name: 'BVID/part mismatch (video is P1, url is P2)',
+            ref: makeReference({
+              video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+              url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+              fromMs: 45000,
+              toMs: 90000,
+            }),
+          },
+          {
+            name: 'BVID/part mismatch (video is P2, url is P1)',
+            ref: makeReference({
+              video: { tid: 'bilibili', vid: 'BV1xx411c7mD_2' },
+              url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=1',
+              fromMs: 45000,
+              toMs: 90000,
+            }),
+          },
+          {
+            name: 'BVID mismatch (different BVID)',
+            ref: makeReference({
+              video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+              url: 'https://www.bilibili.com/video/BV2yy411c7mE',
+              fromMs: 45000,
+              toMs: 90000,
+            }),
+          },
+          {
+            name: 'invalid/negative fromMs (-500)',
+            ref: makeReference({
+              video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+              url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+              fromMs: -500,
+              toMs: 30000,
+            }),
+          },
+          {
+            name: 'invalid/NaN fromMs',
+            ref: makeReference({
+              video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+              url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+              fromMs: Number.NaN,
+              toMs: 30000,
+            }),
+          },
+        ];
+
+        for (const { name, ref } of invalidBiliCases) {
+          it(`sidepanel current context: neither seeks nor opens tab for ${name}`, () => {
+            const onSeek = vi.fn();
+            const tabsCreate = vi.fn();
+            vi.stubGlobal('chrome', { tabs: { create: tabsCreate } });
+
+            let renderer!: ReactTestRenderer;
+            act(() => {
+              renderer = create(
+                <ReferenceList
+                  references={[ref]}
+                  currentVideo={activeBiliP1}
+                  onReferenceTime={(r) => handleReferenceTimeAction(r, { currentVideo: activeBiliP1, onSeek })}
+                />,
+              );
+            });
+
+            const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+            act(() => {
+              chip.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+            });
+
+            expect(onSeek).not.toHaveBeenCalled();
+            expect(tabsCreate).not.toHaveBeenCalled();
+          });
+
+          it(`workspace no-current context: neither seeks nor opens tab for ${name}`, () => {
+            const onSeek = vi.fn();
+            const tabsCreate = vi.fn();
+            vi.stubGlobal('chrome', { tabs: { create: tabsCreate } });
+
+            let renderer!: ReactTestRenderer;
+            act(() => {
+              renderer = create(
+                <ReferenceList
+                  references={[ref]}
+                  currentVideo={null}
+                  onReferenceTime={(r) => handleReferenceTimeAction(r, { currentVideo: null, onSeek })}
+                />,
+              );
+            });
+
+            const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+            act(() => {
+              chip.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+            });
+
+            expect(onSeek).not.toHaveBeenCalled();
+            expect(tabsCreate).not.toHaveBeenCalled();
+          });
+        }
+
+        it('legacy no-video Bilibili reference still opens raw URL in workspace/no-current context', () => {
+          const onSeek = vi.fn();
+          const tabsCreate = vi.fn();
+          vi.stubGlobal('chrome', { tabs: { create: tabsCreate } });
+
+          const legacyBiliRef = makeReference({
+            video: undefined,
+            sourceId: 'other-source-id',
+            url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=0',
+            fromMs: 45000,
+            toMs: 90000,
+          });
+
+          let renderer!: ReactTestRenderer;
+          act(() => {
+            renderer = create(
+              <ReferenceList
+                references={[legacyBiliRef]}
+                currentVideo={null}
+                onReferenceTime={(r) => handleReferenceTimeAction(r, { currentVideo: null, onSeek })}
+              />,
+            );
+          });
+
+          const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+          act(() => {
+            chip.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+          });
+
+          expect(onSeek).not.toHaveBeenCalled();
+          expect(tabsCreate).toHaveBeenCalledWith({
+            url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=0',
+          });
+        });
+
+        it('non-Bili reference (YouTube) still opens raw URL in workspace/no-current context', () => {
+          const onSeek = vi.fn();
+          const tabsCreate = vi.fn();
+          vi.stubGlobal('chrome', { tabs: { create: tabsCreate } });
+
+          const ytRef = makeReference({
+            video: { tid: 'youtube', vid: 'yt-123' },
+            url: 'https://www.youtube.com/watch?v=yt-123',
+            fromMs: 45000,
+            toMs: 90000,
+          });
+
+          let renderer!: ReactTestRenderer;
+          act(() => {
+            renderer = create(
+              <ReferenceList
+                references={[ytRef]}
+                currentVideo={null}
+                onReferenceTime={(r) => handleReferenceTimeAction(r, { currentVideo: null, onSeek })}
+              />,
+            );
+          });
+
+          const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+          act(() => {
+            chip.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+          });
+
+          expect(onSeek).not.toHaveBeenCalled();
+          expect(tabsCreate).toHaveBeenCalledWith({
+            url: 'https://www.youtube.com/watch?v=yt-123',
+          });
+        });
+      });
     });
   });
 });

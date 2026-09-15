@@ -8,6 +8,9 @@ import {
   fetchMeta,
   fetchSubtitle,
   isBilibili,
+  isConsistentBilibiliSource,
+  parseBilibiliPart,
+  parseBilibiliVideoRef,
   pickSubtitle,
   setBilibiliMetaDeadlineForTest,
 } from './bilibili';
@@ -82,6 +85,143 @@ describe('bilibili adapter helpers', () => {
       expect.objectContaining({ credentials: 'omit' }),
     );
     expect(cues).toEqual([{ idx: 0, fromMs: 1000, toMs: 2500, content: '字幕测试' }]);
+  });
+
+  describe('strict Bilibili source consistency and URL parsing', () => {
+    it('parses valid Bilibili URLs with absent p or explicit p', () => {
+      expect(parseBilibiliPart('https://www.bilibili.com/video/BV1xx411c7mD')).toEqual({
+        bvid: 'BV1xx411c7mD',
+        part: 1,
+      });
+      expect(parseBilibiliPart('https://www.bilibili.com/video/BV1xx411c7mD?p=1')).toEqual({
+        bvid: 'BV1xx411c7mD',
+        part: 1,
+      });
+      expect(parseBilibiliPart('https://www.bilibili.com/video/BV1xx411c7mD?p=2')).toEqual({
+        bvid: 'BV1xx411c7mD',
+        part: 2,
+      });
+      expect(parseBilibiliPart('https://www.bilibili.com/video/BV1xx411c7mD?p=12')).toEqual({
+        bvid: 'BV1xx411c7mD',
+        part: 12,
+      });
+    });
+
+    it('rejects invalid or malformed p parameters', () => {
+      expect(parseBilibiliPart('https://www.bilibili.com/video/BV1xx411c7mD?p=0')).toBeNull();
+      expect(parseBilibiliPart('https://www.bilibili.com/video/BV1xx411c7mD?p=-1')).toBeNull();
+      expect(parseBilibiliPart('https://www.bilibili.com/video/BV1xx411c7mD?p=abc')).toBeNull();
+      expect(parseBilibiliPart('https://www.bilibili.com/video/BV1xx411c7mD?p=1.5')).toBeNull();
+      expect(parseBilibiliPart('https://www.youtube.com/watch?v=123')).toBeNull();
+    });
+
+    it('parses Bilibili video references into BVID and part index', () => {
+      expect(parseBilibiliVideoRef({ tid: 'bilibili', vid: 'BV1xx411c7mD' })).toEqual({
+        bvid: 'BV1xx411c7mD',
+        part: 1,
+      });
+      expect(parseBilibiliVideoRef({ tid: 'bilibili', vid: 'BV1xx411c7mD_2' })).toEqual({
+        bvid: 'BV1xx411c7mD',
+        part: 2,
+      });
+      expect(parseBilibiliVideoRef({ tid: 'youtube', vid: 'BV1xx411c7mD' })).toBeNull();
+      expect(parseBilibiliVideoRef({ tid: 'bilibili', vid: 'invalid_vid_format' })).toBeNull();
+    });
+
+    it('verifies consistent Bilibili video sources', () => {
+      // Valid P1 absent p
+      const validP1 = {
+        id: 'source:video:bilibili:BV1xx411c7mD',
+        type: 'video' as const,
+        canonicalKey: 'video:bilibili:BV1xx411c7mD',
+        title: 'Title P1',
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+        video: { tid: 'bilibili' as const, vid: 'BV1xx411c7mD' },
+        createdAt: 1,
+        updatedAt: 1,
+      };
+      expect(isConsistentBilibiliSource(validP1)).toEqual({
+        ok: true,
+        bvid: 'BV1xx411c7mD',
+        part: 1,
+        video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+      });
+
+      // Valid P1 with p=1
+      const validP1Explicit = {
+        ...validP1,
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=1',
+      };
+      expect(isConsistentBilibiliSource(validP1Explicit)).toEqual({
+        ok: true,
+        bvid: 'BV1xx411c7mD',
+        part: 1,
+        video: { tid: 'bilibili', vid: 'BV1xx411c7mD' },
+      });
+
+      // Valid P2
+      const validP2 = {
+        id: 'source:video:bilibili:BV1xx411c7mD_2',
+        type: 'video' as const,
+        canonicalKey: 'video:bilibili:BV1xx411c7mD_2',
+        title: 'Title P2',
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+        video: { tid: 'bilibili' as const, vid: 'BV1xx411c7mD_2' },
+        createdAt: 1,
+        updatedAt: 1,
+      };
+      expect(isConsistentBilibiliSource(validP2)).toEqual({
+        ok: true,
+        bvid: 'BV1xx411c7mD',
+        part: 2,
+        video: { tid: 'bilibili', vid: 'BV1xx411c7mD_2' },
+      });
+
+      // Mismatch: URL has ?p=2, but video ref is P1 (vid without _2)
+      const mismatchedUrl = {
+        ...validP1,
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+      };
+      expect(isConsistentBilibiliSource(mismatchedUrl)).toEqual({
+        ok: false,
+        reason: 'identity-mismatch',
+        error: 'Bilibili video reference part does not match URL part',
+      });
+
+      // Mismatch: URL has ?p=invalid
+      const invalidUrlPart = {
+        ...validP1,
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=0',
+      };
+      expect(isConsistentBilibiliSource(invalidUrlPart)).toEqual({
+        ok: false,
+        reason: 'identity-mismatch',
+        error: 'Invalid Bilibili URL or part parameter',
+      });
+
+      // Canonical key mismatch
+      const badKey = {
+        ...validP2,
+        canonicalKey: 'video:bilibili:wrong_key',
+      };
+      expect(isConsistentBilibiliSource(badKey)).toEqual({
+        ok: false,
+        reason: 'identity-mismatch',
+        error: 'Source canonical key mismatch',
+      });
+
+      // Non-bilibili source
+      const nonBili = {
+        ...validP1,
+        url: 'https://www.youtube.com/watch?v=123',
+        video: { tid: 'youtube' as const, vid: '123' },
+      };
+      expect(isConsistentBilibiliSource(nonBili as any)).toEqual({
+        ok: false,
+        reason: 'unsupported',
+        error: 'Source is not a Bilibili video',
+      });
+    });
   });
 });
 
@@ -303,6 +443,101 @@ describe('fetchMeta and capture error handling', () => {
     await expect(fetchMeta(pageUrl)).rejects.toMatchObject({
       name: 'BilibiliApiError',
       code: -503,
+    });
+  });
+
+  describe('fetchMeta strictPart behavior', () => {
+    const multiPageViewSuccess = {
+      code: 0,
+      data: {
+        aid: 1001,
+        title: '多P视频',
+        pages: [
+          { cid: 2001, part: '第一集' },
+          { cid: 2002, part: '第二集' },
+        ],
+      },
+    };
+
+    it('fetches exact P2 when strictPart is true', async () => {
+      let playerCid = 0;
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/x/web-interface/view')) {
+          return jsonResponse(multiPageViewSuccess);
+        }
+        if (url.includes('/x/player/wbi/v2')) {
+          const match = /cid=(\d+)/.exec(url);
+          playerCid = Number(match?.[1]);
+          return jsonResponse({
+            code: 0,
+            data: {
+              subtitle: {
+                subtitles: [{ lan: 'zh-CN', lan_doc: '中文', subtitle_url: '//example.com/p2.json' }],
+              },
+            },
+          });
+        }
+        throw new Error(`unexpected url ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const meta = await fetchMeta('https://www.bilibili.com/video/BV1xx411c7mD?p=2', { strictPart: true });
+      expect(meta).not.toBeNull();
+      expect(meta?.cid).toBe(2002);
+      expect(meta?.page).toBe(2);
+      expect(playerCid).toBe(2002);
+    });
+
+    it('fails closed (returns null) for out-of-range part when strictPart is true and NEVER falls back to P1', async () => {
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/x/web-interface/view')) {
+          return jsonResponse(multiPageViewSuccess);
+        }
+        throw new Error(`unexpected url ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const meta = await fetchMeta('https://www.bilibili.com/video/BV1xx411c7mD?p=3', { strictPart: true });
+      expect(meta).toBeNull();
+      // Verifies player API was never called because it failed closed immediately
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('fails closed (returns null) for invalid p param when strictPart is true and NEVER falls back to P1', async () => {
+      const fetchMock = vi.fn(async () => jsonResponse(multiPageViewSuccess));
+      vi.stubGlobal('fetch', fetchMock);
+
+      expect(await fetchMeta('https://www.bilibili.com/video/BV1xx411c7mD?p=0', { strictPart: true })).toBeNull();
+      expect(await fetchMeta('https://www.bilibili.com/video/BV1xx411c7mD?p=abc', { strictPart: true })).toBeNull();
+      expect(await fetchMeta('https://www.bilibili.com/video/BV1xx411c7mD?p=-1', { strictPart: true })).toBeNull();
+    });
+
+    it('preserves existing active-tab fallback to P1 when strictPart is not specified', async () => {
+      let playerCid = 0;
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/x/web-interface/view')) {
+          return jsonResponse(multiPageViewSuccess);
+        }
+        if (url.includes('/x/player/wbi/v2')) {
+          const match = /cid=(\d+)/.exec(url);
+          playerCid = Number(match?.[1]);
+          return jsonResponse({
+            code: 0,
+            data: { subtitle: { subtitles: [] } },
+          });
+        }
+        throw new Error(`unexpected url ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      // Default active-tab fetchMeta call with out-of-range P3 falls back to P1 (CID 2001)
+      const meta = await fetchMeta('https://www.bilibili.com/video/BV1xx411c7mD?p=3');
+      expect(meta).not.toBeNull();
+      expect(meta?.cid).toBe(2001);
+      expect(playerCid).toBe(2001);
     });
   });
 

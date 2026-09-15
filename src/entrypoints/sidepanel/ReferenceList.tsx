@@ -1,15 +1,30 @@
 import { useMemo } from 'react';
-import type { MessageReference } from '@/core/references';
+import {
+  type MessageReference,
+  getReferenceNavigationUrl as getCoreReferenceNavigationUrl,
+} from '@/core/references';
 import { formatTimestamp, type VideoInfo } from '@/core/transcript';
+import { parseBilibiliPart, parseBilibiliVideoRef } from '@/capture/adapters/bilibili';
 import { BookIcon, PlaySmallIcon } from './icons';
 
 export type ReferenceActionMode = 'seek' | 'open';
 
+export type MessageReferenceWithVideo = MessageReference;
+
+/**
+ * Recognizes a citation reference carrying Bilibili video identity.
+ */
+export function isBilibiliIdentityReference(
+  reference: MessageReferenceWithVideo | null | undefined,
+): boolean {
+  return reference?.video?.tid === 'bilibili';
+}
+
 export interface ReferenceListProps {
-  references?: MessageReference[];
-  onReferenceTime?: (reference: MessageReference) => void;
+  references?: MessageReferenceWithVideo[];
+  onReferenceTime?: (reference: MessageReferenceWithVideo) => void;
   currentVideo?: VideoInfo | null;
-  getActionMode?: (reference: MessageReference) => ReferenceActionMode;
+  getActionMode?: (reference: MessageReferenceWithVideo) => ReferenceActionMode;
   className?: string;
 }
 
@@ -77,10 +92,10 @@ export function formatReferenceRange(
 /**
  * Defensively deduplicate references by stable citation `id`.
  */
-export function dedupeReferences(references: MessageReference[]): MessageReference[] {
+export function dedupeReferences(references: MessageReferenceWithVideo[]): MessageReferenceWithVideo[] {
   if (!Array.isArray(references) || references.length === 0) return [];
   const seen = new Set<string>();
-  const result: MessageReference[] = [];
+  const result: MessageReferenceWithVideo[] = [];
   for (const ref of references) {
     if (!ref) continue;
     const key = ref.id || `${ref.sourceId ?? ''}:${ref.fromMs ?? ''}:${ref.toMs ?? ''}`;
@@ -92,24 +107,163 @@ export function dedupeReferences(references: MessageReference[]): MessageReferen
 }
 
 /**
+ * Resolves a canonical timestamped navigation URL using the trusted core reference helper.
+ * Returns null if the reference is non-Bilibili, timestamp is invalid/negative,
+ * or video identity and URL disagree.
+ */
+export function buildReferenceTimestampNavigationUrl(
+  reference: MessageReferenceWithVideo,
+): string | null {
+  if (!reference) return null;
+  return getCoreReferenceNavigationUrl(reference);
+}
+
+/**
+ * Resolves the navigation URL for opening an external reference.
+ * Prefers the canonical timestamped navigation URL from the trusted core helper.
+ * For Bilibili-identity references, if core helper returns null (validation failure),
+ * returns null (fail-closed).
+ * Raw reference.url fallback is permitted ONLY for legacy references without video field
+ * and for non-Bilibili references.
+ */
+export function getReferenceNavigationUrl(
+  reference: MessageReferenceWithVideo,
+): string | null {
+  if (!reference) return null;
+  const canonicalUrl = getCoreReferenceNavigationUrl(reference);
+  if (canonicalUrl) return canonicalUrl;
+
+  // Bilibili-identity references must fail closed: no raw URL fallback
+  if (isBilibiliIdentityReference(reference)) {
+    return null;
+  }
+
+  // Raw URL fallback is allowed only for legacy references without video field
+  // and for non-Bilibili references.
+  return reference.url || null;
+}
+
+/**
+ * Unified callback policy for clicking a reference time chip:
+ * - For Bilibili-identity references (reference.video?.tid === 'bilibili'):
+ *   Action is allowed ONLY if core getReferenceNavigationUrl returns a canonical URL.
+ *   If core returns null (invalid time, malformed URL/part, or identity mismatch),
+ *   it must no-op (neither inline seek nor open tab), even if video matches current video.
+ *   When valid, if matching current video, inline seeks to reference.fromMs; otherwise opens the canonical URL.
+ * - For non-Bilibili and legacy references:
+ *   If current video matches and timestamp is valid, inline seeks; otherwise opens external URL (or raw fallback).
+ */
+export function handleReferenceTimeAction(
+  reference: MessageReferenceWithVideo,
+  options?: {
+    currentVideo?: VideoInfo | null;
+    onSeek?: (ms: number) => void;
+  },
+): void {
+  if (!reference) return;
+
+  if (isBilibiliIdentityReference(reference)) {
+    // Fail-closed for Bilibili-identity: core helper must approve the canonical URL
+    const canonicalUrl = getCoreReferenceNavigationUrl(reference);
+    if (!canonicalUrl) {
+      return; // No-op: neither seek nor tab open
+    }
+
+    if (options?.currentVideo && isCurrentVideoReference(reference, options.currentVideo)) {
+      options.onSeek?.(reference.fromMs);
+    } else {
+      openExternalUrl(canonicalUrl);
+    }
+    return;
+  }
+
+  // Non-Bilibili or legacy references
+  const isCurrent = options?.currentVideo
+    ? isCurrentVideoReference(reference, options.currentVideo)
+    : false;
+  const hasValidTimestamp =
+    typeof reference.fromMs === 'number' &&
+    Number.isFinite(reference.fromMs) &&
+    reference.fromMs >= 0;
+
+  if (isCurrent && hasValidTimestamp) {
+    options?.onSeek?.(reference.fromMs);
+  } else {
+    const url = getReferenceNavigationUrl(reference);
+    if (url) {
+      openExternalUrl(url);
+    }
+  }
+}
+
+/**
  * Determine whether a citation reference points to the currently active video.
- * Prefers exact canonical source ID (`source:video:${video.tid}:${video.vid}`).
- * Otherwise allows only normalized full URL equality (preserving query params).
+ * For Bilibili-identity references (reference.video?.tid === 'bilibili'),
+ * treats unparsable/malformed URL/part or core-invalid identity as false.
+ * Prefers exact reference.video tid+vid when supplied.
+ * Otherwise checks exact canonical sourceId (source:video:tid:vid).
+ * Finally allows normalized full URL equality (preserving query params),
+ * with special Bilibili P1 canonical vs default URL matching.
  * NEVER falls back to hostname/path equality alone.
  */
 export function isCurrentVideoReference(
-  reference: MessageReference,
+  reference: MessageReferenceWithVideo,
   video: VideoInfo | null,
 ): boolean {
   if (!video) return false;
+
+  if (isBilibiliIdentityReference(reference)) {
+    if (!reference.video || typeof reference.url !== 'string') {
+      return false;
+    }
+    const urlInfo = parseBilibiliPart(reference.url);
+    const vidInfo = parseBilibiliVideoRef(reference.video);
+    if (!urlInfo || !vidInfo) {
+      return false;
+    }
+    if (urlInfo.bvid !== vidInfo.bvid || urlInfo.part !== vidInfo.part) {
+      return false;
+    }
+    if (video.tid !== 'bilibili') {
+      return false;
+    }
+    const curVidInfo = parseBilibiliVideoRef(video);
+    if (curVidInfo) {
+      return vidInfo.bvid === curVidInfo.bvid && vidInfo.part === curVidInfo.part;
+    }
+    if (video.url) {
+      const curUrlInfo = parseBilibiliPart(video.url);
+      if (curUrlInfo) {
+        return vidInfo.bvid === curUrlInfo.bvid && vidInfo.part === curUrlInfo.part;
+      }
+    }
+    return reference.video.vid === video.vid;
+  }
+
+  // 1. Prefer reference.video exact tid+vid when supplied
+  if (reference.video && reference.video.tid && reference.video.vid) {
+    return reference.video.tid === video.tid && reference.video.vid === video.vid;
+  }
+
+  // 2. Exact canonical sourceId match
   const canonicalSourceId = `source:video:${video.tid}:${video.vid}`;
   if (reference.sourceId === canonicalSourceId) return true;
 
+  // 3. URL-based matching fallback for historical citations
   if (reference.url && video.url) {
     if (reference.url === video.url) return true;
     const normRef = normalizeUrlForComparison(reference.url);
     const normCur = normalizeUrlForComparison(video.url);
     if (normRef === normCur) return true;
+
+    // Bilibili P1 default vs canonical URL matching:
+    // e.g. https://www.bilibili.com/video/BV1xx vs https://www.bilibili.com/video/BV1xx?p=1
+    // Both represent P1. Query parameter distinctions must remain respected for other sites or non-1 parts.
+    const biliRef = parseBilibiliPart(reference.url);
+    const biliCur = parseBilibiliPart(video.url);
+    if (biliRef && biliCur) {
+      return biliRef.bvid === biliCur.bvid && biliRef.part === biliCur.part;
+    }
   }
 
   return false;
@@ -141,6 +295,12 @@ export function ReferenceList({
 
   if (uniqueRefs.length === 0) return null;
 
+  const effectiveOnReferenceTime =
+    onReferenceTime ??
+    ((ref: MessageReferenceWithVideo) => {
+      handleReferenceTimeAction(ref, { currentVideo });
+    });
+
   return (
     <div
       className={`mt-2.5 border-t border-neutral-200/60 pt-2 text-xs dark:border-neutral-700/60 ${className}`}
@@ -153,14 +313,22 @@ export function ReferenceList({
       <div className="space-y-1.5">
         {uniqueRefs.map((ref) => {
           const timeRange = formatReferenceRange(ref.fromMs, ref.toMs);
-          const actionMode: ReferenceActionMode | undefined =
+          const isBili = isBilibiliIdentityReference(ref);
+          const hasValidTimestamp =
+            typeof ref.fromMs === 'number' &&
+            Number.isFinite(ref.fromMs) &&
+            ref.fromMs >= 0;
+          const isBiliApproved = isBili ? getCoreReferenceNavigationUrl(ref) !== null : true;
+          const isCurrent =
+            currentVideo && hasValidTimestamp && isBiliApproved
+              ? isCurrentVideoReference(ref, currentVideo)
+              : false;
+          const actionMode: ReferenceActionMode =
             getActionMode
               ? getActionMode(ref)
-              : currentVideo !== undefined
-                ? isCurrentVideoReference(ref, currentVideo)
-                  ? 'seek'
-                  : 'open'
-                : undefined;
+              : isCurrent
+                ? 'seek'
+                : 'open';
 
           const actionLabel =
             actionMode === 'seek'
@@ -210,7 +378,7 @@ export function ReferenceList({
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    onReferenceTime?.(ref);
+                    effectiveOnReferenceTime(ref);
                   }}
                   className="inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-200/80 bg-blue-50/90 px-1.5 py-0.5 font-mono text-[10px] font-medium text-blue-700 transition hover:bg-blue-100 hover:text-blue-900 motion-safe:active:scale-95 dark:border-blue-900/60 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/80"
                   title={actionLabel}

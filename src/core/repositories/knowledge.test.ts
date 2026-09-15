@@ -13,12 +13,14 @@ import {
   getKnowledgeChunk,
   indexSourceTranscript,
   recordSourceKnowledgeFailure,
+  RequiredProjectMembershipRevokedError,
   searchKnowledge,
   getKnowledgeChunkInScope,
   getKnowledgeChunkWithReferenceInScope,
 } from './knowledge';
 import type { Cue, Transcript, VideoRef } from '../transcript';
 import type { Source } from '../domain';
+import { getReferenceNavigationUrl, type MessageReference } from '../references';
 import { dbClear, dbDelete, dbGetAll, dbPut, STORES } from '../db';
 
 describe('knowledge repository', () => {
@@ -529,6 +531,7 @@ describe('knowledge repository', () => {
       id: `knowledge:${chunkId}`,
       kind: 'video',
       sourceId: source.id,
+      video: source.video,
       documentId,
       chunkId,
       projectId: project.id,
@@ -703,6 +706,7 @@ describe('knowledge repository', () => {
       id: `knowledge:${documentId}_chunk_0`,
       kind: 'video',
       sourceId: source.id,
+      video: source.video,
       documentId,
       chunkId: `${documentId}_chunk_0`,
       projectId: project.id,
@@ -782,6 +786,7 @@ describe('knowledge repository', () => {
       id: `knowledge:${chunkId}`,
       kind: 'video',
       sourceId: source.id,
+      video: source.video,
       documentId,
       chunkId,
       projectId: projectA.id,
@@ -821,6 +826,117 @@ describe('knowledge repository', () => {
     expect(await getKnowledgeChunkWithReferenceInScope(chunkId, { projectIds: ['chunkref-missing-project'] })).toBeNull();
     expect(await getKnowledgeChunkWithReferenceInScope(chunkId, { projectIds: [] })).toBeNull();
     await expect(getKnowledgeChunkWithReferenceInScope('   ', { projectIds: [projectA.id] })).resolves.toBeNull();
+  });
+
+  it('multi-source Bilibili P retrieval: returns distinct Source IDs and video identities, independently cites canonical P URL/time', async () => {
+    await dbClear(STORES.projectSources);
+    await dbClear(STORES.projects);
+    await dbClear(STORES.sources);
+    await clearKnowledgeBase();
+
+    const project = { id: 'multi-p-project', name: 'Multi P Project', createdAt: 1, updatedAt: 1 };
+    await dbPut(STORES.projects, project);
+
+    const bvid = 'BV1multiP123';
+
+    // Source P1
+    const sourceP1: Source = {
+      id: `source:video:bilibili:${bvid}`,
+      type: 'video',
+      canonicalKey: `video:bilibili:${bvid}`,
+      title: 'Course Chapter 1',
+      url: `https://www.bilibili.com/video/${bvid}`,
+      video: { tid: 'bilibili', vid: bvid },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    await dbPut(STORES.sources, sourceP1);
+    await dbPut(STORES.projectSources, {
+      id: `${project.id}:${sourceP1.id}`,
+      projectId: project.id,
+      sourceId: sourceP1.id,
+      addedAt: 1,
+    });
+
+    // Source P2
+    const sourceP2: Source = {
+      id: `source:video:bilibili:${bvid}_2`,
+      type: 'video',
+      canonicalKey: `video:bilibili:${bvid}_2`,
+      title: 'Course Chapter 2',
+      url: `https://www.bilibili.com/video/${bvid}?p=2`,
+      video: { tid: 'bilibili', vid: `${bvid}_2` },
+      createdAt: 2,
+      updatedAt: 2,
+    };
+    await dbPut(STORES.sources, sourceP2);
+    await dbPut(STORES.projectSources, {
+      id: `${project.id}:${sourceP2.id}`,
+      projectId: project.id,
+      sourceId: sourceP2.id,
+      addedAt: 2,
+    });
+
+    // Index P1 transcript containing 'architecture'
+    const transcriptP1: Transcript = {
+      tid: 'bilibili',
+      vid: bvid,
+      lang: 'zh-CN',
+      source: 'native',
+      fetchedAt: 100,
+      cues: [
+        { idx: 0, fromMs: 45200, toMs: 50000, content: 'Welcome to architecture overview.' },
+      ],
+    };
+    await indexSourceTranscript(sourceP1, transcriptP1, { requiredProjectId: project.id });
+
+    // Index P2 transcript containing 'architecture'
+    const transcriptP2: Transcript = {
+      tid: 'bilibili',
+      vid: `${bvid}_2`,
+      lang: 'zh-CN',
+      source: 'native',
+      fetchedAt: 200,
+      cues: [
+        { idx: 0, fromMs: 92800, toMs: 98000, content: 'Deep dive into service architecture details.' },
+      ],
+    };
+    await indexSourceTranscript(sourceP2, transcriptP2, { requiredProjectId: project.id });
+
+    // Query scoped to the project
+    const hits = await searchKnowledge('architecture', { projectIds: [project.id] }, 10);
+    expect(hits).toHaveLength(2);
+
+    const hitP1 = hits.find((h) => h.reference.sourceId === sourceP1.id);
+    const hitP2 = hits.find((h) => h.reference.sourceId === sourceP2.id);
+    expect(hitP1).toBeDefined();
+    expect(hitP2).toBeDefined();
+
+    // 1. Assert hits/references retain distinct trusted Source IDs
+    expect(hitP1!.reference.sourceId).toBe(sourceP1.id);
+    expect(hitP2!.reference.sourceId).toBe(sourceP2.id);
+
+    // 2. Assert distinct trusted video identities
+    expect(hitP1!.reference.video).toEqual({ tid: 'bilibili', vid: bvid });
+    expect(hitP2!.reference.video).toEqual({ tid: 'bilibili', vid: `${bvid}_2` });
+
+    // 3. Independently cite their own canonical P URL/time
+    const navUrlP1 = getReferenceNavigationUrl(hitP1!.reference);
+    const navUrlP2 = getReferenceNavigationUrl(hitP2!.reference);
+
+    expect(navUrlP1).toBe(`https://www.bilibili.com/video/${bvid}?p=1&t=45`);
+    expect(navUrlP2).toBe(`https://www.bilibili.com/video/${bvid}?p=2&t=92`);
+
+    // 4. Raw citation data preserved unmutated
+    expect(hitP1!.reference.url).toBe(`https://www.bilibili.com/video/${bvid}`);
+    expect(hitP2!.reference.url).toBe(`https://www.bilibili.com/video/${bvid}?p=2`);
+
+    // 5. Malformed or mismatched reference fails closed (null)
+    const malformedRef: MessageReference = {
+      ...hitP2!.reference,
+      url: `https://www.bilibili.com/video/${bvid}`, // P1 URL with P2 video identity!
+    };
+    expect(getReferenceNavigationUrl(malformedRef)).toBeNull();
   });
 
   it('excludes malformed or missing Source.url from scoped results and references while keeping global reads intact', async () => {
@@ -1595,5 +1711,98 @@ describe('knowledge repository', () => {
 
     expect(await getKnowledgeDocument(first.id)).toBeNull();
     expect(await getKnowledgeStats()).toEqual({ documentsCount: 0, chunksCount: 0 });
+  });
+
+  describe('indexSourceTranscript with requiredProjectId precondition', () => {
+    it('validates exact ProjectSource membership in the write transaction and rejects when revoked, even if source belongs to another project', async () => {
+      const source: Source = {
+        id: 'source:video:youtube:multi-project-source',
+        type: 'video',
+        canonicalKey: 'video:youtube:multi-project-source',
+        title: 'Multi Project Source',
+        url: 'https://youtube.com/watch?v=multi-project-source',
+        video: { tid: 'youtube', vid: 'multi-project-source' },
+        createdAt: 1,
+        updatedAt: 1,
+      };
+      await dbPut(STORES.sources, source);
+      await dbPut(STORES.projects, { id: 'project-A', name: 'Project A', createdAt: 1, updatedAt: 1 });
+      await dbPut(STORES.projects, { id: 'project-B', name: 'Project B', createdAt: 1, updatedAt: 1 });
+
+      // Add to Project B only initially
+      await dbPut(STORES.projectSources, {
+        id: 'project-B:source:video:youtube:multi-project-source',
+        projectId: 'project-B',
+        sourceId: source.id,
+        addedAt: 1,
+      });
+
+      const multiTranscript: Transcript = {
+        tid: 'youtube',
+        vid: 'multi-project-source',
+        lang: 'en',
+        source: 'native',
+        fetchedAt: 1,
+        cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: 'multi content' }],
+      };
+
+      // Calling indexSourceTranscript with requiredProjectId: 'project-A' must fail without knowledge mutation
+      await expect(
+        indexSourceTranscript(source, multiTranscript, { requiredProjectId: 'project-A' }),
+      ).rejects.toThrow(RequiredProjectMembershipRevokedError);
+
+      expect(await getKnowledgeDocument('doc_youtube:multi-project-source')).toBeNull();
+
+      // Now add membership to project-A as well
+      await dbPut(STORES.projectSources, {
+        id: 'project-A:source:video:youtube:multi-project-source',
+        projectId: 'project-A',
+        sourceId: source.id,
+        addedAt: 2,
+      });
+
+      // Now it succeeds
+      const doc = await indexSourceTranscript(source, multiTranscript, { requiredProjectId: 'project-A' });
+      expect(doc).not.toBeNull();
+      expect(doc.sourceId).toBe(source.id);
+    });
+
+    it('rejects with RequiredProjectMembershipRevokedError when target project is deleted before commit', async () => {
+      const source: Source = {
+        id: 'source:video:youtube:multi-deleted-proj',
+        type: 'video',
+        canonicalKey: 'video:youtube:multi-deleted-proj',
+        title: 'Source In Deleted Proj',
+        url: 'https://youtube.com/watch?v=multi-deleted-proj',
+        video: { tid: 'youtube', vid: 'multi-deleted-proj' },
+        createdAt: 1,
+        updatedAt: 1,
+      };
+      await dbPut(STORES.sources, source);
+      await dbPut(STORES.projects, { id: 'project-B-survives', name: 'Project B', createdAt: 1, updatedAt: 1 });
+      // s belongs to B
+      await dbPut(STORES.projectSources, {
+        id: 'project-B-survives:source:video:youtube:multi-deleted-proj',
+        projectId: 'project-B-survives',
+        sourceId: source.id,
+        addedAt: 1,
+      });
+
+      const multiTranscript: Transcript = {
+        tid: 'youtube',
+        vid: 'multi-deleted-proj',
+        lang: 'en',
+        source: 'native',
+        fetchedAt: 1,
+        cues: [{ idx: 0, fromMs: 0, toMs: 1000, content: 'deleted project test' }],
+      };
+
+      // project-A does NOT exist in DB
+      await expect(
+        indexSourceTranscript(source, multiTranscript, { requiredProjectId: 'project-A-deleted' }),
+      ).rejects.toThrow(RequiredProjectMembershipRevokedError);
+
+      expect(await getKnowledgeDocument('doc_youtube:multi-deleted-proj')).toBeNull();
+    });
   });
 });

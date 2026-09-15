@@ -40,7 +40,7 @@ import { ConversationDrawer } from './ConversationDrawer';
 import { ConversationProjectScopeDrawer } from './ConversationProjectScopeDrawer';
 import { ChatMessageBubble } from '@/entrypoints/shared/ChatMessageBubble';
 import { ProjectSelectDrawer } from './ProjectSelectDrawer';
-import { isCurrentVideoReference, openExternalUrl } from './ReferenceList';
+import { handleReferenceTimeAction, isCurrentVideoReference, openExternalUrl } from './ReferenceList';
 import { useAsr } from './useAsr';
 import { useChat, type ChatEntry, type ToolRun } from './useChat';
 import { useConversations } from './useConversations';
@@ -477,15 +477,7 @@ export function App() {
 
   const handleReferenceTime = useCallback(
     (reference: MessageReference) => {
-      if (isCurrentVideoReference(reference, state.video)) {
-        const targetMs =
-          typeof reference.fromMs === 'number' && Number.isFinite(reference.fromMs)
-            ? Math.max(0, reference.fromMs)
-            : 0;
-        seek(targetMs);
-      } else if (reference.url) {
-        openExternalUrl(reference.url);
-      }
+      handleReferenceTimeAction(reference, { currentVideo: state.video, onSeek: seek });
     },
     [seek, state.video],
   );

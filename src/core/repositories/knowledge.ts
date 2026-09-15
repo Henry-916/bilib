@@ -15,7 +15,12 @@ import {
 } from '../transcript';
 import type { Source } from '../domain';
 import type { MessageReference } from '../references';
-import { inspectEffectiveSourceMembershipsInTransaction, isEffectiveMembership } from './memberships';
+import {
+  inspectEffectiveSourceMembershipsInTransaction,
+  isCanonicalMembership,
+  isEffectiveMembership,
+  isUsableMembershipId,
+} from './memberships';
 
 // Re-exported for import compatibility; the canonical definition lives in
 // the neutral `@/core/references` data model.
@@ -190,7 +195,46 @@ export function computeTranscriptVersion(transcript: Transcript): string {
   return `v1_${transcript.lang}_${transcript.cues.length}_${hex1}${hex2}`;
 }
 
-export type SourceIndexOptions = { transcriptVersion?: string };
+export class RequiredProjectMembershipRevokedError extends Error {
+  readonly code = 'REQUIRED_PROJECT_MEMBERSHIP_REVOKED' as const;
+  constructor(
+    readonly projectId: string,
+    readonly sourceId: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'RequiredProjectMembershipRevokedError';
+  }
+}
+
+export function isRequiredProjectMembershipRevokedError(
+  error: unknown,
+): error is RequiredProjectMembershipRevokedError {
+  if (error instanceof RequiredProjectMembershipRevokedError) return true;
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code: unknown }).code === 'REQUIRED_PROJECT_MEMBERSHIP_REVOKED'
+  ) {
+    return true;
+  }
+  if (error instanceof Error) {
+    if (
+      error.name === 'RequiredProjectMembershipRevokedError' ||
+      error.message.includes('is not an effective member of project') ||
+      error.message.includes('Project not found')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export type SourceIndexOptions = {
+  transcriptVersion?: string;
+  requiredProjectId?: string;
+};
 
 export async function indexSourceTranscript(
   source: Source,
@@ -230,95 +274,156 @@ function indexSourceTranscriptMutation(
           const vKey = validateSourceForVideo(persistedSource, transcript);
           const docId = `doc_${vKey}`;
           const chunks = chunkTranscript(docId, vKey, persistedSource.title, transcript.cues, 600, persistedSource.id);
-          inspectEffectiveSourceMembershipsInTransaction(
-            { projects, sources, memberships },
-            persistedSource.id,
-            {},
-            (hasMembership) => {
-            try {
-              if (!hasMembership) {
-                fail(new Error(`Source is not attached to a Project: ${persistedSource.id}`));
-                return;
-              }
-              normalizeSourceDocumentsInTransaction(
-                documents,
-                chunksStore,
-                persistedSource.id,
-                docId,
-                () => {
-                  const existingRequest = documents.get(docId);
-                  existingRequest.onsuccess = () => {
-                    try {
-                      const existing = existingRequest.result as KnowledgeDocument | undefined;
-                      if (
-                        existing &&
-                        (typeof existing.sourceId !== 'string' ||
-                          existing.sourceId.trim().length === 0 ||
-                          existing.sourceId !== persistedSource.id ||
-                          existing.videoKey !== vKey)
-                      ) {
-                        fail(new Error(`Knowledge document is owned by a different Source: ${docId}`));
-                        return;
-                      }
-                      readChunksByDocumentIdInTransaction(chunksStore, docId, (existingChunks) => {
-                        try {
-                          assertChunksBelongToSource(existingChunks, persistedSource.id, docId);
-                          inspectGeneratedChunkIdsInTransaction(
-                            chunksStore,
-                            chunks,
-                            docId,
-                            persistedSource.id,
-                            () => {
-                              try {
-                                const doc: KnowledgeDocument = {
-                                  id: docId,
-                                  sourceId: persistedSource.id,
-                                  videoKey: vKey,
-                                  title: persistedSource.title,
-                                  url: persistedSource.url,
-                                  lang: transcript.lang,
-                                  cuesCount: transcript.cues.length,
-                                  chunksCount: chunks.length,
-                                  createdAt: existing?.createdAt ?? now,
-                                  updatedAt: now,
-                                  status: 'indexed',
-                                  transcriptVersion,
-                                  errorMessage: undefined,
-                                  lastAttemptedVersion: undefined,
-                                };
-                                deleteChunksInTransaction(chunksStore, docId, () => {
-                                  try {
-                                    documents.put(doc);
-                                    for (const chunk of chunks) chunksStore.put(chunk);
-                                    complete(doc);
-                                  } catch (error) {
-                                    fail(error);
-                                  }
-                                }, fail);
-                              } catch (error) {
-                                fail(error);
-                              }
-                            },
-                            fail,
-                          );
-                        } catch (error) {
-                          fail(error);
-                        }
-                      }, fail);
-                    } catch (error) {
-                      fail(error);
+
+          const proceedWithWrites = () => {
+            normalizeSourceDocumentsInTransaction(
+              documents,
+              chunksStore,
+              persistedSource.id,
+              docId,
+              () => {
+                const existingRequest = documents.get(docId);
+                existingRequest.onsuccess = () => {
+                  try {
+                    const existing = existingRequest.result as KnowledgeDocument | undefined;
+                    if (
+                      existing &&
+                      (typeof existing.sourceId !== 'string' ||
+                        existing.sourceId.trim().length === 0 ||
+                        existing.sourceId !== persistedSource.id ||
+                        existing.videoKey !== vKey)
+                    ) {
+                      fail(new Error(`Knowledge document is owned by a different Source: ${docId}`));
+                      return;
                     }
-                  };
-                  existingRequest.onerror = () => fail(existingRequest.error);
-                },
-                fail,
+                    readChunksByDocumentIdInTransaction(chunksStore, docId, (existingChunks) => {
+                      try {
+                        assertChunksBelongToSource(existingChunks, persistedSource.id, docId);
+                        inspectGeneratedChunkIdsInTransaction(
+                          chunksStore,
+                          chunks,
+                          docId,
+                          persistedSource.id,
+                          () => {
+                            try {
+                              const doc: KnowledgeDocument = {
+                                id: docId,
+                                sourceId: persistedSource.id,
+                                videoKey: vKey,
+                                title: persistedSource.title,
+                                url: persistedSource.url,
+                                lang: transcript.lang,
+                                cuesCount: transcript.cues.length,
+                                chunksCount: chunks.length,
+                                createdAt: existing?.createdAt ?? now,
+                                updatedAt: now,
+                                status: 'indexed',
+                                transcriptVersion,
+                                errorMessage: undefined,
+                                lastAttemptedVersion: undefined,
+                              };
+                              deleteChunksInTransaction(chunksStore, docId, () => {
+                                try {
+                                  documents.put(doc);
+                                  for (const chunk of chunks) chunksStore.put(chunk);
+                                  complete(doc);
+                                } catch (error) {
+                                  fail(error);
+                                }
+                              }, fail);
+                            } catch (error) {
+                              fail(error);
+                            }
+                          },
+                          fail,
+                        );
+                      } catch (error) {
+                        fail(error);
+                      }
+                    }, fail);
+                  } catch (error) {
+                    fail(error);
+                  }
+                };
+                existingRequest.onerror = () =>
+                  fail(existingRequest.error ?? new Error(`Unable to read existing knowledge document: ${docId}`));
+              },
+              fail,
+            );
+          };
+
+          if (options?.requiredProjectId) {
+            const reqProjectId = options.requiredProjectId;
+            if (!isUsableMembershipId(reqProjectId)) {
+              fail(
+                new RequiredProjectMembershipRevokedError(
+                  reqProjectId,
+                  persistedSource.id,
+                  'Required project id must not be empty',
+                ),
               );
-            } catch (error) {
-              fail(error);
+              return;
             }
-            },
-            fail,
-          );
+            const projectRequest = projects.get(reqProjectId);
+            projectRequest.onsuccess = () => {
+              try {
+                if (!projectRequest.result) {
+                  fail(
+                    new RequiredProjectMembershipRevokedError(
+                      reqProjectId,
+                      persistedSource.id,
+                      `Project not found: ${reqProjectId}`,
+                    ),
+                  );
+                  return;
+                }
+                const membershipId = `${reqProjectId}:${persistedSource.id}`;
+                const membershipRequest = memberships.get(membershipId);
+                membershipRequest.onsuccess = () => {
+                  try {
+                    const membership = membershipRequest.result as unknown;
+                    if (!isCanonicalMembership(membership)) {
+                      fail(
+                        new RequiredProjectMembershipRevokedError(
+                          reqProjectId,
+                          persistedSource.id,
+                          `Source is not an effective member of project: ${reqProjectId}`,
+                        ),
+                      );
+                      return;
+                    }
+                    proceedWithWrites();
+                  } catch (error) {
+                    fail(error);
+                  }
+                };
+                membershipRequest.onerror = () =>
+                  fail(membershipRequest.error ?? new Error('Unable to inspect project membership'));
+              } catch (error) {
+                fail(error);
+              }
+            };
+            projectRequest.onerror = () =>
+              fail(projectRequest.error ?? new Error('Unable to inspect project'));
+          } else {
+            inspectEffectiveSourceMembershipsInTransaction(
+              { projects, sources, memberships },
+              persistedSource.id,
+              {},
+              (hasMembership) => {
+                try {
+                  if (!hasMembership) {
+                    fail(new Error(`Source is not attached to a Project: ${persistedSource.id}`));
+                    return;
+                  }
+                  proceedWithWrites();
+                } catch (error) {
+                  fail(error);
+                }
+              },
+              fail,
+            );
+          }
         } catch (error) {
           fail(error);
         }
@@ -623,6 +728,9 @@ function createKnowledgeReference(
     fromMs: chunk.fromMs,
     toMs: chunk.toMs,
   };
+  if (source.video) {
+    reference.video = { tid: source.video.tid, vid: source.video.vid };
+  }
   // Attribute a project only when the effective scope resolves to exactly one
   // membership; with zero or several, omit the property entirely.
   const onlyProjectId = scopedProjectIds.length === 1 ? scopedProjectIds[0] : undefined;

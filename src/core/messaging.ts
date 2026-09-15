@@ -59,6 +59,15 @@ export type Request =
   | { type: 'REMOVE_SOURCE_FROM_PROJECT'; projectId: string; sourceId: string }
   | { type: 'GET_SOURCE_PROJECTS'; sourceId: string }
   | { type: 'GET_SOURCE_PROJECTS'; video: VideoRef }
+  | {
+      type: 'IMPORT_PROJECT_SOURCE';
+      operationId: string;
+      projectId: string;
+      sourceId: string;
+      force?: boolean;
+    }
+  | { type: 'CANCEL_PROJECT_SOURCE_IMPORT'; operationId: string }
+  | { type: 'CANCEL_OPERATION'; operationId: string }
   /** MCP, all from the options page. */
   | { type: 'MCP_CONNECT'; server: McpServer }
   | { type: 'MCP_TEST'; server: McpServer }
@@ -180,6 +189,8 @@ export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
                                                 : R extends 'REMOVE_SOURCE_FROM_PROJECT'
                                                   ? { ok: true } | ProjectRequestFailure
                                                 : R extends 'GET_SOURCE_PROJECTS' ? Project[]
+                                                : R extends 'IMPORT_PROJECT_SOURCE' ? ImportProjectSourceResult
+                                                : R extends 'CANCEL_PROJECT_SOURCE_IMPORT' | 'CANCEL_OPERATION' ? { ok: boolean }
                                                 : { ok: boolean };
 
 export type FetchFailure =
@@ -199,6 +210,40 @@ export type FetchFailure =
 export type SeekFailure = 'no-video' | 'identity-mismatch';
 
 export type SeekResult = { ok: true } | { ok: false; error: SeekFailure };
+
+export type ImportProjectSourceSuccessStatus = 'indexed' | 'already-indexed';
+
+export type ImportProjectSourceFailureReason =
+  | 'cancelled'
+  | 'membership-revoked'
+  | 'source-not-found'
+  | 'project-not-found'
+  | 'unsupported'
+  | 'identity-mismatch'
+  | 'no-subtitles'
+  | 'login-required'
+  | 'persistence-failure'
+  | 'index-failure'
+  | 'network-error';
+
+export type ImportProjectSourceResult =
+  | {
+      ok: true;
+      status: ImportProjectSourceSuccessStatus;
+      operationId: string;
+      projectId: string;
+      sourceId: string;
+      video?: VideoRef;
+      documentId?: string;
+    }
+  | {
+      ok: false;
+      reason: ImportProjectSourceFailureReason;
+      error?: string;
+      operationId: string;
+      projectId: string;
+      sourceId: string;
+    };
 
 /** What the content script can see about the page's video element. */
 export interface PageVideo {

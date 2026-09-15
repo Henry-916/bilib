@@ -225,6 +225,161 @@ describe('ChatMessageBubble & display helpers', () => {
 
       expect(tabsCreate).toHaveBeenCalledWith({ url: 'https://example.com/watch?v=1' });
     });
+
+    it('Workspace mode: clicking Bilibili P2 timestamp chip opens canonical timestamped URL without seek', () => {
+      const tabsCreate = vi.fn();
+      const onSeek = vi.fn();
+      vi.stubGlobal('chrome', { tabs: { create: tabsCreate } });
+
+      const refP2 = {
+        id: 'ref-p2',
+        sourceId: 'source:video:bilibili:BV1xx411c7mD_2',
+        kind: 'video' as const,
+        title: 'Bilibili P2',
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+        fromMs: 95500, // 95.5s -> 95s
+        toMs: 150000,
+        video: { tid: 'bilibili' as const, vid: 'BV1xx411c7mD_2' },
+      };
+
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '参考分P内容',
+        references: [refP2],
+      };
+
+      let renderer!: ReactTestRenderer;
+      act(() => {
+        renderer = create(
+          <ChatMessageBubble
+            entry={entry}
+            currentVideo={null}
+            onSeek={onSeek}
+          />,
+        );
+      });
+
+      const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+      act(() => {
+        chip.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+      });
+
+      expect(onSeek).not.toHaveBeenCalled();
+      expect(tabsCreate).toHaveBeenCalledWith({
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2&t=95',
+      });
+    });
+
+    it('Sidepanel mode: exact current P seeks while non-current P2 opens timestamped URL', () => {
+      const tabsCreate = vi.fn();
+      const onSeek = vi.fn();
+      vi.stubGlobal('chrome', { tabs: { create: tabsCreate } });
+
+      const currentBiliP1 = {
+        tid: 'bilibili' as const,
+        vid: 'BV1xx411c7mD',
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+        title: 'P1 Active',
+        durationMs: 600000,
+      };
+
+      const refP1 = {
+        id: 'ref-p1',
+        sourceId: 'source:video:bilibili:BV1xx411c7mD',
+        kind: 'video' as const,
+        title: 'Bilibili P1',
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+        fromMs: 35000,
+        toMs: 60000,
+        video: { tid: 'bilibili' as const, vid: 'BV1xx411c7mD' },
+      };
+
+      const refP2 = {
+        id: 'ref-p2',
+        sourceId: 'source:video:bilibili:BV1xx411c7mD_2',
+        kind: 'video' as const,
+        title: 'Bilibili P2',
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+        fromMs: 82000,
+        toMs: 120000,
+        video: { tid: 'bilibili' as const, vid: 'BV1xx411c7mD_2' },
+      };
+
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '跨分P内容',
+        references: [refP1, refP2],
+      };
+
+      let renderer!: ReactTestRenderer;
+      act(() => {
+        renderer = create(
+          <ChatMessageBubble
+            entry={entry}
+            currentVideo={currentBiliP1}
+            onSeek={onSeek}
+          />,
+        );
+      });
+
+      const chips = renderer.root.findAllByProps({ 'data-testid': 'reference-time-chip' });
+      expect(chips).toHaveLength(2);
+
+      // Click P1 chip -> seek
+      act(() => {
+        chips[0]!.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+      });
+      expect(onSeek).toHaveBeenCalledWith(35000);
+      expect(tabsCreate).not.toHaveBeenCalled();
+
+      // Click P2 chip -> opens timestamped URL without seek
+      onSeek.mockClear();
+      act(() => {
+        chips[1]!.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+      });
+      expect(onSeek).not.toHaveBeenCalled();
+      expect(tabsCreate).toHaveBeenCalledWith({
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2&t=82',
+      });
+    });
+
+    it('reference title link retains raw source URL without forced timestamp', () => {
+      const tabsCreate = vi.fn();
+      vi.stubGlobal('chrome', { tabs: { create: tabsCreate } });
+
+      const refP2 = {
+        id: 'ref-p2-title',
+        sourceId: 'source:video:bilibili:BV1xx411c7mD_2',
+        kind: 'video' as const,
+        title: 'Bilibili P2 Title',
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+        fromMs: 82000,
+        toMs: 120000,
+        video: { tid: 'bilibili' as const, vid: 'BV1xx411c7mD_2' },
+      };
+
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '回答',
+        references: [refP2],
+      };
+
+      let renderer!: ReactTestRenderer;
+      act(() => {
+        renderer = create(<ChatMessageBubble entry={entry} currentVideo={null} />);
+      });
+
+      const link = renderer.root.findByProps({ 'data-testid': 'reference-title-link' });
+      expect(link.props.href).toBe('https://www.bilibili.com/video/BV1xx411c7mD?p=2');
+
+      act(() => {
+        link.props.onClick({ preventDefault: vi.fn() });
+      });
+
+      expect(tabsCreate).toHaveBeenCalledWith({
+        url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+      });
+    });
   });
 
   describe('ChatMessageList', () => {
