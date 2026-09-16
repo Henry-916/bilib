@@ -9,6 +9,7 @@ import {
   listMessages,
   saveMessage,
 } from './conversations';
+import { searchKnowledge } from './knowledge';
 import { createProject, deleteProject, getProject, listProjects, renameProject } from './projects';
 import {
   addSourceToProject,
@@ -713,6 +714,243 @@ describe('Project and Source repositories', () => {
     expect((await getConversation(conversationAB.id))?.projectIds).toEqual([]);
     expect(await listMessages(conversationA.id)).toEqual([messages[0]]);
     expect(await listMessages(conversationAB.id)).toEqual([messages[1]]);
+  });
+
+  it('executes continuous P8 project-deletion lifecycle: preserves shared Source/Knowledge and normalizes conversation scope on partial delete, then performs GC and fails closed on final delete', async () => {
+    // 1. Two Projects share a Source and source-owned Knowledge, while a third surviving Project owns a distinct Source/Knowledge
+    const projectA = await createProject('P8 Project A');
+    const projectB = await createProject('P8 Project B');
+    const source = await addVideoToProject(projectA.id, {
+      video: { tid: 'bilibili', vid: 'p8-shared-vid' },
+      title: 'P8 Shared Title',
+      url: 'https://example.test/p8-shared-vid',
+    });
+    await addSourceToProject(projectB.id, source.id);
+
+    const docId = 'doc_p8_shared';
+    const chunkId = 'chunk_p8_shared';
+    const transcriptId = 'transcript_p8_shared';
+
+    await dbPut(STORES.knowledgeDocuments, {
+      id: docId,
+      sourceId: source.id,
+      videoKey: 'bilibili:p8-shared-vid',
+      title: source.title,
+      cuesCount: 1,
+      chunksCount: 1,
+      createdAt: 1000,
+      updatedAt: 1000,
+      status: 'indexed',
+    });
+    await dbPut(STORES.knowledgeChunks, {
+      id: chunkId,
+      documentId: docId,
+      sourceId: source.id,
+      videoKey: 'bilibili:p8-shared-vid',
+      videoTitle: source.title,
+      chunkIndex: 0,
+      content: 'shared knowledge content for p8 lifecycle',
+      fromMs: 0,
+      toMs: 1000,
+      cueIndices: [0],
+    });
+    await dbPut(STORES.transcripts, {
+      id: transcriptId,
+      videoKey: 'bilibili:p8-shared-vid',
+      intact: true,
+    });
+
+    // Third surviving project with distinct Source and Knowledge record
+    const survivingProject = await createProject('P8 Surviving Project');
+    const survivingSource = await addVideoToProject(survivingProject.id, {
+      video: { tid: 'youtube', vid: 'p8-surviving-vid' },
+      title: 'P8 Surviving Title',
+      url: 'https://example.test/p8-surviving-vid',
+    });
+    const docIdSurviving = 'doc_p8_surviving';
+    const chunkIdSurviving = 'chunk_p8_surviving';
+
+    await dbPut(STORES.knowledgeDocuments, {
+      id: docIdSurviving,
+      sourceId: survivingSource.id,
+      videoKey: 'youtube:p8-surviving-vid',
+      title: survivingSource.title,
+      cuesCount: 1,
+      chunksCount: 1,
+      createdAt: 1000,
+      updatedAt: 1000,
+      status: 'indexed',
+    });
+    await dbPut(STORES.knowledgeChunks, {
+      id: chunkIdSurviving,
+      documentId: docIdSurviving,
+      sourceId: survivingSource.id,
+      videoKey: 'youtube:p8-surviving-vid',
+      videoTitle: survivingSource.title,
+      chunkIndex: 0,
+      content: 'surviving distinct knowledge content for p8 lifecycle',
+      fromMs: 0,
+      toMs: 1000,
+      cueIndices: [0],
+    });
+
+    // 2. A Conversation has an explicit durable scope containing both Project IDs
+    const conversation = await createConversation({
+      title: 'P8 Shared Scope Conversation',
+      projectIds: [projectA.id, projectB.id],
+    });
+    expect(conversation.projectIds).toEqual([projectA.id, projectB.id]);
+
+    const initialMessage: ConversationMessage = {
+      id: 'msg_p8_1',
+      conversationId: conversation.id,
+      turnId: 'turn_p8_1',
+      role: 'user',
+      content: 'Initial question across both projects',
+      status: 'complete',
+      createdAt: 1000,
+    };
+    await saveMessage(initialMessage);
+
+    // Verify initial state: both projects share source and knowledge, scope grants access
+    expect((await listSourceProjects(source.id)).map((p) => p.id)).toEqual(
+      expect.arrayContaining([projectA.id, projectB.id]),
+    );
+    expect(await hasSourceMembership(source.id)).toBe(true);
+    expect(await listProjectSources(projectA.id)).toEqual([expect.objectContaining({ id: source.id })]);
+    expect(await listProjectSources(projectB.id)).toEqual([expect.objectContaining({ id: source.id })]);
+    const initialHits = await searchKnowledge('shared', { projectIds: conversation.projectIds });
+    expect(initialHits).toHaveLength(1);
+    expect(initialHits[0]?.chunk.id).toBe(chunkId);
+    expect(initialHits[0]?.projectIds).toEqual(expect.arrayContaining([projectA.id, projectB.id]));
+
+    // 3. Deleting one Project removes only its membership, preserves shared Source/Knowledge
+    //    because the second membership remains, and durable conversation scope is normalized/usable
+    await deleteProject(projectA.id);
+
+    expect(await getProject(projectA.id)).toBeNull();
+    expect(await getProject(projectB.id)).toEqual(projectB);
+    expect(await dbGet(STORES.projectSources, `${projectA.id}:${source.id}`)).toBeNull();
+    expect(await dbGet(STORES.projectSources, `${projectB.id}:${source.id}`)).not.toBeNull();
+    expect((await listSourceProjects(source.id)).map((p) => p.id)).toEqual([projectB.id]);
+    expect(await listProjectSources(projectA.id)).toEqual([]);
+    expect(await listProjectSources(projectB.id)).toEqual([expect.objectContaining({ id: source.id })]);
+    expect(await hasSourceMembership(source.id)).toBe(true);
+
+    // Preserved shared Source and Knowledge:
+    expect(await getSource(source.id)).toEqual(source);
+    expect(await dbGet(STORES.sources, source.id)).not.toBeNull();
+    expect(await dbGet(STORES.knowledgeDocuments, docId)).not.toBeNull();
+    expect(await dbGet(STORES.knowledgeChunks, chunkId)).not.toBeNull();
+    expect(await dbGet(STORES.transcripts, transcriptId)).not.toBeNull();
+    expect(await getProject(survivingProject.id)).toEqual(survivingProject);
+    expect(await getSource(survivingSource.id)).toEqual(survivingSource);
+
+    // Durable conversation scope is normalized to surviving project and usable:
+    const convAfterFirst = await getConversation(conversation.id);
+    expect(convAfterFirst?.projectIds).toEqual([projectB.id]);
+    const hitsAfterFirst = await searchKnowledge('shared', { projectIds: convAfterFirst!.projectIds });
+    expect(hitsAfterFirst).toHaveLength(1);
+    expect(hitsAfterFirst[0]?.chunk.id).toBe(chunkId);
+    expect(hitsAfterFirst[0]?.projectIds).toEqual([projectB.id]);
+
+    const messageAfterFirst: ConversationMessage = {
+      id: 'msg_p8_2',
+      conversationId: conversation.id,
+      turnId: 'turn_p8_2',
+      role: 'assistant',
+      content: 'Continuation after Project A deleted',
+      status: 'complete',
+      createdAt: 2000,
+    };
+    await saveMessage(messageAfterFirst);
+    expect(await listMessages(conversation.id)).toEqual([initialMessage, messageAfterFirst]);
+
+    // 4. Deleting final Project membership performs appropriate Source/Knowledge GC
+    //    and scope behavior fails closed/does not resurrect deleted access
+    await deleteProject(projectB.id);
+
+    expect(await getProject(projectB.id)).toBeNull();
+    expect(await dbGet(STORES.projectSources, `${projectB.id}:${source.id}`)).toBeNull();
+    expect(await listSourceProjects(source.id)).toEqual([]);
+    expect(await listProjectSources(projectB.id)).toEqual([]);
+    expect(await hasSourceMembership(source.id)).toBe(false);
+
+    // Garbage collection of orphan Source and Knowledge:
+    expect(await getSource(source.id)).toBeNull();
+    expect(await dbGet(STORES.sources, source.id)).toBeNull();
+    expect(await dbGet(STORES.knowledgeDocuments, docId)).toBeNull();
+    expect(await dbGet(STORES.knowledgeChunks, chunkId)).toBeNull();
+
+    // Transcripts are video-keyed and preserved across project/source deletion:
+    expect(await dbGet(STORES.transcripts, transcriptId)).toEqual({
+      id: transcriptId,
+      videoKey: 'bilibili:p8-shared-vid',
+      intact: true,
+    });
+
+    // Surviving third project and its distinct Source/Knowledge remain intact in persistence:
+    expect(await getProject(survivingProject.id)).toEqual(survivingProject);
+    expect(await getSource(survivingSource.id)).toEqual(survivingSource);
+    expect(await dbGet(STORES.sources, survivingSource.id)).not.toBeNull();
+    expect(await dbGet(STORES.knowledgeDocuments, docIdSurviving)).not.toBeNull();
+    expect(await dbGet(STORES.knowledgeChunks, chunkIdSurviving)).not.toBeNull();
+
+    // Conversation scope fails closed and does not resurrect deleted access:
+    const convAfterFinal = await getConversation(conversation.id);
+    expect(convAfterFinal?.projectIds).toEqual([]);
+    const rawConv = await dbGet<{ projectIds: unknown }>(STORES.conversations, conversation.id);
+    expect(rawConv?.projectIds).toEqual([]);
+
+    // Scoped search fails closed:
+    const hitsAfterFinal = await searchKnowledge('shared', { projectIds: convAfterFinal!.projectIds });
+    expect(hitsAfterFinal).toEqual([]);
+
+    // Stale/resurrected project ID requests cannot resurrect access:
+    const hitsStale = await searchKnowledge('shared', { projectIds: [projectA.id, projectB.id] });
+    expect(hitsStale).toEqual([]);
+
+    // Independent authorization verification with surviving third project:
+    // (a) conversation normalized scope [] cannot access the third source
+    const hitsSurvivingWithEmptyScope = await searchKnowledge('surviving', {
+      projectIds: convAfterFinal!.projectIds,
+    });
+    expect(hitsSurvivingWithEmptyScope).toEqual([]);
+
+    // (b) stale [A, B] IDs cannot access the third source
+    const hitsSurvivingWithStaleScope = await searchKnowledge('surviving', {
+      projectIds: [projectA.id, projectB.id],
+    });
+    expect(hitsSurvivingWithStaleScope).toEqual([]);
+
+    // (c) valid third Project scope can access the third source
+    const hitsSurvivingWithValidScope = await searchKnowledge('surviving', {
+      projectIds: [survivingProject.id],
+    });
+    expect(hitsSurvivingWithValidScope).toHaveLength(1);
+    expect(hitsSurvivingWithValidScope[0]?.chunk.id).toBe(chunkIdSurviving);
+    expect(hitsSurvivingWithValidScope[0]?.source.id).toBe(survivingSource.id);
+    expect(hitsSurvivingWithValidScope[0]?.projectIds).toEqual([survivingProject.id]);
+
+    // Conversation history remains intact and conversation can record subsequent messages:
+    expect(await listMessages(conversation.id)).toEqual([initialMessage, messageAfterFirst]);
+    const messageAfterFinal: ConversationMessage = {
+      id: 'msg_p8_3',
+      conversationId: conversation.id,
+      turnId: 'turn_p8_3',
+      role: 'user',
+      content: 'Subsequent query after all projects deleted',
+      status: 'complete',
+      createdAt: 3000,
+    };
+    await saveMessage(messageAfterFinal);
+    expect(await listMessages(conversation.id)).toEqual([initialMessage, messageAfterFirst, messageAfterFinal]);
+    expect((await getConversation(conversation.id))?.projectIds).toEqual([]);
+
+    // Idempotent delete does not resurrect or throw:
+    await expect(deleteProject(projectB.id)).resolves.toBeUndefined();
+    await expect(deleteProject(projectA.id)).resolves.toBeUndefined();
+    expect((await getConversation(conversation.id))?.projectIds).toEqual([]);
   });
 
   it('repairs a scalar legacy project scope selected by the project index', async () => {

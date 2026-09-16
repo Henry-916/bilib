@@ -333,6 +333,7 @@ export type AsrPortCommand = { type: 'start'; tabId: number } | { type: 'stop' }
 export type AsrPortEvent =
   /** Human-readable progress: downloading, recognising, recording. */
   | { type: 'stage'; text: string }
+  | { type: 'armed'; text: string }
   /** Everything recognised so far — the whole list, not a delta. */
   | { type: 'cues'; cues: Cue[] }
   | { type: 'done'; transcript: Transcript }
@@ -406,6 +407,10 @@ export interface KnowledgeBaseSettings {
 
 export interface AsrSettings {
   enabled: boolean;
+  /**
+   * Bailian Workspace host root (e.g. "https://dashscope.aliyuncs.com").
+   * The adapter appends the fixed multimodal generation path.
+   */
   baseURL: string;
   apiKey: string;
   model: string;
@@ -506,7 +511,7 @@ export const DEFAULT_QUICK_PROMPTS: PromptPreset[] = [
 export const DEFAULT_SETTINGS: Settings = {
   providers: [],
   activeProviderId: null,
-  asr: { enabled: false, baseURL: '', apiKey: '', model: 'whisper-large-v3', language: 'auto' },
+  asr: { enabled: false, baseURL: '', apiKey: '', model: 'qwen-audio-3.0-asr-flash', language: 'auto' },
   language: 'zh-CN',
   autoFetchOnLoad: true,
   theme: 'system',

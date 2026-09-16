@@ -9,10 +9,13 @@ import {
   createTimelineState,
   reduceMediaEvent,
   handleMediaEvent,
+  MAX_WHOLE_FILE_DURATION_MS,
+  type VideoRevalidator,
+  type SessionStartOptions,
 } from './session';
 import type { AsrMediaEventMessage, AsrMediaSnapshot, MediaSegmentMeta } from './protocol';
 import { fetchMeta, BilibiliApiTimeoutError } from '@/capture/adapters/bilibili';
-import { fetchBilibiliAudio, SizeError, AudioDownloadTimeoutError } from './audio-source';
+import { fetchBilibiliAudio, SizeError, AudioDownloadTimeoutError, MAX_RAW_AUDIO_BYTES } from './audio-source';
 
 const transcribeMock = vi.fn();
 vi.mock('./transcribe', () => ({
@@ -32,28 +35,20 @@ vi.mock('@/capture/adapters/bilibili', () => ({
   },
 }));
 
-vi.mock('./audio-source', () => ({
-  fetchBilibiliAudio: vi.fn(),
-  SizeError: class SizeError extends Error {
-    constructor(readonly bytes: number) {
-      super(`音频有 ${(bytes / 1024 / 1024).toFixed(1)} MB，超过了识别接口 24 MB 的上限。`);
-      this.name = 'SizeError';
-    }
-  },
-  AudioDownloadTimeoutError: class AudioDownloadTimeoutError extends Error {
-    constructor(readonly stage: string, message: string) {
-      super(message);
-      this.name = 'AudioDownloadTimeoutError';
-    }
-  },
-}));
+vi.mock('./audio-source', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./audio-source')>();
+  return {
+    ...actual,
+    fetchBilibiliAudio: vi.fn(),
+  };
+});
 
 const defaultSettings = {
   asr: {
     enabled: true,
     baseURL: 'https://example.com',
     apiKey: 'secret',
-    model: 'whisper-1',
+    model: 'qwen-audio-3.0-asr-flash',
     language: 'auto' as const,
   },
 } as unknown as Settings;
@@ -2357,9 +2352,9 @@ describe('ASR Session Lifecycle', () => {
       await stop({ mode: 'cancel', targetRunId: 'run-audio-fail-fallback' });
     });
 
-    it('24 MB SizeError does not retry mirrors and falls back to recording', async () => {
+    it('SizeError (exceeding Bailian Base64 limit) falls back to recording without calling transcribe', async () => {
       vi.mocked(fetchMeta).mockResolvedValue({ aid: 1001, cid: 2001 } as any);
-      vi.mocked(fetchBilibiliAudio).mockRejectedValue(new SizeError(25 * 1024 * 1024));
+      vi.mocked(fetchBilibiliAudio).mockRejectedValue(new SizeError(MAX_RAW_AUDIO_BYTES + 1));
 
       const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
       vi.stubGlobal('chrome', {
@@ -2376,12 +2371,15 @@ describe('ASR Session Lifecycle', () => {
       const events: AsrPortEvent[] = [];
       await start(1, biliPage, defaultSettings, (e) => events.push(e), 'run-size-error');
 
-      // Emitted stage message announcing 24MB exceeded and switch to recording
+      // Whole-file transcribe was NOT called
+      expect(transcribeMock).not.toHaveBeenCalled();
+
+      // Emitted stage message identifying Bailian Base64 limit and switch to recording
       expect(
         events.some(
           (e) =>
             e.type === 'stage' &&
-            (e as any).text.includes('24 MB 的上限') &&
+            (e as any).text.includes('Base64') &&
             (e as any).text.includes('改成边播边录。'),
         ),
       ).toBe(true);
@@ -2585,6 +2583,798 @@ describe('ASR Session Lifecycle', () => {
       expect(getActiveSessionForTest()?.state).toBe('recording');
 
       await stop({ mode: 'cancel', targetRunId: 'run-manifest-timeout-fallback' });
+    });
+  });
+
+  describe('Qwen Audio 5-Minute Whole-File Fast Path Eligibility Guard', () => {
+    const biliPage: PageVideo = {
+      tid: 'bilibili',
+      vid: '1001_1',
+      url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+      title: 'Bilibili Test Video',
+      durationMs: 60_000,
+      currentMs: 0,
+      paused: false,
+    };
+
+    it('(1) under limit Bilibili still uses download+transcribe fast path and ends normally', async () => {
+      const underLimitPage: PageVideo = {
+        ...biliPage,
+        durationMs: 4 * 60 * 1000, // 4 minutes
+      };
+      vi.mocked(fetchMeta).mockResolvedValue({ aid: 1001, cid: 2001 } as any);
+      vi.mocked(fetchBilibiliAudio).mockResolvedValue({
+        blob: new Blob([new Uint8Array([1, 2, 3])]),
+        filename: 'audio.m4a',
+      });
+      transcribeMock.mockResolvedValue([
+        { idx: 0, fromMs: 0, toMs: 2000, content: '4min video whole transcribed' },
+      ]);
+
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([{ id: 'offscreen' }]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: { closeDocument: vi.fn().mockResolvedValue(undefined) },
+      });
+
+      const events: AsrPortEvent[] = [];
+      await start(1, underLimitPage, defaultSettings, (e) => events.push(e), 'run-under-limit');
+
+      expect(vi.mocked(fetchMeta)).toHaveBeenCalledWith(underLimitPage.url, expect.any(Object));
+      expect(vi.mocked(fetchBilibiliAudio)).toHaveBeenCalled();
+      expect(transcribeMock).toHaveBeenCalled();
+      expect(sendMessageMock).not.toHaveBeenCalled(); // No offscreen recording started
+      const doneEvent = events.find((e) => e.type === 'done');
+      expect(doneEvent).toBeDefined();
+      if (doneEvent && doneEvent.type === 'done') {
+        expect(doneEvent.transcript.cues[0]?.content).toBe('4min video whole transcribed');
+      }
+      expect(getActiveSessionForTest()).toBeNull();
+    });
+
+    it('(2) exactly 5min boundary remains eligible for whole-file fast path', async () => {
+      expect(MAX_WHOLE_FILE_DURATION_MS).toBe(5 * 60 * 1000);
+      const exactLimitPage: PageVideo = {
+        ...biliPage,
+        durationMs: 300_000, // exactly 5 minutes (300,000 ms)
+      };
+      vi.mocked(fetchMeta).mockResolvedValue({ aid: 1001, cid: 2001 } as any);
+      vi.mocked(fetchBilibiliAudio).mockResolvedValue({
+        blob: new Blob([new Uint8Array([1, 2, 3])]),
+        filename: 'audio.m4a',
+      });
+      transcribeMock.mockResolvedValue([
+        { idx: 0, fromMs: 0, toMs: 300_000, content: 'exact 5min whole transcribed' },
+      ]);
+
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([{ id: 'offscreen' }]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: { closeDocument: vi.fn().mockResolvedValue(undefined) },
+      });
+
+      const events: AsrPortEvent[] = [];
+      await start(1, exactLimitPage, defaultSettings, (e) => events.push(e), 'run-exact-limit');
+
+      expect(vi.mocked(fetchMeta)).toHaveBeenCalled();
+      expect(vi.mocked(fetchBilibiliAudio)).toHaveBeenCalled();
+      expect(transcribeMock).toHaveBeenCalled();
+      expect(sendMessageMock).not.toHaveBeenCalled();
+      const doneEvent = events.find((e) => e.type === 'done');
+      expect(doneEvent).toBeDefined();
+      expect(getActiveSessionForTest()).toBeNull();
+    });
+
+    it('(3) >5min starts existing offscreen flow without fetchMeta/fetchBilibiliAudio/transcribe', async () => {
+      const overLimitPage: PageVideo = {
+        ...biliPage,
+        durationMs: 300_001, // 5 minutes + 1 ms
+      };
+
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([{ id: 'offscreen' }]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: { closeDocument: vi.fn().mockResolvedValue(undefined) },
+        tabCapture: { getMediaStreamId: vi.fn((_opts, cb) => cb('stream-id')) },
+      });
+
+      const events: AsrPortEvent[] = [];
+      await start(1, overLimitPage, defaultSettings, (e) => events.push(e), 'run-over-limit');
+
+      // Neither metadata nor audio download nor transcribe was ever called
+      expect(vi.mocked(fetchMeta)).not.toHaveBeenCalled();
+      expect(vi.mocked(fetchBilibiliAudio)).not.toHaveBeenCalled();
+      expect(transcribeMock).not.toHaveBeenCalled();
+
+      // Did NOT emit '正在下载音频…'
+      expect(events.some((e) => e.type === 'stage' && (e as any).text.includes('正在下载音频'))).toBe(false);
+
+      // Offscreen recording was initiated
+      const offStartCalls = sendMessageMock.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { type?: string })?.type === 'OFF_START',
+      );
+      expect(offStartCalls).toHaveLength(1);
+
+      const session = getActiveSessionForTest();
+      expect(session?.state).toBe('recording');
+      expect(session?.recording).toBe(true);
+
+      await stop({ mode: 'cancel', targetRunId: 'run-over-limit' });
+    });
+
+    it.each([
+      { name: 'zero duration', durationMs: 0 },
+      { name: 'negative duration', durationMs: -5000 },
+      { name: 'NaN duration', durationMs: Number.NaN },
+      { name: 'infinite duration', durationMs: Number.POSITIVE_INFINITY },
+      { name: 'undefined/missing duration', durationMs: undefined as unknown as number },
+    ])('(4) $name falls back safely without fetchMeta/fetchBilibiliAudio/transcribe', async ({ durationMs }) => {
+      const invalidPage: PageVideo = {
+        ...biliPage,
+        durationMs,
+      };
+
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([{ id: 'offscreen' }]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: { closeDocument: vi.fn().mockResolvedValue(undefined) },
+        tabCapture: { getMediaStreamId: vi.fn((_opts, cb) => cb('stream-id')) },
+      });
+
+      const events: AsrPortEvent[] = [];
+      await start(1, invalidPage, defaultSettings, (e) => events.push(e), `run-invalid-${durationMs}`);
+
+      expect(vi.mocked(fetchMeta)).not.toHaveBeenCalled();
+      expect(vi.mocked(fetchBilibiliAudio)).not.toHaveBeenCalled();
+      expect(transcribeMock).not.toHaveBeenCalled();
+
+      expect(events.some((e) => e.type === 'stage' && (e as any).text.includes('正在下载音频'))).toBe(false);
+
+      const offStartCalls = sendMessageMock.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { type?: string })?.type === 'OFF_START',
+      );
+      expect(offStartCalls).toHaveLength(1);
+      expect(getActiveSessionForTest()?.state).toBe('recording');
+
+      await stop({ mode: 'cancel', targetRunId: `run-invalid-${durationMs}` });
+    });
+
+    it('(5) fallback stage messaging informs user about 5-minute model limit and switch to tab recording', async () => {
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([{ id: 'offscreen' }]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: { closeDocument: vi.fn().mockResolvedValue(undefined) },
+        tabCapture: { getMediaStreamId: vi.fn((_opts, cb) => cb('stream-id')) },
+      });
+
+      // 5a. >5min stage messaging
+      const eventsOver: AsrPortEvent[] = [];
+      await start(
+        1,
+        { ...biliPage, durationMs: 600_000 },
+        defaultSettings,
+        (e) => eventsOver.push(e),
+        'run-stage-over',
+      );
+
+      const overStage = eventsOver.find(
+        (e) => e.type === 'stage' && (e as any).text.includes('超过 5 分钟'),
+      );
+      expect(overStage).toBeDefined();
+      expect((overStage as any).text).toContain('模型单次识别上限 5 分钟');
+      expect((overStage as any).text).toContain('改成边播边录。');
+      await stop({ mode: 'cancel', targetRunId: 'run-stage-over' });
+
+      // 5b. Invalid / unknown duration stage messaging
+      const eventsInvalid: AsrPortEvent[] = [];
+      await start(
+        1,
+        { ...biliPage, durationMs: 0 },
+        defaultSettings,
+        (e) => eventsInvalid.push(e),
+        'run-stage-invalid',
+      );
+
+      const invalidStage = eventsInvalid.find(
+        (e) => e.type === 'stage' && (e as any).text.includes('视频时长未知或无效'),
+      );
+      expect(invalidStage).toBeDefined();
+      expect((invalidStage as any).text).toContain('模型单次识别上限 5 分钟');
+      expect((invalidStage as any).text).toContain('改成边播边录。');
+      await stop({ mode: 'cancel', targetRunId: 'run-stage-invalid' });
+    });
+
+    it('(6) SizeError (<5min video but audio exceeding Bailian limit) falls back independently without calling transcribe', async () => {
+      const underDurationBigSizePage: PageVideo = {
+        ...biliPage,
+        durationMs: 4 * 60 * 1000, // 4min (<5min, passes duration guard)
+      };
+      vi.mocked(fetchMeta).mockResolvedValue({ aid: 1001, cid: 2001 } as any);
+      vi.mocked(fetchBilibiliAudio).mockRejectedValue(new SizeError(MAX_RAW_AUDIO_BYTES + 1));
+
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([{ id: 'offscreen' }]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: { closeDocument: vi.fn().mockResolvedValue(undefined) },
+        tabCapture: { getMediaStreamId: vi.fn((_opts, cb) => cb('stream-id')) },
+      });
+
+      const events: AsrPortEvent[] = [];
+      await start(1, underDurationBigSizePage, defaultSettings, (e) => events.push(e), 'run-size-guard-compat');
+
+      // fetchMeta and fetchBilibiliAudio WERE called because duration <= 5min (independent from duration guard)
+      expect(vi.mocked(fetchMeta)).toHaveBeenCalled();
+      expect(vi.mocked(fetchBilibiliAudio)).toHaveBeenCalled();
+      expect(transcribeMock).not.toHaveBeenCalled();
+
+      // Emitted stage message identifying Bailian Base64 limit
+      expect(
+        events.some(
+          (e) =>
+            e.type === 'stage' &&
+            (e as any).text.includes('Base64') &&
+            (e as any).text.includes('改成边播边录。'),
+        ),
+      ).toBe(true);
+
+      // Offscreen recording was initiated
+      const offStartCalls = sendMessageMock.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { type?: string })?.type === 'OFF_START',
+      );
+      expect(offStartCalls).toHaveLength(1);
+      expect(getActiveSessionForTest()?.state).toBe('recording');
+
+      await stop({ mode: 'cancel', targetRunId: 'run-size-guard-compat' });
+    });
+  });
+
+  describe('Phase 4 Lane A: Just-in-Time Recording Revalidation Guard', () => {
+    const biliShortPage: PageVideo = {
+      tid: 'bilibili',
+      vid: '1001_1',
+      url: 'https://www.bilibili.com/video/BV1xx411c7mD',
+      title: 'Bilibili Short Video',
+      durationMs: 60_000,
+      currentMs: 0,
+      paused: false,
+    };
+
+    it('proves exact sequence: 1) ensureOffscreen, 2) revalidation, 3) getMediaStreamId, 4) observer and OFF_START', async () => {
+      const callOrder: string[] = [];
+      const sendMessageMock = vi.fn().mockImplementation((msg: { type?: string }) => {
+        if (msg?.type === 'OFF_START') {
+          callOrder.push('offStart');
+        }
+        return Promise.resolve({ ok: true });
+      });
+      const createDocumentMock = vi.fn().mockImplementation(() => {
+        callOrder.push('ensureOffscreen');
+        return Promise.resolve();
+      });
+      const closeDocumentMock = vi.fn().mockResolvedValue(undefined);
+      const getMediaStreamIdMock = vi.fn((_opts, cb) => {
+        callOrder.push('getMediaStreamId');
+        cb('stream-id');
+      });
+      const tabsSendMessageMock = vi.fn().mockImplementation((_tabId, msg: { type?: string }) => {
+        if (msg?.type === 'CS_ASR_MEDIA_START') {
+          callOrder.push('observerStart');
+        }
+        return Promise.resolve({ ok: true });
+      });
+
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: {
+          createDocument: createDocumentMock,
+          closeDocument: closeDocumentMock,
+        },
+        tabCapture: {
+          getMediaStreamId: getMediaStreamIdMock,
+        },
+        tabs: {
+          sendMessage: tabsSendMessageMock,
+        },
+      });
+
+      const revalidateVideo = vi.fn().mockImplementation(() => {
+        callOrder.push('revalidateVideo');
+        return Promise.resolve({
+          ...defaultPage,
+          currentMs: 1000,
+        });
+      });
+
+      const events: AsrPortEvent[] = [];
+      await start(1, defaultPage, defaultSettings, (e) => events.push(e), 'run-exact-seq', {
+        revalidateVideo,
+      });
+
+      expect(callOrder).toEqual([
+        'ensureOffscreen',
+        'revalidateVideo',
+        'getMediaStreamId',
+        'observerStart',
+        'offStart',
+      ]);
+      await stop({ mode: 'cancel', targetRunId: 'run-exact-seq' });
+    });
+
+    it('mismatched fresh video after offscreen preparation closes cleanup, never captures, and emits terminal error', async () => {
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      const createDocumentMock = vi.fn().mockResolvedValue(undefined);
+      const closeDocumentMock = vi.fn().mockResolvedValue(undefined);
+      const getMediaStreamIdMock = vi.fn((_opts, cb) => cb('stream-id'));
+
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: {
+          createDocument: createDocumentMock,
+          closeDocument: closeDocumentMock,
+        },
+        tabCapture: {
+          getMediaStreamId: getMediaStreamIdMock,
+        },
+      });
+
+      // 1. Mismatched vid
+      const events1: AsrPortEvent[] = [];
+      const revalidateMismatchVid = vi.fn().mockResolvedValue({
+        ...defaultPage,
+        vid: 'vid-different',
+        currentMs: 5000,
+      });
+
+      await start(1, defaultPage, defaultSettings, (e) => events1.push(e), 'run-mismatch-vid', {
+        revalidateVideo: revalidateMismatchVid,
+      });
+
+      expect(createDocumentMock).toHaveBeenCalled();
+      expect(revalidateMismatchVid).toHaveBeenCalledWith(1);
+      expect(closeDocumentMock).toHaveBeenCalled();
+      expect(getMediaStreamIdMock).not.toHaveBeenCalled();
+      const offStartCalls1 = sendMessageMock.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { type?: string })?.type === 'OFF_START',
+      );
+      expect(offStartCalls1).toHaveLength(0);
+      expect(events1).toContainEqual({
+        type: 'error',
+        message: '视频已变更，请重新开启语音识别。',
+      });
+      expect(getActiveSessionForTest()).toBeNull();
+
+      // 2. Mismatched tid
+      closeDocumentMock.mockClear();
+      createDocumentMock.mockClear();
+      const events2: AsrPortEvent[] = [];
+      const revalidateMismatchTid = vi.fn().mockResolvedValue({
+        ...defaultPage,
+        tid: 'bilibili',
+      });
+
+      await start(1, defaultPage, defaultSettings, (e) => events2.push(e), 'run-mismatch-tid', {
+        revalidateVideo: revalidateMismatchTid,
+      });
+
+      expect(createDocumentMock).toHaveBeenCalled();
+      expect(closeDocumentMock).toHaveBeenCalled();
+      expect(getMediaStreamIdMock).not.toHaveBeenCalled();
+      expect(events2).toContainEqual({
+        type: 'error',
+        message: '视频已变更，请重新开启语音识别。',
+      });
+      expect(getActiveSessionForTest()).toBeNull();
+
+      // 3. Revalidator returns null
+      closeDocumentMock.mockClear();
+      createDocumentMock.mockClear();
+      const events3: AsrPortEvent[] = [];
+      const revalidateNull = vi.fn().mockResolvedValue(null);
+
+      await start(1, defaultPage, defaultSettings, (e) => events3.push(e), 'run-reval-null', {
+        revalidateVideo: revalidateNull,
+      });
+
+      expect(createDocumentMock).toHaveBeenCalled();
+      expect(closeDocumentMock).toHaveBeenCalled();
+      expect(getMediaStreamIdMock).not.toHaveBeenCalled();
+      expect(events3).toContainEqual({
+        type: 'error',
+        message: '视频已变更，请重新开启语音识别。',
+      });
+      expect(getActiveSessionForTest()).toBeNull();
+
+      // 4. Revalidator throws / rejects
+      closeDocumentMock.mockClear();
+      createDocumentMock.mockClear();
+      const events4: AsrPortEvent[] = [];
+      const revalidateReject = vi.fn().mockRejectedValue(new Error('probe connection broken'));
+
+      await start(1, defaultPage, defaultSettings, (e) => events4.push(e), 'run-reval-reject', {
+        revalidateVideo: revalidateReject,
+      });
+
+      expect(createDocumentMock).toHaveBeenCalled();
+      expect(closeDocumentMock).toHaveBeenCalled();
+      expect(getMediaStreamIdMock).not.toHaveBeenCalled();
+      expect(events4).toContainEqual({
+        type: 'error',
+        message: '视频已变更，请重新开启语音识别。',
+      });
+      expect(getActiveSessionForTest()).toBeNull();
+    });
+
+    it('matching fresh video invokes capture and uses fresh timing in initial segment', async () => {
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      const createDocumentMock = vi.fn().mockResolvedValue(undefined);
+      const closeDocumentMock = vi.fn().mockResolvedValue(undefined);
+      const getMediaStreamIdMock = vi.fn((_opts, cb) => cb('stream-id-fresh'));
+
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: {
+          createDocument: createDocumentMock,
+          closeDocument: closeDocumentMock,
+        },
+        tabCapture: {
+          getMediaStreamId: getMediaStreamIdMock,
+        },
+      });
+
+      const freshPage: PageVideo = {
+        ...defaultPage,
+        currentMs: 25_000,
+        paused: false,
+        durationMs: 120_000,
+        title: 'Updated Fresh Title',
+        url: 'https://youtube.com/watch?v=1&t=25s',
+      };
+
+      const revalidateMatch = vi.fn().mockResolvedValue(freshPage);
+      const events: AsrPortEvent[] = [];
+
+      await start(1, defaultPage, defaultSettings, (e) => events.push(e), 'run-matching-reval', {
+        revalidateVideo: revalidateMatch,
+      });
+
+      expect(createDocumentMock).toHaveBeenCalled();
+      expect(revalidateMatch).toHaveBeenCalledWith(1);
+      expect(getMediaStreamIdMock).toHaveBeenCalledWith({ targetTabId: 1 }, expect.any(Function));
+
+      // Verify OFF_START payload
+      const offStartCall = sendMessageMock.mock.calls.find(
+        (c: unknown[]) => (c[0] as { type?: string })?.type === 'OFF_START',
+      );
+      expect(offStartCall).toBeDefined();
+      const offStartMsg = offStartCall![0] as {
+        type: string;
+        runId: string;
+        streamId: string;
+        segment: MediaSegmentMeta | null;
+      };
+      expect(offStartMsg.streamId).toBe('stream-id-fresh');
+      expect(offStartMsg.segment).toMatchObject({
+        segmentId: 0,
+        mediaStartMs: 25_000,
+        playbackRate: 1.0,
+      });
+
+      // Verify session state updated with fresh metadata
+      const session = getActiveSessionForTest();
+      expect(session).not.toBeNull();
+      expect(session?.state).toBe('recording');
+      expect(session?.page.title).toBe('Updated Fresh Title');
+      expect(session?.page.durationMs).toBe(120_000);
+      expect(session?.page.currentMs).toBe(25_000);
+      expect(session?.base?.currentMs).toBe(25_000);
+
+      await stop({ mode: 'cancel', targetRunId: 'run-matching-reval' });
+    });
+
+    it('absent revalidator preserves existing behavior', async () => {
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      const createDocumentMock = vi.fn().mockResolvedValue(undefined);
+      const closeDocumentMock = vi.fn().mockResolvedValue(undefined);
+      const getMediaStreamIdMock = vi.fn((_opts, cb) => cb('stream-id-absent'));
+
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: {
+          createDocument: createDocumentMock,
+          closeDocument: closeDocumentMock,
+        },
+        tabCapture: {
+          getMediaStreamId: getMediaStreamIdMock,
+        },
+      });
+
+      const events: AsrPortEvent[] = [];
+      await start(1, defaultPage, defaultSettings, (e) => events.push(e), 'run-absent-reval');
+
+      expect(createDocumentMock).toHaveBeenCalled();
+      expect(getMediaStreamIdMock).toHaveBeenCalled();
+
+      const offStartCall = sendMessageMock.mock.calls.find(
+        (c: unknown[]) => (c[0] as { type?: string })?.type === 'OFF_START',
+      );
+      expect(offStartCall).toBeDefined();
+      const offStartMsg = offStartCall![0] as { segment: MediaSegmentMeta | null };
+      expect(offStartMsg.segment?.mediaStartMs).toBe(defaultPage.currentMs);
+
+      const session = getActiveSessionForTest();
+      expect(session?.state).toBe('recording');
+
+      await stop({ mode: 'cancel', targetRunId: 'run-absent-reval' });
+    });
+
+    it('cancellation while offscreen preparation is pending prevents revalidation and capture', async () => {
+      let resolveGetContexts!: (val: unknown[]) => void;
+      const getContextsPromise = new Promise<unknown[]>((resolve) => {
+        resolveGetContexts = resolve;
+      });
+
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      const createDocumentMock = vi.fn().mockResolvedValue(undefined);
+      const closeDocumentMock = vi.fn().mockResolvedValue(undefined);
+      const getMediaStreamIdMock = vi.fn((_opts, cb) => cb('stream-id-off-cancel'));
+
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockReturnValue(getContextsPromise),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: {
+          createDocument: createDocumentMock,
+          closeDocument: closeDocumentMock,
+        },
+        tabCapture: {
+          getMediaStreamId: getMediaStreamIdMock,
+        },
+      });
+
+      const revalidateMock = vi.fn().mockResolvedValue(defaultPage);
+      const events: AsrPortEvent[] = [];
+      const startPromise = start(
+        1,
+        defaultPage,
+        defaultSettings,
+        (e) => events.push(e),
+        'run-cancel-during-ensure-offscreen',
+        { revalidateVideo: revalidateMock },
+      );
+
+      // Stop while ensureOffscreen is in-flight
+      await stop({ mode: 'cancel', targetRunId: 'run-cancel-during-ensure-offscreen' });
+
+      // Now ensureOffscreen resolves
+      resolveGetContexts([]);
+      await startPromise;
+
+      // Revalidation must NEVER have been called
+      expect(revalidateMock).not.toHaveBeenCalled();
+      expect(getMediaStreamIdMock).not.toHaveBeenCalled();
+      const offStartCalls = sendMessageMock.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { type?: string })?.type === 'OFF_START',
+      );
+      expect(offStartCalls).toHaveLength(0);
+      expect(closeDocumentMock).toHaveBeenCalled();
+    });
+
+    it('cancellation during revalidation closes offscreen and prevents capture', async () => {
+      let resolveReval!: (val: PageVideo | null) => void;
+      const revalPromise = new Promise<PageVideo | null>((resolve) => {
+        resolveReval = resolve;
+      });
+
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      const createDocumentMock = vi.fn().mockResolvedValue(undefined);
+      const closeDocumentMock = vi.fn().mockResolvedValue(undefined);
+      const getMediaStreamIdMock = vi.fn((_opts, cb) => cb('stream-id-pending'));
+
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: {
+          createDocument: createDocumentMock,
+          closeDocument: closeDocumentMock,
+        },
+        tabCapture: {
+          getMediaStreamId: getMediaStreamIdMock,
+        },
+      });
+
+      const events: AsrPortEvent[] = [];
+      const startPromise = start(
+        1,
+        defaultPage,
+        defaultSettings,
+        (e) => events.push(e),
+        'run-cancel-during-reval',
+        { revalidateVideo: () => revalPromise },
+      );
+
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Offscreen doc was prepared before revalidation started
+      expect(createDocumentMock).toHaveBeenCalled();
+
+      // User cancels while revalidation is in-flight
+      await stop({ mode: 'cancel', targetRunId: 'run-cancel-during-reval' });
+
+      // Late resolution of revalidator with matching video
+      resolveReval({
+        ...defaultPage,
+        currentMs: 50_000,
+      });
+
+      await startPromise;
+
+      // Assert that offscreen cleanup was called and capture was NEVER started
+      expect(closeDocumentMock).toHaveBeenCalled();
+      expect(getMediaStreamIdMock).not.toHaveBeenCalled();
+      const offStartCalls = sendMessageMock.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { type?: string })?.type === 'OFF_START',
+      );
+      expect(offStartCalls).toHaveLength(0);
+
+      // Verify terminal events: exactly 1 error for cancellation
+      const terminalEvents = events.filter((e) => e.type === 'done' || e.type === 'error');
+      expect(terminalEvents).toHaveLength(1);
+      expect(terminalEvents[0]).toEqual({ type: 'error', message: '已取消。' });
+      expect(getActiveSessionForTest()).toBeNull();
+    });
+
+    it('short Bilibili fallback after failed download runs revalidation', async () => {
+      vi.mocked(fetchMeta).mockResolvedValue({ aid: 1001, cid: 2001 } as any);
+      vi.mocked(fetchBilibiliAudio).mockRejectedValue(new Error('audio 500: cdn down'));
+
+      const sendMessageMock = vi.fn().mockResolvedValue({ ok: true });
+      const createDocumentMock = vi.fn().mockResolvedValue(undefined);
+      const closeDocumentMock = vi.fn().mockResolvedValue(undefined);
+      const getMediaStreamIdMock = vi.fn((_opts, cb) => cb('stream-id-bili-fallback'));
+
+      vi.stubGlobal('chrome', {
+        runtime: {
+          getURL: vi.fn().mockReturnValue('offscreen.html'),
+          getContexts: vi.fn().mockResolvedValue([]),
+          sendMessage: sendMessageMock,
+          lastError: null,
+        },
+        offscreen: {
+          createDocument: createDocumentMock,
+          closeDocument: closeDocumentMock,
+        },
+        tabCapture: {
+          getMediaStreamId: getMediaStreamIdMock,
+        },
+      });
+
+      // Case 1: Revalidator detects video changed during/after Bilibili download failure
+      const eventsMismatch: AsrPortEvent[] = [];
+      const revalMismatch = vi.fn().mockResolvedValue({
+        ...biliShortPage,
+        vid: '1001_2', // changed episode/part
+      });
+
+      await start(
+        1,
+        biliShortPage,
+        defaultSettings,
+        (e) => eventsMismatch.push(e),
+        'run-bili-fallback-mismatch',
+        { revalidateVideo: revalMismatch },
+      );
+
+      // In fallback recording, ensureOffscreen prepares offscreen doc, then revalidator runs
+      expect(createDocumentMock).toHaveBeenCalled();
+      expect(revalMismatch).toHaveBeenCalledWith(1);
+      // On mismatch, offscreen doc is closed and capture is never invoked
+      expect(closeDocumentMock).toHaveBeenCalled();
+      expect(getMediaStreamIdMock).not.toHaveBeenCalled();
+      const offStartCalls1 = sendMessageMock.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { type?: string })?.type === 'OFF_START',
+      );
+      expect(offStartCalls1).toHaveLength(0);
+      expect(eventsMismatch).toContainEqual({
+        type: 'error',
+        message: '视频已变更，请重新开启语音识别。',
+      });
+      expect(getActiveSessionForTest()).toBeNull();
+
+      // Case 2: Revalidator confirms same video with fresh playback position
+      getMediaStreamIdMock.mockClear();
+      createDocumentMock.mockClear();
+      closeDocumentMock.mockClear();
+      sendMessageMock.mockClear();
+
+      const eventsMatch: AsrPortEvent[] = [];
+      const revalMatch = vi.fn().mockResolvedValue({
+        ...biliShortPage,
+        currentMs: 8500,
+        title: 'Fresh Bili Short Video',
+      });
+
+      await start(
+        1,
+        biliShortPage,
+        defaultSettings,
+        (e) => eventsMatch.push(e),
+        'run-bili-fallback-match',
+        { revalidateVideo: revalMatch },
+      );
+
+      expect(createDocumentMock).toHaveBeenCalled();
+      expect(revalMatch).toHaveBeenCalledWith(1);
+      expect(getMediaStreamIdMock).toHaveBeenCalled();
+
+      const offStartCall = sendMessageMock.mock.calls.find(
+        (c: unknown[]) => (c[0] as { type?: string })?.type === 'OFF_START',
+      );
+      expect(offStartCall).toBeDefined();
+      const offStartMsg = offStartCall![0] as { segment: MediaSegmentMeta | null };
+      expect(offStartMsg.segment?.mediaStartMs).toBe(8500);
+
+      const session = getActiveSessionForTest();
+      expect(session?.state).toBe('recording');
+      expect(session?.page.currentMs).toBe(8500);
+
+      await stop({ mode: 'cancel', targetRunId: 'run-bili-fallback-match' });
     });
   });
 });

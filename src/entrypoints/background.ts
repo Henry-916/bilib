@@ -89,15 +89,15 @@ import type { Cue, Tid, Transcript, VideoInfo, VideoRef } from '@/core/transcrip
  */
 
 export default defineBackground(() => {
-  chrome.runtime.onInstalled.addListener(() => {
+  chrome.runtime?.onInstalled?.addListener?.(() => {
     void registerInjectedScript();
   });
 
-  chrome.runtime.onStartup.addListener(() => {
+  chrome.runtime?.onStartup?.addListener?.(() => {
     void registerInjectedScript();
   });
 
-  chrome.storage.local.onChanged.addListener((changes) => {
+  chrome.storage?.local?.onChanged?.addListener?.((changes) => {
     if (!changes.settings) return;
     const before =
       (changes.settings.oldValue as { extraSites?: string[] } | undefined)?.extraSites ?? [];
@@ -107,11 +107,18 @@ export default defineBackground(() => {
   });
 
   chrome.sidePanel
-    .setPanelBehavior({ openPanelOnActionClick: true })
-    .catch((error) => console.error('[vsub] sidePanel behaviour', error));
+    ?.setPanelBehavior?.({ openPanelOnActionClick: false })
+    ?.catch?.((error) => console.error('[vsub] sidePanel behaviour', error));
 
-  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-    if (changeInfo.url) clearSniffedPayloads(tabId);
+  chrome.action?.onClicked?.addListener?.((tab) => {
+    void handleAsrActionClick(tab);
+  });
+
+  chrome.tabs?.onUpdated?.addListener?.((tabId, changeInfo) => {
+    if (changeInfo.url) {
+      clearSniffedPayloads(tabId);
+      handleTabUpdatedForAsr(tabId, changeInfo);
+    }
 
     const url = changeInfo.url;
     if (!url || !isCallbackUrl(url)) return;
@@ -128,9 +135,12 @@ export default defineBackground(() => {
     });
   });
 
-  chrome.tabs.onRemoved.addListener((tabId) => clearSniffedPayloads(tabId));
+  chrome.tabs?.onRemoved?.addListener?.((tabId) => {
+    clearSniffedPayloads(tabId);
+    handleTabRemovedForAsr(tabId);
+  });
 
-  chrome.runtime.onMessage.addListener((message: RouterMessage, sender, sendResponse) => {
+  chrome.runtime?.onMessage?.addListener?.((message: RouterMessage, sender, sendResponse) => {
     // The handler is asynchronous, so keep the one-shot response channel open.
     void handleMessage(message, sender).then(sendResponse, (error: unknown) => {
       console.error('[vsub] handler failed', message.type, error);
@@ -174,7 +184,7 @@ export default defineBackground(() => {
     return true;
   });
 
-  chrome.runtime.onConnect.addListener((port) => {
+  chrome.runtime?.onConnect?.addListener?.((port) => {
     if (port.name === CHAT_PORT) attachChatPort(port);
     if (port.name === ASR_PORT) attachAsrPort(port);
     if (port.name === TRANSLATE_PORT) attachTranslatePort(port);
@@ -1353,7 +1363,14 @@ async function activeTabId(): Promise<number | undefined> {
 
 async function probe(tabId: number): Promise<PageVideo | null> {
   try {
-    return (await chrome.tabs.sendMessage(tabId, { type: 'CS_PROBE_VIDEO' })) as PageVideo | null;
+    const res = (await chrome.tabs.sendMessage(tabId, { type: 'CS_PROBE_VIDEO' })) as
+      | PageVideo
+      | { video?: PageVideo }
+      | null;
+    if (!res) return null;
+    if ('tid' in res && 'vid' in res && res.tid && res.vid) return res as PageVideo;
+    if ('video' in res && res.video && res.video.tid && res.video.vid) return res.video;
+    return res as PageVideo;
   } catch {
     // No content script on this page (chrome://, the web store, a PDF viewer).
     return null;
@@ -1477,48 +1494,371 @@ export async function registerInjectedScript(): Promise<void> {
 
 /* --------------------------------------------------------------------- ASR */
 
-export function attachAsrPort(port: chrome.runtime.Port): void {
-  let startGeneration = 0;
-  let pendingStartRunId: string | null = null;
-  let activeRunId: string | null = null;
-  let flushingRunId: string | null = null;
-  const hasEmittedTerminalForRun = new Set<string>();
-  const hasSavedTranscriptForRun = new Set<string>();
+export const ASR_ARMED_EXPIRY_MS = 20_000;
 
-  const emitPortMessage = (event: AsrPortEvent) => {
-    try {
-      port.postMessage(event);
-    } catch {
-      // The panel may have closed.
+export interface PortAsrState {
+  generation: number;
+  pendingStartRunId: string | null;
+  activeRunId: string | null;
+  flushingRunId: string | null;
+  hasEmittedTerminalForRun: Set<string>;
+  hasSavedTranscriptForRun: Set<string>;
+  emitPortMessage: (event: AsrPortEvent) => void;
+  port: chrome.runtime.Port;
+}
+
+export interface PendingArm {
+  runId: string;
+  generation: number;
+  tabId: number;
+  windowId: number;
+  video: { tid: Tid; vid: string };
+  portState: PortAsrState;
+  timer: ReturnType<typeof setTimeout> | null;
+  expiresAt: number;
+}
+
+let globalPendingArm: PendingArm | null = null;
+let mockClockNow: (() => number) | null = null;
+
+function getNow(): number {
+  return mockClockNow ? mockClockNow() : Date.now();
+}
+
+export function setArmClockForTesting(nowFn: (() => number) | null): void {
+  mockClockNow = nowFn;
+}
+
+export function resetArmedStateForTesting(): void {
+  if (globalPendingArm) {
+    if (globalPendingArm.timer) clearTimeout(globalPendingArm.timer);
+    clearActionBadge(globalPendingArm.tabId);
+    globalPendingArm = null;
+  }
+  mockClockNow = null;
+}
+
+export function expireArmedRunForTesting(): void {
+  if (globalPendingArm) {
+    const arm = globalPendingArm;
+    globalPendingArm = null;
+    if (arm.timer) clearTimeout(arm.timer);
+    clearActionBadge(arm.tabId);
+    arm.portState.pendingStartRunId = null;
+    if (!arm.portState.hasEmittedTerminalForRun.has(arm.runId)) {
+      arm.portState.hasEmittedTerminalForRun.add(arm.runId);
+      arm.portState.emitPortMessage({ type: 'error', message: '等待超时，请重新点击开始识别。' });
     }
+  }
+}
+
+export function getPendingArmForTesting(): PendingArm | null {
+  return globalPendingArm;
+}
+
+function setActionBadge(tabId: number, text: string): void {
+  try {
+    void chrome.action?.setBadgeText?.({ tabId, text })?.catch?.(() => {});
+  } catch {
+    // ignore
+  }
+}
+
+function clearActionBadge(tabId: number): void {
+  setActionBadge(tabId, '');
+}
+
+export function handleTabUpdatedForAsr(tabId: number, changeInfo: chrome.tabs.TabChangeInfo): void {
+  if (changeInfo.url && globalPendingArm && globalPendingArm.tabId === tabId) {
+    const arm = globalPendingArm;
+    globalPendingArm = null;
+    if (arm.timer) clearTimeout(arm.timer);
+    clearActionBadge(arm.tabId);
+    arm.portState.pendingStartRunId = null;
+    if (!arm.portState.hasEmittedTerminalForRun.has(arm.runId)) {
+      arm.portState.hasEmittedTerminalForRun.add(arm.runId);
+      arm.portState.emitPortMessage({ type: 'error', message: '视频标签页已跳转，已取消等待。' });
+    }
+  }
+}
+
+export function handleTabRemovedForAsr(tabId: number): void {
+  if (globalPendingArm && globalPendingArm.tabId === tabId) {
+    const arm = globalPendingArm;
+    globalPendingArm = null;
+    if (arm.timer) clearTimeout(arm.timer);
+    clearActionBadge(arm.tabId);
+    arm.portState.pendingStartRunId = null;
+    if (!arm.portState.hasEmittedTerminalForRun.has(arm.runId)) {
+      arm.portState.hasEmittedTerminalForRun.add(arm.runId);
+      arm.portState.emitPortMessage({ type: 'error', message: '视频标签页已关闭。' });
+    }
+  }
+}
+
+export async function handleAsrActionClick(tab: chrome.tabs.Tab): Promise<void> {
+  if (tab?.id != null) {
+    try {
+      chrome.sidePanel?.open?.({ tabId: tab.id })?.catch?.((err) => {
+        console.debug?.('[vsub] sidePanel.open failed', err);
+      });
+    } catch {
+      // catch only
+    }
+  }
+
+  if (!globalPendingArm) {
+    if (tab?.id != null) {
+      clearActionBadge(tab.id);
+    }
+    return;
+  }
+
+  const arm = globalPendingArm;
+  const now = getNow();
+
+  if (now >= arm.expiresAt) {
+    globalPendingArm = null;
+    if (arm.timer) clearTimeout(arm.timer);
+    clearActionBadge(arm.tabId);
+    arm.portState.pendingStartRunId = null;
+    if (!arm.portState.hasEmittedTerminalForRun.has(arm.runId)) {
+      arm.portState.hasEmittedTerminalForRun.add(arm.runId);
+      arm.portState.emitPortMessage({ type: 'error', message: '等待超时，请重新点击开始识别。' });
+    }
+    return;
+  }
+
+  const hasValidActionWindow = typeof tab.windowId === 'number' && Number.isFinite(tab.windowId);
+  const isDifferentTab = tab.id == null || tab.id !== arm.tabId;
+  const isDifferentWindow = !hasValidActionWindow || tab.windowId !== arm.windowId;
+  const isNotActive = tab.active !== true;
+
+  if (isDifferentTab || isDifferentWindow || isNotActive) {
+    globalPendingArm = null;
+    if (arm.timer) clearTimeout(arm.timer);
+    clearActionBadge(arm.tabId);
+    arm.portState.pendingStartRunId = null;
+    if (!arm.portState.hasEmittedTerminalForRun.has(arm.runId)) {
+      arm.portState.hasEmittedTerminalForRun.add(arm.runId);
+      arm.portState.emitPortMessage({
+        type: 'error',
+        message: '请在视频所在的标签页及窗口点击扩展图标。',
+      });
+    }
+    return;
+  }
+
+  // Atomically consume/clear arm before async work to prevent double start
+  globalPendingArm = null;
+  if (arm.timer) clearTimeout(arm.timer);
+  clearActionBadge(arm.tabId);
+
+  const { portState, runId, generation, tabId } = arm;
+
+  if (portState.generation !== generation || portState.pendingStartRunId !== runId) {
+    return;
+  }
+
+  // Fresh-probe action tab.id
+  const freshPage = await probe(tabId);
+  if (portState.generation !== generation || portState.pendingStartRunId !== runId) {
+    return;
+  }
+
+  if (!freshPage) {
+    portState.pendingStartRunId = null;
+    if (!portState.hasEmittedTerminalForRun.has(runId)) {
+      portState.hasEmittedTerminalForRun.add(runId);
+      portState.emitPortMessage({ type: 'error', message: '这个标签页上没找到视频。' });
+    }
+    return;
+  }
+
+  if (freshPage.tid !== arm.video.tid || freshPage.vid !== arm.video.vid) {
+    portState.pendingStartRunId = null;
+    if (!portState.hasEmittedTerminalForRun.has(runId)) {
+      portState.hasEmittedTerminalForRun.add(runId);
+      portState.emitPortMessage({ type: 'error', message: '视频已发生改变，请重新识别。' });
+    }
+    return;
+  }
+
+  const settings = await getSettings();
+  if (portState.generation !== generation || portState.pendingStartRunId !== runId) {
+    return;
+  }
+
+  if (!settings.asr?.enabled) {
+    portState.pendingStartRunId = null;
+    if (!portState.hasEmittedTerminalForRun.has(runId)) {
+      portState.hasEmittedTerminalForRun.add(runId);
+      portState.emitPortMessage({ type: 'error', message: '语音识别没有开启，去设置页打开并填好接口。' });
+    }
+    return;
+  }
+
+  portState.pendingStartRunId = null;
+  portState.activeRunId = runId;
+
+  try {
+    await asr.start(
+      tabId,
+      freshPage,
+      settings,
+      (event) => {
+        if (runId !== portState.activeRunId && runId !== portState.flushingRunId) {
+          return;
+        }
+
+        if (event.type === 'done' || event.type === 'error') {
+          if (portState.hasEmittedTerminalForRun.has(runId)) return;
+          portState.hasEmittedTerminalForRun.add(runId);
+
+          if (event.type === 'done') {
+            if (!portState.hasSavedTranscriptForRun.has(runId)) {
+              portState.hasSavedTranscriptForRun.add(runId);
+              const runTask = (async () => {
+                let p1: unknown;
+                try {
+                  p1 = saveTranscript(event.transcript);
+                  const p2 = saveTranscriptToDB(event.transcript);
+                  if (p1 && typeof (p1 as Promise<unknown>).then === 'function') await p1;
+                  if (p2 && typeof (p2 as Promise<unknown>).then === 'function') await p2;
+                } catch (saveError) {
+                  if (portState.activeRunId === runId) portState.activeRunId = null;
+                  if (portState.flushingRunId === runId) portState.flushingRunId = null;
+                  portState.emitPortMessage({
+                    type: 'error',
+                    message: `保存转录结果失败: ${saveError instanceof Error ? saveError.message : String(saveError)}`,
+                  });
+                  return;
+                }
+
+                try {
+                  if (
+                    settings?.knowledgeBase?.autoIndex ||
+                    (p1 && typeof (p1 as Promise<unknown>).then === 'function')
+                  ) {
+                    const currentSettings = await getSettings();
+                    if (currentSettings?.knowledgeBase?.autoIndex) {
+                      await autoIndexTranscript({
+                        video: { tid: event.transcript.tid, vid: event.transcript.vid },
+                        title: freshPage.title || '未命名视频',
+                        url: freshPage.url,
+                        transcript: event.transcript,
+                      });
+                    }
+                  }
+                } catch (indexError) {
+                  console.error('[vsub] ASR autoIndex failed', indexError);
+                }
+
+                if (portState.activeRunId === runId) portState.activeRunId = null;
+                if (portState.flushingRunId === runId) portState.flushingRunId = null;
+
+                portState.emitPortMessage(event);
+              })();
+              trackPendingAutoIndex(runTask);
+              return;
+            }
+          }
+
+          if (portState.activeRunId === runId) portState.activeRunId = null;
+          if (portState.flushingRunId === runId) portState.flushingRunId = null;
+
+          portState.emitPortMessage(event);
+          return;
+        }
+
+        portState.emitPortMessage(event);
+      },
+      runId,
+      {
+        revalidateVideo: async (targetTabId: number) => {
+          return await probe(targetTabId);
+        },
+      },
+    );
+  } catch (error: unknown) {
+    if (
+      portState.generation === generation &&
+      (portState.pendingStartRunId === runId || portState.activeRunId === runId)
+    ) {
+      portState.pendingStartRunId = null;
+      portState.activeRunId = null;
+      if (!portState.hasEmittedTerminalForRun.has(runId)) {
+        portState.hasEmittedTerminalForRun.add(runId);
+        portState.emitPortMessage({
+          type: 'error',
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+}
+
+export function attachAsrPort(port: chrome.runtime.Port): void {
+  const portState: PortAsrState = {
+    generation: 0,
+    pendingStartRunId: null,
+    activeRunId: null,
+    flushingRunId: null,
+    hasEmittedTerminalForRun: new Set<string>(),
+    hasSavedTranscriptForRun: new Set<string>(),
+    emitPortMessage: (event: AsrPortEvent) => {
+      try {
+        port.postMessage(event);
+      } catch {
+        // The panel may have closed.
+      }
+    },
+    port,
   };
 
   port.onMessage.addListener((command: AsrPortCommand) => {
     if (command.type === 'stop') {
-      startGeneration++;
+      portState.generation++;
 
-      if (pendingStartRunId) {
-        const targetRunId = pendingStartRunId;
-        pendingStartRunId = null;
-        if (!hasEmittedTerminalForRun.has(targetRunId)) {
-          hasEmittedTerminalForRun.add(targetRunId);
-          emitPortMessage({ type: 'error', message: '已取消。' });
+      // If this port owns the pending arm:
+      if (globalPendingArm && globalPendingArm.portState === portState) {
+        const targetRunId = globalPendingArm.runId;
+        const tabId = globalPendingArm.tabId;
+        if (globalPendingArm.timer) clearTimeout(globalPendingArm.timer);
+        globalPendingArm = null;
+        clearActionBadge(tabId);
+        portState.pendingStartRunId = null;
+        if (!portState.hasEmittedTerminalForRun.has(targetRunId)) {
+          portState.hasEmittedTerminalForRun.add(targetRunId);
+          portState.emitPortMessage({ type: 'error', message: '已取消。' });
         }
+        // Do not call asr.stop() because session never started!
+        return;
+      }
+
+      // If pending start before arm (initial probe or settings await):
+      if (portState.pendingStartRunId) {
+        const targetRunId = portState.pendingStartRunId;
+        portState.pendingStartRunId = null;
+        if (!portState.hasEmittedTerminalForRun.has(targetRunId)) {
+          portState.hasEmittedTerminalForRun.add(targetRunId);
+          portState.emitPortMessage({ type: 'error', message: '已取消。' });
+        }
+        // Do not call asr.stop() because session never started!
+        return;
+      }
+
+      if (portState.activeRunId) {
+        const targetRunId = portState.activeRunId;
+        portState.flushingRunId = targetRunId;
+        portState.activeRunId = null;
         void asr.stop({ mode: 'flush', targetRunId });
         return;
       }
 
-      if (activeRunId) {
-        const targetRunId = activeRunId;
-        flushingRunId = targetRunId;
-        activeRunId = null;
-        void asr.stop({ mode: 'flush', targetRunId });
-        return;
-      }
-
-      if (flushingRunId) {
+      if (portState.flushingRunId) {
         // Repeated stop while already flushing
-        void asr.stop({ mode: 'flush', targetRunId: flushingRunId });
+        void asr.stop({ mode: 'flush', targetRunId: portState.flushingRunId });
         return;
       }
 
@@ -1526,117 +1866,173 @@ export function attachAsrPort(port: chrome.runtime.Port): void {
     }
 
     // command.type === 'start'
-    if (activeRunId !== null || flushingRunId !== null) {
-      emitPortMessage({ type: 'error', message: '已经有一个识别任务在跑了。' });
+    if (portState.activeRunId !== null || portState.flushingRunId !== null) {
+      portState.emitPortMessage({ type: 'error', message: '已经有一个识别任务在跑了。' });
       return;
     }
 
-    const requestGen = ++startGeneration;
+    // Check if arm already exists globally
+    if (globalPendingArm !== null) {
+      if (getNow() >= globalPendingArm.expiresAt) {
+        const expiredArm = globalPendingArm;
+        globalPendingArm = null;
+        if (expiredArm.timer) clearTimeout(expiredArm.timer);
+        clearActionBadge(expiredArm.tabId);
+        expiredArm.portState.pendingStartRunId = null;
+        if (!expiredArm.portState.hasEmittedTerminalForRun.has(expiredArm.runId)) {
+          expiredArm.portState.hasEmittedTerminalForRun.add(expiredArm.runId);
+          expiredArm.portState.emitPortMessage({ type: 'error', message: '等待超时，请重新点击开始识别。' });
+        }
+      } else {
+        // Enforce only one armed run globally. A separate port/start while armed must receive a clear error and not disturb owner.
+        // A duplicate start on same arm should be rejected predictably.
+        portState.emitPortMessage({ type: 'error', message: '已经有一个识别任务在跑了。' });
+        return;
+      }
+    }
+
+    const requestGen = ++portState.generation;
     const runId = crypto.randomUUID();
-    pendingStartRunId = runId;
+    portState.pendingStartRunId = runId;
 
     void (async () => {
       try {
         const page = await probe(command.tabId);
-        if (startGeneration !== requestGen || pendingStartRunId !== runId) {
+        if (portState.generation !== requestGen || portState.pendingStartRunId !== runId) {
           return;
         }
         if (!page) {
-          pendingStartRunId = null;
-          if (!hasEmittedTerminalForRun.has(runId)) {
-            hasEmittedTerminalForRun.add(runId);
-            emitPortMessage({ type: 'error', message: '这个标签页上没找到视频。' });
+          portState.pendingStartRunId = null;
+          if (!portState.hasEmittedTerminalForRun.has(runId)) {
+            portState.hasEmittedTerminalForRun.add(runId);
+            portState.emitPortMessage({ type: 'error', message: '这个标签页上没找到视频。' });
           }
           return;
         }
 
         const settings = await getSettings();
-        if (startGeneration !== requestGen || pendingStartRunId !== runId) {
+        if (portState.generation !== requestGen || portState.pendingStartRunId !== runId) {
           return;
         }
 
-        pendingStartRunId = null;
-        activeRunId = runId;
+        if (!settings.asr?.enabled) {
+          portState.pendingStartRunId = null;
+          if (!portState.hasEmittedTerminalForRun.has(runId)) {
+            portState.hasEmittedTerminalForRun.add(runId);
+            portState.emitPortMessage({ type: 'error', message: '语音识别没有开启，去设置页打开并填好接口。' });
+          }
+          return;
+        }
 
-        await asr.start(
-          command.tabId,
-          page,
-          settings,
-          (event) => {
-            if (runId !== activeRunId && runId !== flushingRunId) {
-              return;
+        const currentPendingArm = globalPendingArm as PendingArm | null;
+        if (currentPendingArm !== null && getNow() < currentPendingArm.expiresAt) {
+          portState.pendingStartRunId = null;
+          if (!portState.hasEmittedTerminalForRun.has(runId)) {
+            portState.hasEmittedTerminalForRun.add(runId);
+            portState.emitPortMessage({ type: 'error', message: '已经有一个识别任务在跑了。' });
+          }
+          return;
+        }
+
+        let tab: chrome.tabs.Tab | undefined;
+        try {
+          tab = await chrome.tabs?.get?.(command.tabId);
+        } catch {
+          // get rejected
+        }
+
+        if (portState.generation !== requestGen || portState.pendingStartRunId !== runId) {
+          return;
+        }
+
+        if (
+          !tab ||
+          tab.id !== command.tabId ||
+          tab.active !== true ||
+          typeof tab.windowId !== 'number' ||
+          !Number.isFinite(tab.windowId)
+        ) {
+          portState.pendingStartRunId = null;
+          if (!portState.hasEmittedTerminalForRun.has(runId)) {
+            portState.hasEmittedTerminalForRun.add(runId);
+            portState.emitPortMessage({
+              type: 'error',
+              message: '无法获取有效的视频标签页信息，请确保标签页处于激活状态。',
+            });
+          }
+          return;
+        }
+
+        const windowId = tab.windowId;
+
+        if (portState.generation !== requestGen || portState.pendingStartRunId !== runId) {
+          return;
+        }
+
+        const postAwaitArm = globalPendingArm as PendingArm | null;
+        if (postAwaitArm !== null) {
+          if (getNow() >= postAwaitArm.expiresAt) {
+            const expiredArm = postAwaitArm;
+            globalPendingArm = null;
+            if (expiredArm.timer) clearTimeout(expiredArm.timer);
+            clearActionBadge(expiredArm.tabId);
+            if (expiredArm.portState.pendingStartRunId === expiredArm.runId) {
+              expiredArm.portState.pendingStartRunId = null;
             }
-
-            if (event.type === 'done' || event.type === 'error') {
-              if (hasEmittedTerminalForRun.has(runId)) return;
-              hasEmittedTerminalForRun.add(runId);
-
-              if (event.type === 'done') {
-                if (!hasSavedTranscriptForRun.has(runId)) {
-                  hasSavedTranscriptForRun.add(runId);
-                  const runTask = (async () => {
-                    let p1: unknown;
-                    try {
-                      p1 = saveTranscript(event.transcript);
-                      const p2 = saveTranscriptToDB(event.transcript);
-                      if (p1 && typeof (p1 as Promise<unknown>).then === 'function') await p1;
-                      if (p2 && typeof (p2 as Promise<unknown>).then === 'function') await p2;
-                    } catch (saveError) {
-                      if (activeRunId === runId) activeRunId = null;
-                      if (flushingRunId === runId) flushingRunId = null;
-                      emitPortMessage({
-                        type: 'error',
-                        message: `保存转录结果失败: ${saveError instanceof Error ? saveError.message : String(saveError)}`,
-                      });
-                      return;
-                    }
-
-                    // After durable transcript persistence succeeds, await autoIndexTranscript as explicitly
-                    // nonfatal BEFORE emitting success done.
-                    try {
-                      if (settings?.knowledgeBase?.autoIndex || (p1 && typeof (p1 as Promise<unknown>).then === 'function')) {
-                        const currentSettings = await getSettings();
-                        if (currentSettings?.knowledgeBase?.autoIndex) {
-                          await autoIndexTranscript({
-                            video: { tid: event.transcript.tid, vid: event.transcript.vid },
-                            title: page.title || '未命名视频',
-                            url: page.url,
-                            transcript: event.transcript,
-                          });
-                        }
-                      }
-                    } catch (indexError) {
-                      console.error('[vsub] ASR autoIndex failed', indexError);
-                    }
-
-                    if (activeRunId === runId) activeRunId = null;
-                    if (flushingRunId === runId) flushingRunId = null;
-
-                    emitPortMessage(event);
-                  })();
-                  trackPendingAutoIndex(runTask);
-                  return;
-                }
-              }
-
-              if (activeRunId === runId) activeRunId = null;
-              if (flushingRunId === runId) flushingRunId = null;
-
-              emitPortMessage(event);
-              return;
+            if (!expiredArm.portState.hasEmittedTerminalForRun.has(expiredArm.runId)) {
+              expiredArm.portState.hasEmittedTerminalForRun.add(expiredArm.runId);
+              expiredArm.portState.emitPortMessage({ type: 'error', message: '等待超时，请重新点击开始识别。' });
             }
+          } else {
+            if (portState.pendingStartRunId === runId) {
+              portState.pendingStartRunId = null;
+            }
+            if (!portState.hasEmittedTerminalForRun.has(runId)) {
+              portState.hasEmittedTerminalForRun.add(runId);
+              portState.emitPortMessage({ type: 'error', message: '已经有一个识别任务在跑了。' });
+            }
+            return;
+          }
+        }
 
-            emitPortMessage(event);
-          },
+        const expiresAt = getNow() + ASR_ARMED_EXPIRY_MS;
+        const arm: PendingArm = {
           runId,
-        );
+          generation: requestGen,
+          tabId: command.tabId,
+          windowId,
+          video: { tid: page.tid, vid: page.vid },
+          portState,
+          timer: null,
+          expiresAt,
+        };
+
+        arm.timer = setTimeout(() => {
+          if (globalPendingArm === arm) {
+            globalPendingArm = null;
+            clearActionBadge(arm.tabId);
+            arm.portState.pendingStartRunId = null;
+            if (!arm.portState.hasEmittedTerminalForRun.has(arm.runId)) {
+              arm.portState.hasEmittedTerminalForRun.add(arm.runId);
+              arm.portState.emitPortMessage({ type: 'error', message: '等待超时，请重新点击开始识别。' });
+            }
+          }
+        }, ASR_ARMED_EXPIRY_MS);
+
+        // Stale-badge defense before arming new tab
+        clearActionBadge(command.tabId);
+        globalPendingArm = arm;
+        setActionBadge(command.tabId, 'ASR');
+        portState.emitPortMessage({
+          type: 'armed',
+          text: '请在视频标签页点击扩展工具栏中的 vSub 图标以开始录制（若未固定图标，请点击右上角拼图图标在扩展列表中点击 vSub）',
+        });
       } catch (error: unknown) {
-        if (startGeneration === requestGen && (pendingStartRunId === runId || activeRunId === runId)) {
-          pendingStartRunId = null;
-          activeRunId = null;
-          if (!hasEmittedTerminalForRun.has(runId)) {
-            hasEmittedTerminalForRun.add(runId);
-            emitPortMessage({
+        if (portState.generation === requestGen && portState.pendingStartRunId === runId) {
+          portState.pendingStartRunId = null;
+          if (!portState.hasEmittedTerminalForRun.has(runId)) {
+            portState.hasEmittedTerminalForRun.add(runId);
+            portState.emitPortMessage({
               type: 'error',
               message: error instanceof Error ? error.message : String(error),
             });
@@ -1647,11 +2043,16 @@ export function attachAsrPort(port: chrome.runtime.Port): void {
   });
 
   port.onDisconnect.addListener(() => {
-    startGeneration++;
-    const targetRunId = activeRunId || flushingRunId || pendingStartRunId;
-    activeRunId = null;
-    flushingRunId = null;
-    pendingStartRunId = null;
+    portState.generation++;
+    if (globalPendingArm && globalPendingArm.portState === portState) {
+      if (globalPendingArm.timer) clearTimeout(globalPendingArm.timer);
+      clearActionBadge(globalPendingArm.tabId);
+      globalPendingArm = null;
+    }
+    const targetRunId = portState.activeRunId || portState.flushingRunId;
+    portState.activeRunId = null;
+    portState.flushingRunId = null;
+    portState.pendingStartRunId = null;
     if (targetRunId) {
       void asr.stop({ mode: 'cancel', targetRunId, silent: true });
     }

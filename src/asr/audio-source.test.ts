@@ -5,11 +5,13 @@ import {
   fetchBilibiliAudio,
   getActiveDnrOwnerForTest,
   getInstalledDnrLeaseForTest,
+  MAX_RAW_AUDIO_BYTES,
   MAX_UPLOAD_BYTES,
   resetDnrOwnerForTest,
   setDashManifestDeadlineForTest,
   SizeError,
 } from './audio-source';
+import { resolveMediaFormat } from './transcribe';
 
 describe('fetchBilibiliAudio and audio download lifecycle', () => {
   const biliPage: PageVideo = {
@@ -114,7 +116,8 @@ describe('fetchBilibiliAudio and audio download lifecycle', () => {
     const audio = await fetchBilibiliAudio(biliPage, meta, (recv) => progressCalls.push(recv));
 
     expect(audio).not.toBeNull();
-    expect(audio?.filename).toBe('audio.m4a');
+    expect(audio?.filename).toBe('audio.mp4');
+    expect(audio?.blob.type).toBe('audio/mp4');
     expect(audio?.blob.size).toBe(4);
     expect(progressCalls).toEqual([4]);
 
@@ -437,9 +440,42 @@ describe('fetchBilibiliAudio and audio download lifecycle', () => {
     expect(updateSessionRulesMock).toHaveBeenLastCalledWith({ removeRuleIds: [8901] });
   });
 
-  it('24 MB protection via declared Content-Length throws SizeError and does not retry mirrors', async () => {
-    const primaryUrl = 'https://mirror1.bili.com/audio.m4a';
-    const backupUrl = 'https://mirror2.bili.com/audio.m4a';
+  it('downloader-contract: returns AudioFile identifying Bilibili fMP4 as MP4 compatible with Bailian adapter', async () => {
+    const primaryUrl = 'https://mirror1.bili.com/audio.m4s';
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/x/player/playurl')) {
+        return makeManifestResponse(primaryUrl);
+      }
+      if (url === primaryUrl) {
+        return new Response(new Uint8Array([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70]), {
+          status: 200,
+          headers: {
+            'content-type': 'audio/mp4',
+            'content-length': '8',
+          },
+        });
+      }
+      throw new Error(`Unexpected url: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const audio = await fetchBilibiliAudio(biliPage, meta);
+    expect(audio).not.toBeNull();
+    expect(audio!.blob.type).toBe('audio/mp4');
+    expect(audio!.filename).toBe('audio.mp4');
+
+    // Downloader contract matches Bailian transcription adapter format expectations
+    const resolved = resolveMediaFormat(audio!.blob, audio!.filename);
+    expect(resolved.mime).toBe('audio/mp4');
+    expect(resolved.format).toBe('mp4');
+    expect(updateSessionRulesMock).toHaveBeenLastCalledWith({ removeRuleIds: [8901] });
+  });
+
+  it('Bailian raw audio limit protection via declared Content-Length throws SizeError and does not retry mirrors', async () => {
+    const primaryUrl = 'https://mirror1.bili.com/audio.m4s';
+    const backupUrl = 'https://mirror2.bili.com/audio.m4s';
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -449,7 +485,7 @@ describe('fetchBilibiliAudio and audio download lifecycle', () => {
       if (url === primaryUrl) {
         return new Response('pretend large audio', {
           status: 200,
-          headers: { 'content-length': String(MAX_UPLOAD_BYTES + 1024) },
+          headers: { 'content-length': String(MAX_RAW_AUDIO_BYTES + 1024) },
         });
       }
       if (url === backupUrl) {
@@ -459,18 +495,27 @@ describe('fetchBilibiliAudio and audio download lifecycle', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(fetchBilibiliAudio(biliPage, meta)).rejects.toThrow(SizeError);
+    const err = await fetchBilibiliAudio(biliPage, meta).catch((e) => e);
+    expect(err).toBeInstanceOf(SizeError);
+    expect((err as SizeError).bytes).toBe(MAX_RAW_AUDIO_BYTES + 1024);
+    expect((err as SizeError).message).toContain('百炼');
+    expect((err as SizeError).message).toContain('Base64');
+    expect((err as SizeError).message).toContain('回退');
+    expect((err as SizeError).message).not.toContain('Whisper');
+    expect((err as SizeError).message).not.toContain('24 MB');
+
     // Mirror 2 was NOT called
     expect(fetchMock.mock.calls.some((c) => String(c[0]) === backupUrl)).toBe(false);
     expect(updateSessionRulesMock).toHaveBeenLastCalledWith({ removeRuleIds: [8901] });
   });
 
-  it('24 MB protection via streaming chunk accumulation cancels reader and throws SizeError', async () => {
-    const primaryUrl = 'https://mirror1.bili.com/audio.m4a';
-    const backupUrl = 'https://mirror2.bili.com/audio.m4a';
+  it('Bailian raw audio limit protection via streaming chunk accumulation cancels reader and throws SizeError', async () => {
+    const primaryUrl = 'https://mirror1.bili.com/audio.m4s';
+    const backupUrl = 'https://mirror2.bili.com/audio.m4s';
 
     const cancelSpy = vi.fn();
-    const chunk = new Uint8Array(10 * 1024 * 1024); // 10MB chunk
+    // 4MB chunk: first chunk is under 7MB limit, second chunk pushes accumulation to 8MB (> 7MB)
+    const chunk = new Uint8Array(4 * 1024 * 1024);
     let controllerEnq!: ReadableStreamDefaultController<Uint8Array>;
 
     const stream = new ReadableStream<Uint8Array>({
@@ -500,22 +545,125 @@ describe('fetchBilibiliAudio and audio download lifecycle', () => {
 
     const downloadPromise = fetchBilibiliAudio(biliPage, meta);
 
-    // Send first 10MB
+    // Send first 4MB (accumulated 4MB <= 7MB)
     await new Promise((r) => setTimeout(r, 5));
     controllerEnq.enqueue(chunk);
 
-    // Send second 10MB (20MB total)
+    // Send second 4MB (accumulated 8MB > 7MB MAX_RAW_AUDIO_BYTES)
     await new Promise((r) => setTimeout(r, 5));
     controllerEnq.enqueue(chunk);
 
-    // Send third 10MB (30MB total > 24MB MAX_UPLOAD_BYTES)
-    await new Promise((r) => setTimeout(r, 5));
-    controllerEnq.enqueue(chunk);
-
-    await expect(downloadPromise).rejects.toThrow(SizeError);
+    const err = await downloadPromise.catch((e) => e);
+    expect(err).toBeInstanceOf(SizeError);
+    expect((err as SizeError).bytes).toBe(8 * 1024 * 1024);
+    expect((err as SizeError).message).toContain('百炼');
+    expect((err as SizeError).message).toContain('回退');
+    expect((err as SizeError).message).not.toContain('Whisper');
     expect(cancelSpy).toHaveBeenCalled();
     expect(fetchMock.mock.calls.some((c) => String(c[0]) === backupUrl)).toBe(false);
     expect(updateSessionRulesMock).toHaveBeenLastCalledWith({ removeRuleIds: [8901] });
+  });
+
+  describe('raw audio boundary checks (Content-Length and accumulated bytes)', () => {
+    it('exact limit Content-Length succeeds and returns fMP4 AudioFile', async () => {
+      const primaryUrl = 'https://mirror1.bili.com/audio.m4s';
+      const exactData = new Uint8Array([1, 2, 3, 4]);
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/x/player/playurl')) {
+          return makeManifestResponse(primaryUrl);
+        }
+        if (url === primaryUrl) {
+          return new Response(exactData, {
+            status: 200,
+            headers: {
+              'content-type': 'audio/mp4',
+              'content-length': String(MAX_RAW_AUDIO_BYTES),
+            },
+          });
+        }
+        throw new Error(`Unexpected url: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const audio = await fetchBilibiliAudio(biliPage, meta);
+      expect(audio).not.toBeNull();
+      expect(audio?.filename).toBe('audio.mp4');
+      expect(audio?.blob.type).toBe('audio/mp4');
+
+      const resolved = resolveMediaFormat(audio!.blob, audio!.filename);
+      expect(resolved.mime).toBe('audio/mp4');
+      expect(resolved.format).toBe('mp4');
+      expect(updateSessionRulesMock).toHaveBeenLastCalledWith({ removeRuleIds: [8901] });
+    });
+
+    it('over-limit by 1 byte declared Content-Length throws SizeError before body download', async () => {
+      const primaryUrl = 'https://mirror1.bili.com/audio.m4s';
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/x/player/playurl')) {
+          return makeManifestResponse(primaryUrl);
+        }
+        if (url === primaryUrl) {
+          return new Response('should not download', {
+            status: 200,
+            headers: { 'content-length': String(MAX_RAW_AUDIO_BYTES + 1) },
+          });
+        }
+        throw new Error(`Unexpected url: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const err = await fetchBilibiliAudio(biliPage, meta).catch((e) => e);
+      expect(err).toBeInstanceOf(SizeError);
+      expect((err as SizeError).bytes).toBe(MAX_RAW_AUDIO_BYTES + 1);
+      expect(updateSessionRulesMock).toHaveBeenLastCalledWith({ removeRuleIds: [8901] });
+    });
+
+    it('streaming accumulation exceeding limit by 1 byte throws SizeError before full Blob creation', async () => {
+      const primaryUrl = 'https://mirror1.bili.com/audio.m4s';
+      const cancelSpy = vi.fn();
+      let ctrlRef!: ReadableStreamDefaultController<Uint8Array>;
+
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) {
+          ctrlRef = c;
+        },
+        cancel(reason) {
+          cancelSpy(reason);
+        },
+      });
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/x/player/playurl')) {
+          return makeManifestResponse(primaryUrl);
+        }
+        if (url === primaryUrl) {
+          return new Response(stream, { status: 200 });
+        }
+        throw new Error(`Unexpected url: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const downloadPromise = fetchBilibiliAudio(biliPage, meta);
+
+      await new Promise((r) => setTimeout(r, 5));
+      // First chunk: exactly MAX_RAW_AUDIO_BYTES
+      ctrlRef.enqueue(new Uint8Array(MAX_RAW_AUDIO_BYTES));
+
+      await new Promise((r) => setTimeout(r, 5));
+      // Second chunk: 1 extra byte
+      ctrlRef.enqueue(new Uint8Array(1));
+
+      const err = await downloadPromise.catch((e) => e);
+      expect(err).toBeInstanceOf(SizeError);
+      expect((err as SizeError).bytes).toBe(MAX_RAW_AUDIO_BYTES + 1);
+      expect(cancelSpy).toHaveBeenCalled();
+      expect(updateSessionRulesMock).toHaveBeenLastCalledWith({ removeRuleIds: [8901] });
+    });
   });
 
   it('DNR lease ownership: old run finally does NOT remove new run DNR rule', async () => {

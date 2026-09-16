@@ -36,7 +36,21 @@ import type {
 
 const OFFSCREEN_PATH = 'offscreen.html';
 
+/**
+ * Whole-file download transcription duration limit.
+ * Qwen Audio enforces a maximum audio duration of 5 minutes (300,000 ms) per synchronous request.
+ */
+export const MAX_WHOLE_FILE_DURATION_MS = 5 * 60 * 1000;
+
 export type SessionState = 'starting' | 'downloading' | 'recording' | 'stopping' | 'stopped';
+
+export type VideoRevalidator = (tabId: number) => Promise<PageVideo | null> | PageVideo | null;
+
+export interface SessionStartOptions {
+  revalidateVideo?: VideoRevalidator;
+}
+
+export type StartOptions = SessionStartOptions;
 
 /* ------------------------------------------------ Timeline & State Machine */
 
@@ -257,6 +271,7 @@ export interface Session {
   timeline: MediaTimelineState | null;
   processedSlices: Set<string>;
   mediaEventQueue: Promise<unknown>;
+  revalidateVideo?: VideoRevalidator;
 }
 
 let active: Session | null = null;
@@ -297,8 +312,29 @@ export async function start(
   page: PageVideo,
   settings: Settings,
   emit: (event: AsrPortEvent) => void,
-  runId: string = crypto.randomUUID(),
+  runIdOrOptions?: string | SessionStartOptions | VideoRevalidator,
+  options?: SessionStartOptions | VideoRevalidator,
 ): Promise<void> {
+  let runId: string;
+  let revalidateVideo: VideoRevalidator | undefined;
+
+  if (typeof runIdOrOptions === 'string') {
+    runId = runIdOrOptions;
+    if (typeof options === 'function') {
+      revalidateVideo = options;
+    } else if (options && typeof options === 'object') {
+      revalidateVideo = options.revalidateVideo;
+    }
+  } else if (typeof runIdOrOptions === 'function') {
+    runId = crypto.randomUUID();
+    revalidateVideo = runIdOrOptions;
+  } else if (runIdOrOptions && typeof runIdOrOptions === 'object') {
+    runId = crypto.randomUUID();
+    revalidateVideo = runIdOrOptions.revalidateVideo;
+  } else {
+    runId = crypto.randomUUID();
+  }
+
   if (active) {
     emit({ type: 'error', message: '已经有一个识别任务在跑了。' });
     return;
@@ -328,6 +364,7 @@ export async function start(
     timeline: null,
     processedSlices: new Set(),
     mediaEventQueue: Promise.resolve(),
+    revalidateVideo,
   };
   active = session;
 
@@ -348,6 +385,26 @@ export async function start(
 /** Returns true when the whole video was transcribed from a downloaded file. */
 async function tryDownload(session: Session): Promise<boolean> {
   if (session.page.tid !== 'bilibili') return false;
+  if (isSessionTerminated(session)) return false;
+
+  const durationMs = session.page.durationMs;
+  const isEligibleDuration =
+    typeof durationMs === 'number' &&
+    Number.isFinite(durationMs) &&
+    durationMs > 0 &&
+    durationMs <= MAX_WHOLE_FILE_DURATION_MS;
+
+  if (!isEligibleDuration) {
+    const reason =
+      typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > MAX_WHOLE_FILE_DURATION_MS
+        ? '视频时长超过 5 分钟（模型单次识别上限 5 分钟）'
+        : '视频时长未知或无效（模型单次识别上限 5 分钟）';
+    session.emit({
+      type: 'stage',
+      text: `${reason}，改成边播边录。`,
+    });
+    return false;
+  }
 
   session.emit({ type: 'stage', text: '正在下载音频…' });
   try {
@@ -426,6 +483,30 @@ async function startRecording(session: Session): Promise<void> {
   if (isSessionTerminated(session)) {
     await closeOffscreen(session);
     return;
+  }
+
+  if (session.revalidateVideo) {
+    let freshPage: PageVideo | null = null;
+    try {
+      freshPage = await session.revalidateVideo(session.tabId);
+    } catch {
+      freshPage = null;
+    }
+
+    if (isSessionTerminated(session)) {
+      await closeOffscreen(session);
+      return;
+    }
+
+    if (!freshPage || freshPage.tid !== session.page.tid || freshPage.vid !== session.page.vid) {
+      await closeOffscreen(session);
+      throw new Error('视频已变更，请重新开启语音识别。');
+    }
+
+    session.page = {
+      ...session.page,
+      ...freshPage,
+    };
   }
 
   const streamId = await getMediaStreamId(session.tabId);
@@ -989,9 +1070,11 @@ async function finish(session: Session): Promise<void> {
 /**
  * Wrapped by hand because @types/chrome only knows the callback form.
  *
- * The tab has to be one the extension was invoked on, which the side-panel
- * button satisfies; the rejection carries Chrome's own explanation when it is
- * not.
+ * The tab has to be one the extension was invoked on under an activeTab permission
+ * grant. A side panel click alone does NOT satisfy tabCapture invocation in Chrome MV3;
+ * action-bound permission must be established and owned by the caller/background flow
+ * before tabCapture is acquired just-in-time here. The rejection carries Chrome's own
+ * explanation when it is not.
  */
 function getMediaStreamId(tabId: number): Promise<string> {
   return new Promise((resolve, reject) => {

@@ -604,7 +604,7 @@ export function App() {
                 <AudioWaveIcon
                   className={`h-3 w-3 ${asr.running ? 'animate-pulse text-red-500 motion-reduce:animate-none' : ''}`}
                 />
-                <span>{asr.running ? '停止识别' : '语音识别'}</span>
+                <span>{asr.armed ? '取消等待' : asr.running ? '停止识别' : '语音识别'}</span>
               </button>
             )}
           </div>

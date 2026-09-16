@@ -18,8 +18,15 @@ import {
  * by recording the tab instead (see `capture-tab.ts`).
  */
 
-/** Whisper-style endpoints top out at 25MB. Leave room for the multipart wrapper. */
-export const MAX_UPLOAD_BYTES = 24 * 1024 * 1024;
+/**
+ * Bailian limits multimodal synchronous Base64 Data URIs to 10 MiB (10,485,760 bytes).
+ * Base64 encoding expands binary data by 4/3 (ceil(n / 3) * 4), plus the Data URI scheme prefix
+ * (e.g. `data:audio/mp4;base64,` ~22 bytes) and JSON request payload envelope.
+ * A conservative raw audio ceiling is 7 MiB (7 * 1024 * 1024 = 7,340,032 bytes),
+ * which encodes to ~9.33 MiB of Base64 text, leaving ~700 KiB safety margin under the 10 MiB limit.
+ */
+export const MAX_RAW_AUDIO_BYTES = 7 * 1024 * 1024;
+export const MAX_UPLOAD_BYTES = MAX_RAW_AUDIO_BYTES;
 
 /** Session-rule id for the Referer rewrite, clear of the MCP range (9000+). */
 const REFERER_RULE_ID = 8901;
@@ -410,7 +417,7 @@ export async function fetchBilibiliAudio(
 
         const declared = Number(res.headers.get('content-length'));
         const total = Number.isFinite(declared) && declared > 0 ? declared : null;
-        if (total != null && total > MAX_UPLOAD_BYTES) {
+        if (total != null && total > MAX_RAW_AUDIO_BYTES) {
           throw new SizeError(total);
         }
 
@@ -422,9 +429,9 @@ export async function fetchBilibiliAudio(
           throw new DOMException('已取消或被新任务替代。', 'AbortError');
         }
 
-        if (blob.size > MAX_UPLOAD_BYTES) throw new SizeError(blob.size);
+        if (blob.size > MAX_RAW_AUDIO_BYTES) throw new SizeError(blob.size);
 
-        return { blob, filename: 'audio.m4a' };
+        return { blob, filename: 'audio.mp4' };
       } catch (error) {
         let failureError = error;
         if (headerLimit?.timedOut()) {
@@ -460,12 +467,11 @@ export async function fetchBilibiliAudio(
   }
 }
 
-/** Thrown when the track is simply too big for the endpoint to accept. */
+/** Thrown when the audio track exceeds Bailian's Base64 payload limits for direct download. */
 export class SizeError extends Error {
   constructor(readonly bytes: number) {
     super(
-      `音频有 ${(bytes / 1024 / 1024).toFixed(1)} MB，超过了识别接口 24 MB 的上限。` +
-        '这个视频太长了，直接下载这条路走不通。',
+      `音频体积为 ${(bytes / 1024 / 1024).toFixed(1)} MB，超出百炼（Bailian）Base64 请求限制（10 MB 编码上限，原始音频上限约 7 MB）。将回退至标签页录音。`,
     );
     this.name = 'SizeError';
   }
@@ -480,7 +486,11 @@ async function readWithProgress(
 ): Promise<Blob> {
   if (!res.body) {
     if (signal?.aborted) throw signal.reason ?? new DOMException('已取消。', 'AbortError');
-    return res.blob();
+    const blob = await res.blob();
+    if (blob.size > MAX_RAW_AUDIO_BYTES) {
+      throw new SizeError(blob.size);
+    }
+    return blob;
   }
 
   const reader = res.body.getReader();
@@ -534,7 +544,7 @@ async function readWithProgress(
           chunks.push(value);
           received += value.length;
           // Guard against a server that lied about content-length, or omitted it.
-          if (received > MAX_UPLOAD_BYTES) {
+          if (received > MAX_RAW_AUDIO_BYTES) {
             throw new SizeError(received);
           }
           onProgress?.(received, total);

@@ -152,7 +152,7 @@ describe('App citation and reference timestamp integration', () => {
     }));
 
     vi.doMock('./useAsr', () => ({
-      useAsr: () => ({ running: false, error: null, stage: null, cues: [], start: vi.fn(), stop: vi.fn() }),
+      useAsr: () => ({ running: false, armed: false, error: null, stage: null, cues: [], start: vi.fn(), stop: vi.fn() }),
     }));
     vi.doMock('@/ui/useTheme', () => ({ useTheme: () => ['light', vi.fn()] }));
 

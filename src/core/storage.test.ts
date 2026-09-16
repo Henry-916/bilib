@@ -12,6 +12,7 @@ import {
   transcriptKey,
   isValidTranscript,
   isValidCue,
+  isValidAsrLanguage,
   SETTINGS_SCHEMA_VERSION,
   MAX_CACHED_TRANSCRIPTS,
   type SettingsRecord,
@@ -87,20 +88,276 @@ describe('storage settings migration and update', () => {
     expect(migrated.quickPrompts.length).toBeGreaterThan(0);
   });
 
-  it('defaults the ASR language to auto for settings saved before it existed', () => {
+  it('migrates realistic legacy v1 OpenAI ASR settings to disabled Bailian defaults with durable writeback', async () => {
+    mockStore['settings'] = {
+      schemaVersion: 1,
+      providers: [
+        {
+          id: 'p1',
+          name: 'OpenAI',
+          baseURL: 'https://api.openai.com/v1',
+          apiKey: 'sk-legacy-openai-key',
+          model: 'gpt-4o',
+        },
+      ],
+      activeProviderId: 'p1',
+      asr: {
+        enabled: true,
+        baseURL: 'https://api.openai.com/v1',
+        apiKey: 'sk-legacy-whisper-key',
+        model: 'whisper-1',
+        language: 'en',
+      },
+      language: 'zh-CN',
+      chat: { saveHistory: true, autoTitle: false },
+      subtitle: { bilingual: true, targetLang: 'zh-CN', fontSize: 'base' },
+      export: { defaultFormat: 'srt', includeTimestamps: true },
+      knowledgeBase: { autoIndex: true },
+    };
+
+    const loaded = await getSettings();
+
+    // Migrated ASR settings: disabled, cleared credentials, default Bailian model, language retained
+    expect(loaded.asr.enabled).toBe(false);
+    expect(loaded.asr.baseURL).toBe('');
+    expect(loaded.asr.apiKey).toBe('');
+    expect(loaded.asr.model).toBe('qwen-audio-3.0-asr-flash');
+    expect(loaded.asr.language).toBe('en');
+
+    // Other settings preserved
+    expect(loaded.providers).toHaveLength(1);
+    expect(loaded.providers[0]?.apiKey).toBe('sk-legacy-openai-key');
+    expect(loaded.activeProviderId).toBe('p1');
+    expect(loaded.chat.autoTitle).toBe(false);
+    expect(loaded.subtitle.fontSize).toBe('base');
+    expect(loaded.export.defaultFormat).toBe('srt');
+    expect(loaded.knowledgeBase.autoIndex).toBe(true);
+
+    // Durable writeback check
+    const storedDurable = mockStore['settings'] as SettingsRecord;
+    expect(storedDurable.schemaVersion).toBe(SETTINGS_SCHEMA_VERSION);
+    expect(storedDurable.asr.enabled).toBe(false);
+    expect(storedDurable.asr.baseURL).toBe('');
+    expect(storedDurable.asr.apiKey).toBe('');
+    expect(storedDurable.asr.model).toBe('qwen-audio-3.0-asr-flash');
+    expect(storedDurable.asr.language).toBe('en');
+    expect(storedDurable.providers).toHaveLength(1);
+  });
+
+  it('resets legacy unversioned Whisper settings to disabled Bailian defaults with auto language when language was absent', () => {
     const legacy: Partial<SettingsRecord> = {
       asr: {
         enabled: true,
-        baseURL: 'https://api.example/v1',
-        apiKey: 'k',
+        baseURL: 'https://api.openai.com/v1',
+        apiKey: 'sk-legacy-key',
         model: 'whisper-1',
       } as Settings['asr'],
     };
 
     const migrated = migrateSettings(legacy);
+    expect(migrated.schemaVersion).toBe(SETTINGS_SCHEMA_VERSION);
+    expect(migrated.asr.enabled).toBe(false);
+    expect(migrated.asr.baseURL).toBe('');
+    expect(migrated.asr.apiKey).toBe('');
+    expect(migrated.asr.model).toBe('qwen-audio-3.0-asr-flash');
     expect(migrated.asr.language).toBe('auto');
+  });
+
+  it('provides Alibaba Cloud Bailian Qwen Audio as default ASR model with auto language', () => {
+    expect(DEFAULT_SETTINGS.asr.model).toBe('qwen-audio-3.0-asr-flash');
+    expect(DEFAULT_SETTINGS.asr.language).toBe('auto');
+    expect(DEFAULT_SETTINGS.asr.enabled).toBe(false);
+    expect(DEFAULT_SETTINGS.asr.baseURL).toBe('');
+    expect(DEFAULT_SETTINGS.asr.apiKey).toBe('');
+
+    const fromUndefined = migrateSettings(undefined);
+    expect(fromUndefined.asr.model).toBe('qwen-audio-3.0-asr-flash');
+    expect(fromUndefined.asr.language).toBe('auto');
+    expect(fromUndefined.schemaVersion).toBe(SETTINGS_SCHEMA_VERSION);
+
+    const fromEmpty = migrateSettings({});
+    expect(fromEmpty.asr.model).toBe('qwen-audio-3.0-asr-flash');
+    expect(fromEmpty.asr.language).toBe('auto');
+    expect(fromEmpty.schemaVersion).toBe(SETTINGS_SCHEMA_VERSION);
+  });
+
+  it('handles legacy records with missing or partial asr fields safely', () => {
+    const withoutAsr: Partial<SettingsRecord> = {
+      providers: [],
+    };
+    const migratedWithoutAsr = migrateSettings(withoutAsr);
+    expect(migratedWithoutAsr.asr.model).toBe('qwen-audio-3.0-asr-flash');
+    expect(migratedWithoutAsr.asr.language).toBe('auto');
+    expect(migratedWithoutAsr.asr.enabled).toBe(false);
+    expect(migratedWithoutAsr.asr.baseURL).toBe('');
+    expect(migratedWithoutAsr.asr.apiKey).toBe('');
+
+    const legacyPartial: Partial<SettingsRecord> = {
+      schemaVersion: 1,
+      asr: {
+        enabled: true,
+        baseURL: 'https://api.openai.com/v1',
+        apiKey: 'sk-old-key',
+      } as Settings['asr'],
+    };
+    const migratedPartial = migrateSettings(legacyPartial);
+    expect(migratedPartial.asr.model).toBe('qwen-audio-3.0-asr-flash');
+    expect(migratedPartial.asr.language).toBe('auto');
+    expect(migratedPartial.asr.baseURL).toBe('');
+    expect(migratedPartial.asr.apiKey).toBe('');
+    expect(migratedPartial.asr.enabled).toBe(false);
+  });
+
+  it('preserves user-provided Bailian config in current schema, including partial fields and custom models', () => {
+    const currentWithExplicitModel: Partial<SettingsRecord> = {
+      schemaVersion: SETTINGS_SCHEMA_VERSION,
+      asr: {
+        enabled: true,
+        baseURL: 'https://dashscope.aliyuncs.com',
+        apiKey: 'sk-bailian',
+        model: 'custom-bailian-asr',
+        language: 'zh',
+      },
+    };
+    const migrated = migrateSettings(currentWithExplicitModel);
+    expect(migrated.asr.model).toBe('custom-bailian-asr');
+    expect(migrated.asr.language).toBe('zh');
+    expect(migrated.asr.baseURL).toBe('https://dashscope.aliyuncs.com');
+    expect(migrated.asr.apiKey).toBe('sk-bailian');
     expect(migrated.asr.enabled).toBe(true);
-    expect(migrated.asr.model).toBe('whisper-1');
+
+    const currentPartial: Partial<SettingsRecord> = {
+      schemaVersion: SETTINGS_SCHEMA_VERSION,
+      asr: {
+        enabled: true,
+        apiKey: 'sk-user-partial',
+      } as Settings['asr'],
+    };
+    const migratedPartial = migrateSettings(currentPartial);
+    expect(migratedPartial.asr.model).toBe('qwen-audio-3.0-asr-flash');
+    expect(migratedPartial.asr.language).toBe('auto');
+    expect(migratedPartial.asr.baseURL).toBe('');
+    expect(migratedPartial.asr.apiKey).toBe('sk-user-partial');
+    expect(migratedPartial.asr.enabled).toBe(true);
+  });
+
+  it('never preserves whisper-large-v3 or old OpenAI config from legacy schema versions', () => {
+    const legacyWithWhisper: Partial<SettingsRecord> = {
+      schemaVersion: 1,
+      asr: {
+        enabled: true,
+        baseURL: 'https://api.openai.com/v1',
+        apiKey: 'sk-bailian',
+        model: 'whisper-large-v3',
+        language: 'en',
+      },
+    };
+    const migrated = migrateSettings(legacyWithWhisper);
+    expect(migrated.schemaVersion).toBe(SETTINGS_SCHEMA_VERSION);
+    expect(migrated.asr.model).toBe('qwen-audio-3.0-asr-flash');
+    expect(migrated.asr.language).toBe('en');
+    expect(migrated.asr.baseURL).toBe('');
+    expect(migrated.asr.apiKey).toBe('');
+    expect(migrated.asr.enabled).toBe(false);
+  });
+
+  it('safely normalizes unsupported or undefined language to auto across schema versions', () => {
+    // Legacy with unsupported language string (e.g. 'fr')
+    const legacyUnsupported = migrateSettings({
+      schemaVersion: 1,
+      asr: { language: 'fr' as any } as any,
+    });
+    expect(legacyUnsupported.asr.language).toBe('auto');
+
+    // Legacy with undefined language
+    const legacyUndefined = migrateSettings({
+      schemaVersion: 1,
+      asr: { language: undefined } as any,
+    });
+    expect(legacyUndefined.asr.language).toBe('auto');
+
+    // Current schema with unsupported language
+    const currentUnsupported = migrateSettings({
+      schemaVersion: SETTINGS_SCHEMA_VERSION,
+      asr: {
+        enabled: true,
+        apiKey: 'sk-test',
+        language: 'es' as any,
+      } as any,
+    });
+    expect(currentUnsupported.asr.language).toBe('auto');
+    expect(currentUnsupported.asr.apiKey).toBe('sk-test');
+
+    // Valid languages ('auto', 'zh', 'en') preserved in legacy and current
+    const legacyZh = migrateSettings({ schemaVersion: 1, asr: { language: 'zh' } as any });
+    expect(legacyZh.asr.language).toBe('zh');
+
+    const currentEn = migrateSettings({
+      schemaVersion: SETTINGS_SCHEMA_VERSION,
+      asr: { language: 'en' } as any,
+    });
+    expect(currentEn.asr.language).toBe('en');
+  });
+
+  it('isValidAsrLanguage correctly recognizes auto, zh, en and rejects other values', () => {
+    expect(isValidAsrLanguage('auto')).toBe(true);
+    expect(isValidAsrLanguage('zh')).toBe(true);
+    expect(isValidAsrLanguage('en')).toBe(true);
+    expect(isValidAsrLanguage('fr')).toBe(false);
+    expect(isValidAsrLanguage('')).toBe(false);
+    expect(isValidAsrLanguage(undefined)).toBe(false);
+    expect(isValidAsrLanguage(null)).toBe(false);
+    expect(isValidAsrLanguage(123)).toBe(false);
+  });
+
+  it('retains Bailian default model and safe languages across partial patches without affecting Knowledge or Project settings', async () => {
+    await setSettings({
+      ...DEFAULT_SETTINGS,
+      knowledgeBase: { autoIndex: true },
+    });
+
+    const patch1 = await updateSettings({
+      asr: {
+        enabled: true,
+        baseURL: 'https://dashscope.aliyuncs.com',
+        apiKey: 'sk-dashscope-123',
+      },
+    });
+    expect(patch1.asr.enabled).toBe(true);
+    expect(patch1.asr.baseURL).toBe('https://dashscope.aliyuncs.com');
+    expect(patch1.asr.apiKey).toBe('sk-dashscope-123');
+    expect(patch1.asr.model).toBe('qwen-audio-3.0-asr-flash');
+    expect(patch1.asr.language).toBe('auto');
+    expect(patch1.knowledgeBase.autoIndex).toBe(true);
+
+    const patch2 = await updateSettings({
+      asr: { language: 'zh' },
+    });
+    expect(patch2.asr.language).toBe('zh');
+    expect(patch2.asr.model).toBe('qwen-audio-3.0-asr-flash');
+    expect(patch2.asr.baseURL).toBe('https://dashscope.aliyuncs.com');
+    expect(patch2.knowledgeBase.autoIndex).toBe(true);
+
+    const patch3 = await updateSettings({
+      asr: { language: 'en' },
+    });
+    expect(patch3.asr.language).toBe('en');
+    expect(patch3.asr.model).toBe('qwen-audio-3.0-asr-flash');
+    expect(patch3.knowledgeBase.autoIndex).toBe(true);
+
+    const patch4 = await updateSettings({
+      asr: { model: 'qwen-audio-turbo' },
+    });
+    expect(patch4.asr.model).toBe('qwen-audio-turbo');
+    expect(patch4.asr.language).toBe('en');
+    expect(patch4.knowledgeBase.autoIndex).toBe(true);
+
+    const patch5 = await updateSettings({
+      asr: { language: 'auto' },
+    });
+    expect(patch5.asr.language).toBe('auto');
+    expect(patch5.asr.model).toBe('qwen-audio-turbo');
+    expect(patch5.knowledgeBase.autoIndex).toBe(true);
   });
 
   it('getSettings auto-migrates and writes back if unversioned', async () => {

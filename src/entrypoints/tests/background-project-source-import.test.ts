@@ -17,7 +17,13 @@ import {
   saveTranscriptToDB,
 } from '@/core/repositories/transcripts';
 import * as knowledgeRepo from '@/core/repositories/knowledge';
-import { getKnowledgeDocument } from '@/core/repositories/knowledge';
+import {
+  getKnowledgeChunkInScope,
+  getKnowledgeChunkWithReferenceInScope,
+  getKnowledgeDocument,
+  searchKnowledge,
+} from '@/core/repositories/knowledge';
+import { getReferenceNavigationUrl } from '@/core/references';
 import { saveTranscript } from '@/core/storage';
 import * as asrSession from '@/asr/session';
 import * as bilibiliAdapter from '@/capture/adapters/bilibili';
@@ -991,6 +997,217 @@ describe('Tabless Exact-Project Bilibili Per-Source Import Contract', () => {
       expect(res.ok).toBe(true);
       expect(res.transcript?.vid).toBe('tab-video-1');
       expect(mockCapture).toHaveBeenCalledWith(1, expect.anything(), 'zh-CN');
+    });
+  });
+
+  describe('P8 Bilibili evidence lane: cross-P trusted citations and failure isolation', () => {
+    it('imports multi-part Bilibili sources into one project, verifies persisted records, proves distinct cross-P citation identities survive scoped search/reads, and isolates failed parts', async () => {
+      // 1. Setup one project with at least P1 and P2 memberships (and P3 for failure isolation)
+      const bvid = 'BV1evidence8lane';
+      const project = await createProject('Evidence Lane Multi-Part Project');
+
+      const sourceP1 = await addVideoToProject(project.id, {
+        video: { tid: 'bilibili', vid: bvid },
+        title: 'Bilibili Architecture - Part 1: Core Consensus',
+        url: `https://www.bilibili.com/video/${bvid}`,
+      });
+
+      const sourceP2 = await addVideoToProject(project.id, {
+        video: { tid: 'bilibili', vid: `${bvid}_2` },
+        title: 'Bilibili Architecture - Part 2: Replicated Storage',
+        url: `https://www.bilibili.com/video/${bvid}?p=2`,
+      });
+
+      const sourceP3 = await addVideoToProject(project.id, {
+        video: { tid: 'bilibili', vid: `${bvid}_3` },
+        title: 'Bilibili Architecture - Part 3: Appendix Notes',
+        url: `https://www.bilibili.com/video/${bvid}?p=3`,
+      });
+
+      // 2. Controlled adapter data for P1, P2 (success) and P3 (failure: no subtitles)
+      const fetchMetaSpy = vi.spyOn(bilibiliAdapter, 'fetchMeta').mockImplementation(async (url) => {
+        if (url.includes('?p=2')) {
+          return {
+            aid: 8881,
+            cid: 8882,
+            title: 'Bilibili Architecture - Part 2: Replicated Storage',
+            page: 2,
+            subtitles: [{ lan: 'zh-CN', lan_doc: '中文', subtitle_url: '//example.com/p2.json' }],
+            needLogin: false,
+          };
+        }
+        if (url.includes('?p=3')) {
+          return {
+            aid: 8881,
+            cid: 8883,
+            title: 'Bilibili Architecture - Part 3: Appendix Notes',
+            page: 3,
+            subtitles: [],
+            needLogin: false,
+          };
+        }
+        return {
+          aid: 8881,
+          cid: 8881,
+          title: 'Bilibili Architecture - Part 1: Core Consensus',
+          page: 1,
+          subtitles: [{ lan: 'zh-CN', lan_doc: '中文', subtitle_url: '//example.com/p1.json' }],
+          needLogin: false,
+        };
+      });
+
+      const fetchSubtitleSpy = vi.spyOn(bilibiliAdapter, 'fetchSubtitle').mockImplementation(async (sub) => {
+        if (sub.subtitle_url.includes('p2.json')) {
+          return [
+            { idx: 0, fromMs: 45800, toMs: 52300, content: '第二部分讲解分布式存储架构与高可用保障' },
+          ];
+        }
+        return [
+          { idx: 0, fromMs: 10200, toMs: 16500, content: '第一部分讲解分布式共识架构与证据链设计' },
+        ];
+      });
+
+      // 3. Invoke IMPORT_PROJECT_SOURCE background handler for all sources
+      const [resP1, resP2, resP3] = await Promise.all([
+        handleMessage(
+          {
+            type: 'IMPORT_PROJECT_SOURCE',
+            operationId: 'op-evidence-p1',
+            projectId: project.id,
+            sourceId: sourceP1.id,
+          },
+          extensionSender,
+        ) as Promise<{ ok: boolean; status?: string; video?: VideoRef }>,
+        handleMessage(
+          {
+            type: 'IMPORT_PROJECT_SOURCE',
+            operationId: 'op-evidence-p2',
+            projectId: project.id,
+            sourceId: sourceP2.id,
+          },
+          extensionSender,
+        ) as Promise<{ ok: boolean; status?: string; video?: VideoRef }>,
+        handleMessage(
+          {
+            type: 'IMPORT_PROJECT_SOURCE',
+            operationId: 'op-evidence-p3',
+            projectId: project.id,
+            sourceId: sourceP3.id,
+          },
+          extensionSender,
+        ) as Promise<{ ok: boolean; reason?: string }>,
+      ]);
+
+      // Assert handler responses
+      expect(resP1.ok).toBe(true);
+      expect(resP1.status).toBe('indexed');
+      expect(resP1.video).toEqual({ tid: 'bilibili', vid: bvid });
+
+      expect(resP2.ok).toBe(true);
+      expect(resP2.status).toBe('indexed');
+      expect(resP2.video).toEqual({ tid: 'bilibili', vid: `${bvid}_2` });
+
+      expect(resP3.ok).toBe(false);
+      expect(resP3.reason).toBe('no-subtitles');
+
+      expect(fetchMetaSpy).toHaveBeenCalledTimes(3);
+      expect(fetchSubtitleSpy).toHaveBeenCalledTimes(2);
+
+      // 4. Verify persisted transcripts in DB
+      const transcriptP1 = await loadTranscriptFromDB({ tid: 'bilibili', vid: bvid });
+      expect(transcriptP1).not.toBeNull();
+      expect(transcriptP1?.vid).toBe(bvid);
+      expect(transcriptP1?.cues).toHaveLength(1);
+      expect(transcriptP1?.cues[0]?.content).toContain('第一部分讲解分布式共识架构');
+
+      const transcriptP2 = await loadTranscriptFromDB({ tid: 'bilibili', vid: `${bvid}_2` });
+      expect(transcriptP2).not.toBeNull();
+      expect(transcriptP2?.vid).toBe(`${bvid}_2`);
+      expect(transcriptP2?.cues).toHaveLength(1);
+      expect(transcriptP2?.cues[0]?.content).toContain('第二部分讲解分布式存储架构');
+
+      const transcriptP3 = await loadTranscriptFromDB({ tid: 'bilibili', vid: `${bvid}_3` });
+      expect(transcriptP3).toBeNull();
+
+      // 5. Verify source-owned Knowledge records in DB
+      const docP1 = await getKnowledgeDocument(`doc_bilibili:${bvid}`);
+      expect(docP1).not.toBeNull();
+      expect(docP1?.sourceId).toBe(sourceP1.id);
+      expect(docP1?.videoKey).toBe(`bilibili:${bvid}`);
+      expect(docP1?.status).toBe('indexed');
+
+      const docP2 = await getKnowledgeDocument(`doc_bilibili:${bvid}_2`);
+      expect(docP2).not.toBeNull();
+      expect(docP2?.sourceId).toBe(sourceP2.id);
+      expect(docP2?.videoKey).toBe(`bilibili:${bvid}_2`);
+      expect(docP2?.status).toBe('indexed');
+
+      const docP3 = await getKnowledgeDocument(`doc_bilibili:${bvid}_3`);
+      expect(docP3).toBeNull();
+
+      // 6. Real repository scoped search against this Project
+      const hits = await searchKnowledge('分布式架构', { projectIds: [project.id] }, 10);
+      expect(hits).toHaveLength(2);
+
+      const hitP1 = hits.find((h) => h.source.id === sourceP1.id);
+      const hitP2 = hits.find((h) => h.source.id === sourceP2.id);
+      expect(hitP1).toBeDefined();
+      expect(hitP2).toBeDefined();
+
+      // Failure isolation in search: P3 has no hits
+      expect(hits.some((h) => h.source.id === sourceP3.id)).toBe(false);
+
+      // 7. Scoped chunk read & reference construction
+      const scopedP1Chunk = await getKnowledgeChunkInScope(hitP1!.chunk.id, { projectIds: [project.id] });
+      expect(scopedP1Chunk).not.toBeNull();
+      expect(scopedP1Chunk?.sourceId).toBe(sourceP1.id);
+
+      const scopedP2Chunk = await getKnowledgeChunkInScope(hitP2!.chunk.id, { projectIds: [project.id] });
+      expect(scopedP2Chunk).not.toBeNull();
+      expect(scopedP2Chunk?.sourceId).toBe(sourceP2.id);
+
+      const scopedWithRefP1 = await getKnowledgeChunkWithReferenceInScope(hitP1!.chunk.id, { projectIds: [project.id] });
+      expect(scopedWithRefP1).not.toBeNull();
+      expect(scopedWithRefP1?.reference.sourceId).toBe(sourceP1.id);
+      expect(scopedWithRefP1?.reference.projectId).toBe(project.id);
+
+      const scopedWithRefP2 = await getKnowledgeChunkWithReferenceInScope(hitP2!.chunk.id, { projectIds: [project.id] });
+      expect(scopedWithRefP2).not.toBeNull();
+      expect(scopedWithRefP2?.reference.sourceId).toBe(sourceP2.id);
+      expect(scopedWithRefP2?.reference.projectId).toBe(project.id);
+
+      // Failure isolation in scoped read: nonexistent P3 chunk in scope is null
+      expect(await getKnowledgeChunkInScope(`doc_bilibili:${bvid}_3_chunk_0`, { projectIds: [project.id] })).toBeNull();
+      expect(await getKnowledgeChunkWithReferenceInScope(`doc_bilibili:${bvid}_3_chunk_0`, { projectIds: [project.id] })).toBeNull();
+
+      // 8. Assert cross-P trusted citation behavior:
+      // (a) Distinct source identities
+      expect(hitP1!.reference.sourceId).toBe(sourceP1.id);
+      expect(hitP2!.reference.sourceId).toBe(sourceP2.id);
+      expect(hitP1!.reference.sourceId).not.toBe(hitP2!.reference.sourceId);
+
+      // (b) Distinct video identities
+      expect(hitP1!.reference.video).toEqual({ tid: 'bilibili', vid: bvid });
+      expect(hitP2!.reference.video).toEqual({ tid: 'bilibili', vid: `${bvid}_2` });
+      expect(hitP1!.reference.video).not.toEqual(hitP2!.reference.video);
+
+      // (c) Canonical P2 ?p=2&t=<floor seconds> URL and correct timestamp
+      const p2FloorSeconds = Math.floor(hitP2!.reference.fromMs / 1000);
+      expect(p2FloorSeconds).toBe(45);
+      const navUrlP2 = getReferenceNavigationUrl(hitP2!.reference);
+      expect(navUrlP2).toBe(`https://www.bilibili.com/video/${bvid}?p=2&t=45`);
+      expect(getReferenceNavigationUrl(scopedWithRefP2!.reference)).toBe(`https://www.bilibili.com/video/${bvid}?p=2&t=45`);
+
+      // (d) Canonical P1 identity and URL with timestamp
+      const p1FloorSeconds = Math.floor(hitP1!.reference.fromMs / 1000);
+      expect(p1FloorSeconds).toBe(10);
+      const navUrlP1 = getReferenceNavigationUrl(hitP1!.reference);
+      expect(navUrlP1).toBe(`https://www.bilibili.com/video/${bvid}?p=1&t=10`);
+      expect(getReferenceNavigationUrl(scopedWithRefP1!.reference)).toBe(`https://www.bilibili.com/video/${bvid}?p=1&t=10`);
+
+      // (e) Raw reference URLs preserved without accidental mutation
+      expect(hitP1!.reference.url).toBe(`https://www.bilibili.com/video/${bvid}`);
+      expect(hitP2!.reference.url).toBe(`https://www.bilibili.com/video/${bvid}?p=2`);
     });
   });
 });

@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, type Settings, type SettingsPatch } from './messaging';
+import { DEFAULT_SETTINGS, type AsrSettings, type Settings, type SettingsPatch } from './messaging';
 import {
   videoKey,
   type Cue,
@@ -21,7 +21,17 @@ const TRANSCRIPT_PREFIX = 'transcript:';
 const VIDEO_PREFIX = 'video:';
 const INDEX_KEY = 'transcript-index';
 
-export const SETTINGS_SCHEMA_VERSION = 1;
+export const SETTINGS_SCHEMA_VERSION = 2;
+
+export const VALID_ASR_LANGUAGES: ReadonlySet<string> = new Set<AsrSettings['language']>([
+  'auto',
+  'zh',
+  'en',
+]);
+
+export function isValidAsrLanguage(val: unknown): val is AsrSettings['language'] {
+  return typeof val === 'string' && VALID_ASR_LANGUAGES.has(val as AsrSettings['language']);
+}
 
 export interface SettingsRecord extends Settings {
   schemaVersion: number;
@@ -62,30 +72,6 @@ function enqueueTranscript<T>(task: () => Promise<T>): Promise<T> {
 
 /* ----------------------------------------------------------- Settings */
 
-/**
- * Merge a stored settings record with every current default. This is kept as
- * a pure function so migrations can be tested without a browser.
- */
-export function migrateSettings(stored: Partial<SettingsRecord> | undefined): SettingsRecord {
-  return {
-    ...DEFAULT_SETTINGS,
-    ...stored,
-    asr: { ...DEFAULT_SETTINGS.asr, ...stored?.asr },
-    chat: { ...DEFAULT_SETTINGS.chat, ...stored?.chat },
-    subtitle: { ...DEFAULT_SETTINGS.subtitle, ...stored?.subtitle },
-    export: { ...DEFAULT_SETTINGS.export, ...stored?.export },
-    knowledgeBase: { ...DEFAULT_SETTINGS.knowledgeBase, ...stored?.knowledgeBase },
-    providers: stored?.providers ?? DEFAULT_SETTINGS.providers,
-    extraSites: stored?.extraSites ?? DEFAULT_SETTINGS.extraSites,
-    mcpServers: stored?.mcpServers ?? DEFAULT_SETTINGS.mcpServers,
-    quickPrompts:
-      stored?.quickPrompts && stored.quickPrompts.length > 0
-        ? stored.quickPrompts
-        : DEFAULT_SETTINGS.quickPrompts,
-    schemaVersion: SETTINGS_SCHEMA_VERSION,
-  };
-}
-
 function cleanDefined<T extends object>(obj?: T): Partial<T> {
   if (!obj) return {};
   const res: Record<string, unknown> = {};
@@ -95,6 +81,60 @@ function cleanDefined<T extends object>(obj?: T): Partial<T> {
     }
   }
   return res as Partial<T>;
+}
+
+/**
+ * Merge a stored settings record with every current default. This is kept as
+ * a pure function so migrations can be tested without a browser.
+ */
+export function migrateSettings(stored: Partial<SettingsRecord> | undefined): SettingsRecord {
+  const isCurrentSchema =
+    typeof stored?.schemaVersion === 'number' && stored.schemaVersion >= SETTINGS_SCHEMA_VERSION;
+
+  const asr: AsrSettings = isCurrentSchema
+    ? (() => {
+        const cleaned = cleanDefined(stored?.asr);
+        const language = isValidAsrLanguage(cleaned.language)
+          ? cleaned.language
+          : DEFAULT_SETTINGS.asr.language;
+        return {
+          ...DEFAULT_SETTINGS.asr,
+          ...cleaned,
+          language,
+        };
+      })()
+    : (() => {
+        const legacyLang = stored?.asr?.language;
+        const language = isValidAsrLanguage(legacyLang)
+          ? legacyLang
+          : DEFAULT_SETTINGS.asr.language;
+        return {
+          ...DEFAULT_SETTINGS.asr,
+          enabled: false,
+          baseURL: '',
+          apiKey: '',
+          model: DEFAULT_SETTINGS.asr.model,
+          language,
+        };
+      })();
+
+  return {
+    ...DEFAULT_SETTINGS,
+    ...stored,
+    asr,
+    chat: { ...DEFAULT_SETTINGS.chat, ...cleanDefined(stored?.chat) },
+    subtitle: { ...DEFAULT_SETTINGS.subtitle, ...cleanDefined(stored?.subtitle) },
+    export: { ...DEFAULT_SETTINGS.export, ...cleanDefined(stored?.export) },
+    knowledgeBase: { ...DEFAULT_SETTINGS.knowledgeBase, ...cleanDefined(stored?.knowledgeBase) },
+    providers: stored?.providers ?? DEFAULT_SETTINGS.providers,
+    extraSites: stored?.extraSites ?? DEFAULT_SETTINGS.extraSites,
+    mcpServers: stored?.mcpServers ?? DEFAULT_SETTINGS.mcpServers,
+    quickPrompts:
+      stored?.quickPrompts && stored.quickPrompts.length > 0
+        ? stored.quickPrompts
+        : DEFAULT_SETTINGS.quickPrompts,
+    schemaVersion: SETTINGS_SCHEMA_VERSION,
+  };
 }
 
 function applySettingsPatch(current: SettingsRecord, patch: SettingsPatch): SettingsRecord {
@@ -112,7 +152,14 @@ function applySettingsPatch(current: SettingsRecord, patch: SettingsPatch): Sett
   if (patch.extraSites !== undefined) next.extraSites = patch.extraSites;
   if (patch.quickPrompts !== undefined) next.quickPrompts = patch.quickPrompts;
 
-  if (patch.asr) next.asr = { ...current.asr, ...cleanDefined(patch.asr) };
+  if (patch.asr) {
+    const cleaned = cleanDefined(patch.asr);
+    const patchedLanguage =
+      cleaned.language !== undefined
+        ? (isValidAsrLanguage(cleaned.language) ? cleaned.language : DEFAULT_SETTINGS.asr.language)
+        : current.asr.language;
+    next.asr = { ...current.asr, ...cleaned, language: patchedLanguage };
+  }
   if (patch.chat) next.chat = { ...current.chat, ...cleanDefined(patch.chat) };
   if (patch.subtitle) next.subtitle = { ...current.subtitle, ...cleanDefined(patch.subtitle) };
   if (patch.export) next.export = { ...current.export, ...cleanDefined(patch.export) };
@@ -149,8 +196,15 @@ export async function updateSettings(patch: SettingsPatch): Promise<Settings> {
 
 export async function setSettings(settings: Settings): Promise<void> {
   return enqueueSettings(async () => {
+    const language = isValidAsrLanguage(settings.asr?.language)
+      ? settings.asr.language
+      : DEFAULT_SETTINGS.asr.language;
     const record: SettingsRecord = {
       ...settings,
+      asr: {
+        ...settings.asr,
+        language,
+      },
       schemaVersion: SETTINGS_SCHEMA_VERSION,
     };
     await chrome.storage.local.set({ [SETTINGS_KEY]: record });

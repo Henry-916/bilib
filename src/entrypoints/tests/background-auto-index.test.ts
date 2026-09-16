@@ -1,14 +1,26 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AsrPortCommand, AsrPortEvent, PageVideo, Project, Settings, Source } from '@/core/messaging';
+import {
+  DEFAULT_SETTINGS,
+  type AsrPortCommand,
+  type AsrPortEvent,
+  type AutoIndexStatus,
+  type PageVideo,
+  type Project,
+  type Settings,
+  type Source,
+} from '@/core/messaging';
+import type { MessageReference } from '@/core/references';
 import type { Transcript } from '@/core/transcript';
 import * as knowledgeRepo from '@/core/repositories/knowledge';
 import * as transcriptsRepo from '@/core/repositories/transcripts';
 import {
   clearKnowledgeBase,
+  getKnowledgeChunkWithReferenceInScope,
   getKnowledgeDocument,
   searchKnowledge,
   searchKnowledgeChunks,
+  type KnowledgeDocument,
 } from '@/core/repositories/knowledge';
 import {
   clearTranscriptsFromDB,
@@ -26,6 +38,7 @@ import {
 } from '@/core/storage';
 import { createProject, getProject } from '@/core/repositories/projects';
 import { addVideoToProject, listProjectSources } from '@/core/repositories/sources';
+import { runToolWithReferences } from '@/llm/tools';
 
 const mockCapture = vi.fn();
 vi.mock('@/capture', () => ({
@@ -50,6 +63,8 @@ vi.stubGlobal('defineBackground', (entrypoint: unknown) => entrypoint);
 const {
   handleMessage,
   attachAsrPort,
+  handleAsrActionClick,
+  resetArmedStateForTesting,
   clearStorageData,
   getAutoIndexStatus,
   waitForPendingAutoIndex,
@@ -91,6 +106,14 @@ describe('Headless Auto-Index (Stage C)', () => {
         onConnect: { addListener: vi.fn() },
         getURL: vi.fn((p: string) => `chrome-extension://test-vsub-agent/${p}`),
       },
+      sidePanel: {
+        open: vi.fn().mockResolvedValue(undefined),
+        setPanelBehavior: vi.fn().mockResolvedValue(undefined),
+      },
+      action: {
+        onClicked: { addListener: vi.fn() },
+        setBadgeText: vi.fn().mockResolvedValue(undefined),
+      },
       storage: {
         local: {
           get: vi.fn(async (keys?: string | string[] | null) => {
@@ -125,8 +148,12 @@ describe('Headless Auto-Index (Stage C)', () => {
           }
           return null;
         }),
-        get: vi.fn().mockResolvedValue({ id: 1, windowId: 1 }),
-        query: vi.fn().mockResolvedValue([{ id: 1 }]),
+        get: vi.fn().mockImplementation(async (tabId: number) => ({
+          id: tabId,
+          windowId: 1,
+          active: true,
+        })),
+        query: vi.fn().mockResolvedValue([{ id: 1, windowId: 1, active: true }]),
       },
       scripting: {
         getRegisteredContentScripts: vi.fn().mockResolvedValue([]),
@@ -140,6 +167,7 @@ describe('Headless Auto-Index (Stage C)', () => {
     let messageListener: ((cmd: AsrPortCommand) => void) | null = null;
     let disconnectListener: (() => void) | null = null;
     const postedMessages: AsrPortEvent[] = [];
+    const messageWaiters: Array<(msg: AsrPortEvent) => void> = [];
 
     const port = {
       name: 'vsub-agent:asr',
@@ -155,14 +183,36 @@ describe('Headless Auto-Index (Stage C)', () => {
       },
       postMessage: vi.fn((msg: AsrPortEvent) => {
         postedMessages.push(msg);
+        for (const waiter of [...messageWaiters]) {
+          waiter(msg);
+        }
       }),
     } as unknown as chrome.runtime.Port;
+
+    function waitForMessage(
+      predicate: (msg: AsrPortEvent) => boolean,
+      fromIndex = 0,
+    ): Promise<AsrPortEvent> {
+      const existing = postedMessages.slice(fromIndex).find(predicate);
+      if (existing) return Promise.resolve(existing);
+      return new Promise<AsrPortEvent>((resolve) => {
+        const handler = (msg: AsrPortEvent) => {
+          if (predicate(msg)) {
+            const idx = messageWaiters.indexOf(handler);
+            if (idx !== -1) messageWaiters.splice(idx, 1);
+            resolve(msg);
+          }
+        };
+        messageWaiters.push(handler);
+      });
+    }
 
     return {
       port,
       sendMessage: (cmd: AsrPortCommand) => messageListener?.(cmd),
       disconnect: () => disconnectListener?.(),
       postedMessages,
+      waitForMessage,
     };
   }
 
@@ -170,6 +220,7 @@ describe('Headless Auto-Index (Stage C)', () => {
     vi.clearAllMocks();
     setupChrome();
     resetAutoIndexStateForTesting();
+    resetArmedStateForTesting();
     await clearKnowledgeBase();
     await clearTranscriptsFromDB();
     await clearTranscriptCache({ removeVideoMetadata: true });
@@ -180,6 +231,7 @@ describe('Headless Auto-Index (Stage C)', () => {
     const current = await getSettings();
     await setSettings({
       ...current,
+      asr: { ...current.asr, enabled: true },
       knowledgeBase: { autoIndex: true },
     });
   });
@@ -645,8 +697,11 @@ describe('Headless Auto-Index (Stage C)', () => {
       attachAsrPort(fake.port);
 
       // Start ASR
+      const armedPromise = fake.waitForMessage((msg) => msg.type === 'armed');
       fake.sendMessage({ type: 'start', tabId: 1 });
-      await new Promise((r) => setTimeout(r, 10));
+      await armedPromise;
+
+      await handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
 
       expect(mockAsrStart).toHaveBeenCalledTimes(1);
 
@@ -713,8 +768,11 @@ describe('Headless Auto-Index (Stage C)', () => {
 
       attachAsrPort(fake.port);
 
+      const armedPromise = fake.waitForMessage((msg) => msg.type === 'armed');
       fake.sendMessage({ type: 'start', tabId: 1 });
-      await new Promise((r) => setTimeout(r, 10));
+      await armedPromise;
+
+      await handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
 
       // Mock indexSourceTranscript to reject
       const indexSpy = vi
@@ -772,8 +830,11 @@ describe('Headless Auto-Index (Stage C)', () => {
       const fake = createFakePort();
       attachAsrPort(fake.port);
 
+      const armedPromise = fake.waitForMessage((msg) => msg.type === 'armed');
       fake.sendMessage({ type: 'start', tabId: 1 });
-      await new Promise((r) => setTimeout(r, 10));
+      await armedPromise;
+
+      await handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
 
       const finalAsrTranscript: Transcript = {
         tid: 'youtube',
@@ -811,8 +872,13 @@ describe('Headless Auto-Index (Stage C)', () => {
       const fake = createFakePort();
       attachAsrPort(fake.port);
 
+      const armedPromise = fake.waitForMessage((msg) => msg.type === 'armed');
       fake.sendMessage({ type: 'start', tabId: 1 });
-      await new Promise((r) => setTimeout(r, 10));
+      await armedPromise;
+
+      await handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
+
+      expect(mockAsrStart).toHaveBeenCalledTimes(1);
 
       const finalAsrTranscript: Transcript = {
         tid: 'youtube',
@@ -824,8 +890,9 @@ describe('Headless Auto-Index (Stage C)', () => {
       };
 
       // Emit done from ASR session
+      const errorPromise = fake.waitForMessage((msg) => msg.type === 'error');
       asrEmitCallback({ type: 'done', transcript: finalAsrTranscript });
-      await new Promise((r) => setTimeout(r, 20));
+      await errorPromise;
 
       // MUST NOT have sent done!
       const doneEvents = fake.postedMessages.filter((e) => e.type === 'done');
@@ -847,8 +914,14 @@ describe('Headless Auto-Index (Stage C)', () => {
         },
       );
 
+      const secondArmedPromise = fake.waitForMessage(
+        (msg) => msg.type === 'armed',
+        fake.postedMessages.length,
+      );
       fake.sendMessage({ type: 'start', tabId: 1 });
-      await new Promise((r) => setTimeout(r, 10));
+      await secondArmedPromise;
+
+      await handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
 
       expect(mockAsrStart).toHaveBeenCalledTimes(2);
 
@@ -1438,6 +1511,596 @@ describe('Headless Auto-Index (Stage C)', () => {
       expect(memberSources[0]!.video?.vid).toBe('vid-p6a-create-fail');
 
       indexSpy.mockRestore();
+    });
+  });
+
+  describe('P8 Evidence Lane: YouTube Membership, Scoped Retrieval, and ASR Lifecycle', () => {
+    describe('Scenario 1: YouTube single-video Project membership and trusted citation preservation', () => {
+      it('joins YouTube video with persisted transcript into a Project, indexes source-owned Knowledge, and verifies scoped retrieval with trusted MessageReference preserving canonical identity/URL/time', async () => {
+        // 1. YouTube video definition
+        const youtubeVid = 'dQw4w9WgXcQ';
+        const youtubeUrl = `https://www.youtube.com/watch?v=${youtubeVid}`;
+        const youtubeTitle = 'Rick Astley - Never Gonna Give You Up (Official Music Video)';
+        const youtubeVideo: PageVideo = {
+          tid: 'youtube',
+          vid: youtubeVid,
+          url: youtubeUrl,
+          title: youtubeTitle,
+          durationMs: 213_000,
+          currentMs: 0,
+          paused: false,
+        };
+
+        // 2. Transcript persisted prior to project membership
+        const youtubeTranscript: Transcript = {
+          tid: 'youtube',
+          vid: youtubeVid,
+          source: 'native',
+          lang: 'en',
+          fetchedAt: 1700000000000,
+          cues: [
+            {
+              idx: 0,
+              fromMs: 18_500,
+              toMs: 24_200,
+              content: 'Never gonna give you up never gonna let you down',
+            },
+            {
+              idx: 1,
+              fromMs: 25_000,
+              toMs: 31_000,
+              content: 'Never gonna run around and desert you',
+            },
+          ],
+        };
+        await saveTranscript(youtubeTranscript);
+        await saveTranscriptToDB(youtubeTranscript);
+
+        // Verify transcript is persisted in both storage caches
+        expect(await loadTranscript('youtube', youtubeVid)).toBeDefined();
+        expect(await loadTranscriptFromDB({ tid: 'youtube', vid: youtubeVid })).toBeDefined();
+
+        // 3. Create project and join video via background ADD_VIDEO_TO_PROJECT
+        const project = await createProject('P8 YouTube Evidence Project');
+        const source = (await handleMessage(
+          {
+            type: 'ADD_VIDEO_TO_PROJECT',
+            projectId: project.id,
+            video: youtubeVideo,
+          },
+          {} as chrome.runtime.MessageSender,
+        )) as Source;
+
+        // Verify source contract & durable membership
+        expect(source).toBeDefined();
+        expect(source.id).toBe(`source:video:youtube:${youtubeVid}`);
+        expect(source.canonicalKey).toBe(`video:youtube:${youtubeVid}`);
+        expect(source.video).toEqual({ tid: 'youtube', vid: youtubeVid });
+        expect(source.title).toBe(youtubeTitle);
+        expect(source.url).toBe(youtubeUrl);
+
+        const projectMembers = await listProjectSources(project.id);
+        expect(projectMembers.some((s) => s.id === source.id)).toBe(true);
+
+        // 4. Source-owned Project Knowledge indexing assertions
+        const doc = await getKnowledgeDocument(`doc_youtube:${youtubeVid}`);
+        expect(doc).not.toBeNull();
+        expect(doc!.status).toBe('indexed');
+        expect(doc!.sourceId).toBe(source.id);
+        expect(doc!.videoKey).toBe(`youtube:${youtubeVid}`);
+        expect(doc!.title).toBe(youtubeTitle);
+        expect(doc!.cuesCount).toBe(2);
+        expect(doc!.chunksCount).toBeGreaterThan(0);
+        expect(doc!.transcriptVersion).toMatch(/^v1_en_2_/);
+
+        // GET_AUTO_INDEX_STATUS query reflects the indexed state
+        const statusRes = (await handleMessage(
+          { type: 'GET_AUTO_INDEX_STATUS', videoKey: `youtube:${youtubeVid}` },
+          {} as chrome.runtime.MessageSender,
+        )) as { ok: boolean; status: AutoIndexStatus };
+        expect(statusRes.ok).toBe(true);
+        expect(statusRes.status.status).toBe('indexed');
+        expect(statusRes.status.version).toBe(doc!.transcriptVersion);
+
+        // 5. Scoped search assertions
+        const hits = await searchKnowledge('never gonna let you down', { projectIds: [project.id] });
+        expect(hits).toHaveLength(1);
+        const hit = hits[0]!;
+
+        // Hit belongs to the source and project
+        expect(hit.source.id).toBe(source.id);
+        expect(hit.source.canonicalKey).toBe(`video:youtube:${youtubeVid}`);
+        expect(hit.projectIds).toEqual([project.id]);
+        expect(hit.chunk.sourceId).toBe(source.id);
+        expect(hit.chunk.content).toContain('never gonna let you down');
+        expect(hit.chunk.fromMs).toBe(18_500);
+        expect(hit.chunk.toMs).toBe(31_000);
+
+        // 6. Trusted MessageReference assertions (canonical YouTube identity/URL/time preserved)
+        const expectedReference: MessageReference = {
+          id: `knowledge:${hit.chunk.id}`,
+          kind: 'video',
+          sourceId: source.id,
+          video: { tid: 'youtube', vid: youtubeVid },
+          documentId: `doc_youtube:${youtubeVid}`,
+          chunkId: hit.chunk.id,
+          projectId: project.id,
+          title: youtubeTitle,
+          url: youtubeUrl,
+          fromMs: 18_500,
+          toMs: 31_000,
+        };
+        expect(hit.reference).toStrictEqual(expectedReference);
+        expect(hit.reference.video).toEqual({ tid: 'youtube', vid: youtubeVid });
+        expect(hit.reference.url).toBe(youtubeUrl);
+        expect(hit.reference.fromMs).toBe(18_500);
+        expect(hit.reference.toMs).toBe(31_000);
+        expect(hit.reference.title).toBe(youtubeTitle);
+
+        // 7. Scoped chunk read assertions
+        const chunkWithRef = await getKnowledgeChunkWithReferenceInScope(hit.chunk.id, {
+          projectIds: [project.id],
+        });
+        expect(chunkWithRef).not.toBeNull();
+        expect(chunkWithRef!.chunk.id).toBe(hit.chunk.id);
+        expect(chunkWithRef!.chunk.sourceId).toBe(source.id);
+        expect(chunkWithRef!.reference).toStrictEqual(expectedReference);
+
+        // 8. Scope isolation: unrelated project sees zero hits and cannot read chunk
+        const unrelatedProject = await createProject('Unrelated Project');
+        const outOfScopeHits = await searchKnowledge('never gonna let you down', {
+          projectIds: [unrelatedProject.id],
+        });
+        expect(outOfScopeHits).toEqual([]);
+        const outOfScopeRead = await getKnowledgeChunkWithReferenceInScope(hit.chunk.id, {
+          projectIds: [unrelatedProject.id],
+        });
+        expect(outOfScopeRead).toBeNull();
+
+        // 9. Tool execution integration: runToolWithReferences returns clean payload and trusted citation
+        const toolSearch = await runToolWithReferences(
+          'search_knowledge',
+          JSON.stringify({ query: 'never gonna let you down' }),
+          { projectIds: [project.id] },
+        );
+        expect(toolSearch.references).toEqual([expectedReference]);
+        expect(toolSearch.output).not.toContain(project.id);
+        expect(toolSearch.output).not.toContain(source.id);
+        const searchItems = JSON.parse(toolSearch.output);
+        expect(searchItems[0].chunk_id).toBe(hit.chunk.id);
+        expect(searchItems[0].video_title).toBe(youtubeTitle);
+        expect(searchItems[0].content).toContain('never gonna let you down');
+
+        const toolRead = await runToolWithReferences(
+          'get_knowledge_chunk',
+          JSON.stringify({ chunk_id: hit.chunk.id }),
+          { projectIds: [project.id] },
+        );
+        expect(toolRead.references).toEqual([expectedReference]);
+        const readItem = JSON.parse(toolRead.output);
+        expect(readItem.chunk_id).toBe(hit.chunk.id);
+        expect(readItem.content).toContain('never gonna let you down');
+
+        const toolOutOfScope = await runToolWithReferences(
+          'search_knowledge',
+          JSON.stringify({ query: 'never gonna let you down' }),
+          { projectIds: [unrelatedProject.id] },
+        );
+        expect(toolOutOfScope.references).toEqual([]);
+      });
+
+      it('joins YouTube video via CREATE_PROJECT_WITH_VIDEO with persisted transcript, creating source-owned Knowledge with trusted citation', async () => {
+        const youtubeVid = 'yt-p8-create-vid';
+        const youtubeUrl = `https://www.youtube.com/watch?v=${youtubeVid}`;
+        const youtubeTitle = 'YouTube Create Project Video';
+        const youtubeVideo: PageVideo = {
+          tid: 'youtube',
+          vid: youtubeVid,
+          url: youtubeUrl,
+          title: youtubeTitle,
+          durationMs: 90_000,
+          currentMs: 0,
+          paused: false,
+        };
+
+        const youtubeTranscript: Transcript = {
+          tid: 'youtube',
+          vid: youtubeVid,
+          source: 'native',
+          lang: 'en',
+          fetchedAt: 1000,
+          cues: [
+            {
+              idx: 0,
+              fromMs: 2000,
+              toMs: 8000,
+              content: 'Atomic clocks and precision timekeeping synchronization',
+            },
+          ],
+        };
+        await saveTranscript(youtubeTranscript);
+
+        const project = (await handleMessage(
+          {
+            type: 'CREATE_PROJECT_WITH_VIDEO',
+            name: 'P8 Create Project',
+            video: youtubeVideo,
+          },
+          {} as chrome.runtime.MessageSender,
+        )) as Project;
+
+        expect(project).toBeDefined();
+        expect(project.id).toBeDefined();
+
+        const doc = await getKnowledgeDocument(`doc_youtube:${youtubeVid}`);
+        expect(doc).not.toBeNull();
+        expect(doc!.status).toBe('indexed');
+        expect(doc!.sourceId).toBe(`source:video:youtube:${youtubeVid}`);
+
+        const hits = await searchKnowledge('Atomic clocks', { projectIds: [project.id] });
+        expect(hits).toHaveLength(1);
+        expect(hits[0]!.reference.video).toEqual({ tid: 'youtube', vid: youtubeVid });
+        expect(hits[0]!.reference.url).toBe(youtubeUrl);
+        expect(hits[0]!.reference.fromMs).toBe(2000);
+        expect(hits[0]!.reference.toMs).toBe(8000);
+        expect(hits[0]!.reference.projectId).toBe(project.id);
+      });
+    });
+
+    describe('Scenario 2: No-subtitle ASR completion path with manual indexing and citation assertions', () => {
+      it('completes ASR for member video without subtitles, does NOT auto-index under default autoIndex:false, indexes manually, and enables scoped retrieval with trusted MessageReference', async () => {
+        // Assert product default for knowledgeBase.autoIndex is false
+        expect(DEFAULT_SETTINGS.knowledgeBase.autoIndex).toBe(false);
+
+        // Reset/clear persisted settings to prove untouched default behavior under absent settings
+        await chrome.storage.local.remove('settings');
+        expect((await chrome.storage.local.get('settings'))['settings']).toBeUndefined();
+        const initialSettings = await getSettings();
+        expect(initialSettings.knowledgeBase.autoIndex).toBe(false);
+
+        // Keep persisted settings absent so background ASR queries observe absent settings
+        await chrome.storage.local.remove('settings');
+        expect((await chrome.storage.local.get('settings'))['settings']).toBeUndefined();
+
+        await setSettings({
+          ...initialSettings,
+          asr: { ...initialSettings.asr, enabled: true },
+          knowledgeBase: { autoIndex: false },
+        });
+
+        // 1. YouTube video with no subtitles
+        const asrVid = 'yt-no-sub-p8';
+        const asrUrl = `https://www.youtube.com/watch?v=${asrVid}`;
+        const asrTitle = 'No-Subtitle Tech Podcast Episode 88';
+        const asrPageVideo: PageVideo = {
+          tid: 'youtube',
+          vid: asrVid,
+          url: asrUrl,
+          title: asrTitle,
+          durationMs: 360_000,
+          currentMs: 0,
+          paused: false,
+        };
+
+        // 2. Already-member Project source before any transcript exists
+        const project = await createProject('P8 ASR Evidence Project');
+        const source = (await handleMessage(
+          {
+            type: 'ADD_VIDEO_TO_PROJECT',
+            projectId: project.id,
+            video: asrPageVideo,
+          },
+          {} as chrome.runtime.MessageSender,
+        )) as Source;
+
+        expect(source.id).toBe(`source:video:youtube:${asrVid}`);
+        const memberList = await listProjectSources(project.id);
+        expect(memberList.some((m) => m.id === source.id)).toBe(true);
+
+        // Verify no transcript or knowledge document exists yet
+        expect(await loadTranscript('youtube', asrVid)).toBeNull();
+        expect(await loadTranscriptFromDB({ tid: 'youtube', vid: asrVid })).toBeNull();
+        expect(await getKnowledgeDocument(`doc_youtube:${asrVid}`)).toBeNull();
+
+        // 3. Configure tab probe and attach ASR port
+        vi.mocked(chrome.tabs.sendMessage).mockImplementation(async (tabId: number, msg: unknown) => {
+          if (msg && typeof msg === 'object' && (msg as { type?: string }).type === 'CS_PROBE_VIDEO') {
+            if (tabId === 88) return asrPageVideo;
+            return mockPageVideo;
+          }
+          return null;
+        });
+
+        let asrEmitCallback!: (event: AsrPortEvent) => void;
+        let onAsrStartCalled!: () => void;
+        const asrStarted = new Promise<void>((resolve) => {
+          onAsrStartCalled = resolve;
+        });
+        mockAsrStart.mockImplementationOnce(
+          (_tabId: number, _page: PageVideo, _settings: unknown, emit: (e: AsrPortEvent) => void) => {
+            asrEmitCallback = emit;
+            onAsrStartCalled();
+            return Promise.resolve();
+          },
+        );
+
+        const fake = createFakePort();
+        attachAsrPort(fake.port);
+
+        // Start ASR for tab 88
+        const armedPromise = fake.waitForMessage((msg) => msg.type === 'armed');
+        fake.sendMessage({ type: 'start', tabId: 88 });
+        await armedPromise;
+
+        await handleAsrActionClick({ id: 88, windowId: 1, active: true } as chrome.tabs.Tab);
+        await asrStarted;
+        expect(mockAsrStart).toHaveBeenCalledTimes(1);
+
+        // Interim cues are not indexed
+        asrEmitCallback({
+          type: 'cues',
+          cues: [{ idx: 0, fromMs: 0, toMs: 3000, content: 'Spoken fragment' }],
+        });
+        expect(await getKnowledgeDocument(`doc_youtube:${asrVid}`)).toBeNull();
+
+        // Assert getSettings().knowledgeBase.autoIndex === false under absent persisted settings before ASR completion
+        await chrome.storage.local.remove('settings');
+        expect((await chrome.storage.local.get('settings'))['settings']).toBeUndefined();
+        const settingsBeforeCompletion = await getSettings();
+        expect(settingsBeforeCompletion.knowledgeBase.autoIndex).toBe(false);
+        await chrome.storage.local.remove('settings');
+        expect((await chrome.storage.local.get('settings'))['settings']).toBeUndefined();
+
+        // Final ASR transcript emitted with 'done'
+        const finalAsrTranscript: Transcript = {
+          tid: 'youtube',
+          vid: asrVid,
+          source: 'asr',
+          lang: 'en',
+          fetchedAt: 8000,
+          cues: [
+            {
+              idx: 0,
+              fromMs: 0,
+              toMs: 4500,
+              content: 'Welcome to this technical discussion with no pre-existing closed captions',
+            },
+            {
+              idx: 1,
+              fromMs: 4500,
+              toMs: 9800,
+              content: 'Deep dive into decentralized consensus protocol state machine replication',
+            },
+          ],
+        };
+
+        const donePromise = fake.waitForMessage((msg) => msg.type === 'done');
+        asrEmitCallback({ type: 'done', transcript: finalAsrTranscript });
+        await donePromise;
+        await waitForPendingAutoIndex(`youtube:${asrVid}`);
+
+        // Port received 'done'
+        const doneEvents = fake.postedMessages.filter((e) => e.type === 'done');
+        expect(doneEvents).toHaveLength(1);
+
+        // Transcript persisted in storage and IndexedDB
+        const inStorage = await loadTranscript('youtube', asrVid);
+        expect(inStorage).toBeDefined();
+        expect(inStorage?.source).toBe('asr');
+        expect(inStorage?.cues).toHaveLength(2);
+
+        const inDb = await loadTranscriptFromDB({ tid: 'youtube', vid: asrVid });
+        expect(inDb).toBeDefined();
+        expect(inDb?.source).toBe('asr');
+
+        // CRITICAL CONTRACT: default knowledgeBase.autoIndex is false,
+        // so ASR completion MUST NOT create a Knowledge document automatically!
+        expect(await getKnowledgeDocument(`doc_youtube:${asrVid}`)).toBeNull();
+        const idleStatus = await getAutoIndexStatus(`youtube:${asrVid}`);
+        expect(idleStatus.status).toBe('idle');
+
+        // Scoped retrieval before manual index yields nothing
+        const hitsBeforeIndex = await searchKnowledge('decentralized consensus', {
+          projectIds: [project.id],
+        });
+        expect(hitsBeforeIndex).toEqual([]);
+
+        // 4. Explicit manual Project Knowledge indexing via INDEX_TRANSCRIPT
+        const indexResult = (await handleMessage(
+          {
+            type: 'INDEX_TRANSCRIPT',
+            video: { tid: 'youtube', vid: asrVid },
+            title: asrTitle,
+            transcript: finalAsrTranscript,
+            url: asrUrl,
+          },
+          {} as chrome.runtime.MessageSender,
+        )) as { ok: boolean; document?: KnowledgeDocument };
+
+        expect(indexResult.ok).toBe(true);
+        expect(indexResult.document).toBeDefined();
+        expect(indexResult.document?.status).toBe('indexed');
+        expect(indexResult.document?.sourceId).toBe(source.id);
+        expect(indexResult.document?.videoKey).toBe(`youtube:${asrVid}`);
+        expect(indexResult.document?.cuesCount).toBe(2);
+        expect(indexResult.document?.chunksCount).toBeGreaterThan(0);
+
+        // Status registry reflects manual indexing success
+        const statusAfter = (await handleMessage(
+          { type: 'GET_AUTO_INDEX_STATUS', videoKey: `youtube:${asrVid}` },
+          {} as chrome.runtime.MessageSender,
+        )) as { ok: boolean; status: AutoIndexStatus };
+        expect(statusAfter.ok).toBe(true);
+        expect(statusAfter.status.status).toBe('indexed');
+        expect(statusAfter.status.version).toBe(indexResult.document?.transcriptVersion);
+
+        // 5. Scoped retrieval and citation assertions
+        const hits = await searchKnowledge('decentralized consensus protocol', {
+          projectIds: [project.id],
+        });
+        expect(hits).toHaveLength(1);
+        const hit = hits[0]!;
+
+        expect(hit.source.id).toBe(source.id);
+        expect(hit.source.canonicalKey).toBe(`video:youtube:${asrVid}`);
+        expect(hit.projectIds).toEqual([project.id]);
+        expect(hit.chunk.sourceId).toBe(source.id);
+        expect(hit.chunk.content).toContain('decentralized consensus protocol');
+        expect(hit.chunk.fromMs).toBe(0);
+        expect(hit.chunk.toMs).toBe(9800);
+
+        // Trusted MessageReference assertions
+        const expectedAsrReference: MessageReference = {
+          id: `knowledge:${hit.chunk.id}`,
+          kind: 'video',
+          sourceId: source.id,
+          video: { tid: 'youtube', vid: asrVid },
+          documentId: `doc_youtube:${asrVid}`,
+          chunkId: hit.chunk.id,
+          projectId: project.id,
+          title: asrTitle,
+          url: asrUrl,
+          fromMs: 0,
+          toMs: 9800,
+        };
+        expect(hit.reference).toStrictEqual(expectedAsrReference);
+        expect(hit.reference.video).toEqual({ tid: 'youtube', vid: asrVid });
+        expect(hit.reference.url).toBe(asrUrl);
+        expect(hit.reference.fromMs).toBe(0);
+        expect(hit.reference.toMs).toBe(9800);
+
+        // Scoped chunk read with reference
+        const readRecord = await getKnowledgeChunkWithReferenceInScope(hit.chunk.id, {
+          projectIds: [project.id],
+        });
+        expect(readRecord).not.toBeNull();
+        expect(readRecord!.chunk.id).toBe(hit.chunk.id);
+        expect(readRecord!.reference).toStrictEqual(expectedAsrReference);
+
+        // Scoped isolation
+        const otherProject = await createProject('Isolated Project');
+        expect(
+          await searchKnowledge('decentralized consensus', { projectIds: [otherProject.id] }),
+        ).toEqual([]);
+        expect(
+          await getKnowledgeChunkWithReferenceInScope(hit.chunk.id, { projectIds: [otherProject.id] }),
+        ).toBeNull();
+
+        // Tool-level retrieval validation
+        const toolResult = await runToolWithReferences(
+          'search_knowledge',
+          JSON.stringify({ query: 'decentralized consensus' }),
+          { projectIds: [project.id] },
+        );
+        expect(toolResult.references).toEqual([expectedAsrReference]);
+      });
+
+      it('separately asserts that when knowledgeBase.autoIndex is explicitly enabled in settings, ASR completion automatically indexes for an existing Project member source and enables immediate scoped retrieval without manual indexing', async () => {
+        // Explicitly enable autoIndex in settings
+        const current = await getSettings();
+        await setSettings({
+          ...current,
+          knowledgeBase: { autoIndex: true },
+        });
+
+        const asrVid = 'yt-asr-auto-p8';
+        const asrUrl = `https://www.youtube.com/watch?v=${asrVid}`;
+        const asrTitle = 'Auto-Indexed ASR Video';
+        const asrPageVideo: PageVideo = {
+          tid: 'youtube',
+          vid: asrVid,
+          url: asrUrl,
+          title: asrTitle,
+          durationMs: 200_000,
+          currentMs: 0,
+          paused: false,
+        };
+
+        // Existing project member source
+        const project = await createProject('P8 Auto-Index ASR Project');
+        const source = (await handleMessage(
+          {
+            type: 'ADD_VIDEO_TO_PROJECT',
+            projectId: project.id,
+            video: asrPageVideo,
+          },
+          {} as chrome.runtime.MessageSender,
+        )) as Source;
+
+        expect(source.id).toBeDefined();
+        expect(await getKnowledgeDocument(`doc_youtube:${asrVid}`)).toBeNull();
+
+        vi.mocked(chrome.tabs.sendMessage).mockImplementation(async (tabId: number, msg: unknown) => {
+          if (msg && typeof msg === 'object' && (msg as { type?: string }).type === 'CS_PROBE_VIDEO') {
+            if (tabId === 99) return asrPageVideo;
+            return mockPageVideo;
+          }
+          return null;
+        });
+
+        let asrEmitCallback!: (event: AsrPortEvent) => void;
+        let onAsrStartCalled!: () => void;
+        const asrStarted = new Promise<void>((resolve) => {
+          onAsrStartCalled = resolve;
+        });
+        mockAsrStart.mockImplementationOnce(
+          (_tabId: number, _page: PageVideo, _settings: unknown, emit: (e: AsrPortEvent) => void) => {
+            asrEmitCallback = emit;
+            onAsrStartCalled();
+            return Promise.resolve();
+          },
+        );
+
+        const fake = createFakePort();
+        attachAsrPort(fake.port);
+
+        const armedPromise = fake.waitForMessage((msg) => msg.type === 'armed');
+        fake.sendMessage({ type: 'start', tabId: 99 });
+        await armedPromise;
+
+        await handleAsrActionClick({ id: 99, windowId: 1, active: true } as chrome.tabs.Tab);
+        await asrStarted;
+        expect(mockAsrStart).toHaveBeenCalledTimes(1);
+
+        const finalAsrTranscript: Transcript = {
+          tid: 'youtube',
+          vid: asrVid,
+          source: 'asr',
+          lang: 'en',
+          fetchedAt: 9000,
+          cues: [
+            {
+              idx: 0,
+              fromMs: 1000,
+              toMs: 5000,
+              content: 'Automatically indexed speech recognition content without manual button click',
+            },
+          ],
+        };
+
+        const donePromise = fake.waitForMessage((msg) => msg.type === 'done');
+        asrEmitCallback({ type: 'done', transcript: finalAsrTranscript });
+        await donePromise;
+        await waitForPendingAutoIndex(`youtube:${asrVid}`);
+
+        // When autoIndex is true, the document IS automatically created!
+        const doc = await getKnowledgeDocument(`doc_youtube:${asrVid}`);
+        expect(doc).not.toBeNull();
+        expect(doc!.status).toBe('indexed');
+        expect(doc!.sourceId).toBe(source.id);
+
+        // Immediate scoped retrieval succeeds without any INDEX_TRANSCRIPT call
+        const hits = await searchKnowledge('Automatically indexed speech', {
+          projectIds: [project.id],
+        });
+        expect(hits).toHaveLength(1);
+        expect(hits[0]!.reference.sourceId).toBe(source.id);
+        expect(hits[0]!.reference.video).toEqual({ tid: 'youtube', vid: asrVid });
+        expect(hits[0]!.reference.url).toBe(asrUrl);
+        expect(hits[0]!.reference.fromMs).toBe(1000);
+        expect(hits[0]!.reference.toMs).toBe(5000);
+        expect(hits[0]!.reference.projectId).toBe(project.id);
+      });
     });
   });
 });

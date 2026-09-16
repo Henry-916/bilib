@@ -15,7 +15,13 @@ const initialSettings: Settings = {
     },
   ],
   activeProviderId: "prov-1",
-  asr: { enabled: false, baseURL: "https://api.openai.com/v1", apiKey: "", model: "whisper-1", language: "auto" },
+  asr: {
+    enabled: false,
+    baseURL: "https://workspace-test.cn-beijing.maas.aliyuncs.com",
+    apiKey: "",
+    model: "qwen-audio-3.0-asr-flash",
+    language: "auto",
+  },
   language: "zh-CN",
   autoFetchOnLoad: false,
   theme: "system",
@@ -367,5 +373,78 @@ describe("Options component navigation and behaviors", () => {
     expect(saved.subtitle.fontSize).toBe("lg");
     expect(saved.export.defaultFormat).toBe("srt");
     expect(saved.export.includeTimestamps).toBe(false);
+  });
+
+  it("renders Bailian ASR configuration copy, placeholders, and hints correctly and allows editing", async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Options />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Navigate to ASR tab
+    const asrTab = renderer.root.findAll((node) => node.props.role === "tab").find((t) => t.props.id === "tab-asr");
+    await act(async () => {
+      asrTab?.props.onClick();
+    });
+
+    // Enable ASR to inspect input controls
+    const asrSpan = renderer.root.findAllByType("span").find((s) => s.props.children === "启用语音识别功能");
+    const asrCheckbox = asrSpan?.parent?.findByType("input");
+    await act(async () => {
+      asrCheckbox?.props.onChange({ target: { checked: true } });
+    });
+
+    const asrPanel = renderer.root.findByProps({ id: "panel-asr" });
+    const allText = JSON.stringify(renderer.toJSON());
+
+    // Verify Bailian semantics and endpoint explanations
+    expect(allText).toContain("阿里云百炼");
+    expect(allText).toContain("/api/v1/services/aigc/multimodal-generation/generation");
+    expect(allText).not.toContain("兼容 OpenAI 的 /audio/transcriptions");
+
+    // Check placeholder on Base URL
+    const baseUrlInput = asrPanel
+      .findAllByType("input")
+      .find((i) => i.props.placeholder === "https://<WorkspaceId>.cn-beijing.maas.aliyuncs.com");
+    expect(baseUrlInput).toBeDefined();
+
+    // Check placeholder on Model
+    const modelInput = asrPanel
+      .findAllByType("input")
+      .find((i) => i.props.placeholder === "qwen-audio-3.0-asr-flash");
+    expect(modelInput).toBeDefined();
+
+    // Check language hint explanation
+    expect(allText).toContain("自动检测");
+    expect(allText).toContain("识别提示");
+
+    // Edit ASR fields
+    await act(async () => {
+      baseUrlInput?.props.onChange({ target: { value: "https://my-ws.cn-beijing.maas.aliyuncs.com" } });
+    });
+    await act(async () => {
+      modelInput?.props.onChange({ target: { value: "qwen-audio-3.0-asr-flash" } });
+    });
+
+    const langSelect = asrPanel.findByType("select");
+    await act(async () => {
+      langSelect.props.onChange({ target: { value: "zh" } });
+    });
+
+    // Save settings
+    const saveButton = renderer.root.findAllByType("button").find((b) => b.props.children === "保存设置");
+    await act(async () => {
+      saveButton?.props.onClick();
+      await Promise.resolve();
+    });
+
+    const setCalls = send.mock.calls.filter(([m]) => m.type === "SET_SETTINGS");
+    const lastCall = setCalls[setCalls.length - 1];
+    expect(lastCall![0].settings.asr.baseURL).toBe("https://my-ws.cn-beijing.maas.aliyuncs.com");
+    expect(lastCall![0].settings.asr.model).toBe("qwen-audio-3.0-asr-flash");
+    expect(lastCall![0].settings.asr.language).toBe("zh");
   });
 });

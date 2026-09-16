@@ -545,7 +545,7 @@ export function Options() {
           >
             <PanelHeader
               title="语音识别"
-              description="针对完全没有自带字幕的视频。接口需兼容 OpenAI 的 /audio/transcriptions。"
+              description="针对完全没有自带字幕的视频。接入阿里云百炼（Model Studio）Qwen Audio 语音识别服务，扩展将自动请求固定的 /api/v1/services/aigc/multimodal-generation/generation 端点。"
             />
 
             <label className="flex cursor-pointer items-center gap-2 text-xs">
@@ -560,12 +560,15 @@ export function Options() {
             {settings.asr.enabled && (
               <div className="space-y-4 pt-2">
                 {/* 长 URL 整行 */}
-                <Field label="ASR Base URL">
+                <Field
+                  label="ASR Base URL"
+                  hint="请输入阿里云百炼工作空间根地址（例如 https://<WorkspaceId>.cn-beijing.maas.aliyuncs.com）。扩展会自动请求固定的 Qwen Audio 端点 /api/v1/services/aigc/multimodal-generation/generation，请勿输入任何 /audio/transcriptions 路径或接口后缀。"
+                >
                   <input
                     className={monoInputClass}
                     value={settings.asr.baseURL}
                     onChange={(event) => update({ asr: { ...settings.asr, baseURL: event.target.value } })}
-                    placeholder="https://api.openai.com/v1"
+                    placeholder="https://<WorkspaceId>.cn-beijing.maas.aliyuncs.com"
                   />
                 </Field>
 
@@ -581,18 +584,21 @@ export function Options() {
                 </Field>
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <Field label="ASR 模型">
+                  <Field
+                    label="ASR 模型"
+                    hint="默认推荐使用 qwen-audio-3.0-asr-flash 模型。"
+                  >
                     <input
                       className={monoInputClass}
                       value={settings.asr.model}
                       onChange={(event) => update({ asr: { ...settings.asr, model: event.target.value } })}
-                      placeholder="whisper-large-v3 / whisper-1"
+                      placeholder="qwen-audio-3.0-asr-flash"
                     />
                   </Field>
 
                   <Field
                     label="识别语言"
-                    hint="「自动」不向接口发送语言参数，由它自己判断语种。看英文视频时不要锁定成中文，否则识别质量会明显下降。"
+                    hint="「自动检测」不向接口发送语言提示，由模型自主判断语种；选择「中文」或「English」将作为识别提示发送。"
                   >
                     <select
                       className={inputClass}

@@ -1,7 +1,16 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Conversation, Settings } from '@/core/messaging';
-import { videoKey as makeVideoKey, type VideoInfo } from '@/core/transcript';
+import { videoKey as makeVideoKey, type Cue, type VideoInfo } from '@/core/transcript';
+
+function getNodeText(node: any): string {
+  if (!node) return '';
+  if (typeof node === 'string') return node;
+  if (Array.isArray(node)) return node.map(getNodeText).join('');
+  if (node.props?.children) return getNodeText(node.props.children);
+  if (Array.isArray(node.children)) return node.children.map(getNodeText).join('');
+  return '';
+}
 
 const video: VideoInfo = {
   tid: 'generic',
@@ -37,6 +46,15 @@ describe('App executable chat message flow', () => {
   let settings!: Settings;
   let currentVideo: VideoInfo | null = video;
   let currentTabId: number | null = 7;
+  let asrMockState: {
+    running: boolean;
+    armed: boolean;
+    stage: string | null;
+    error: string | null;
+    cues: Cue[];
+    start: ReturnType<typeof vi.fn>;
+    stop: ReturnType<typeof vi.fn>;
+  };
   const renderers: ReactTestRenderer[] = [];
 
   beforeEach(async () => {
@@ -140,8 +158,17 @@ describe('App executable chat message flow', () => {
         seek: vi.fn(),
       }),
     }));
+    asrMockState = {
+      running: false,
+      armed: false,
+      stage: null,
+      error: null,
+      cues: [],
+      start: vi.fn(),
+      stop: vi.fn(),
+    };
     vi.doMock('./useAsr', () => ({
-      useAsr: () => ({ running: false, error: null, stage: null, cues: [], start: vi.fn(), stop: vi.fn() }),
+      useAsr: () => asrMockState,
     }));
     vi.doMock('@/ui/useTheme', () => ({ useTheme: () => ['light', vi.fn()] }));
     ({ App } = await import('./App'));
@@ -1148,5 +1175,86 @@ describe('App executable chat message flow', () => {
           message.type === 'send' && message.sessionId === 'durable-1',
       ),
     ).toBe(true);
+  });
+
+  it('renders "取消等待" label when armed, displays instruction note, and stop click cancels run', async () => {
+    settings.asr.enabled = true;
+    asrMockState.running = true;
+    asrMockState.armed = true;
+    asrMockState.stage = '请在视频标签页点击扩展工具栏图标以开始录制';
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+      for (let index = 0; index < 5; index += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    });
+
+    // 1. Button label should be "取消等待"
+    const asrButton = renderer.root.findAllByType('button').find((b) => getNodeText(b).includes('取消等待'));
+    expect(asrButton).toBeDefined();
+
+    // 2. Stage text conveying toolbar icon instruction should be displayed in Note
+    const note = renderer.root.findAllByType('div').find((d) => getNodeText(d).includes('请在视频标签页点击扩展工具栏图标以开始录制'));
+    expect(note).toBeDefined();
+
+    // 3. Existing stop action stays cancellation: clicking "取消等待" calls asr.stop()
+    await act(async () => {
+      asrButton?.props.onClick();
+    });
+    expect(asrMockState.stop).toHaveBeenCalledTimes(1);
+    expect(asrMockState.start).not.toHaveBeenCalled();
+  });
+
+  it('renders "停止识别" when running and not armed, and "语音识别" when idle', async () => {
+    settings.asr.enabled = true;
+    asrMockState.running = true;
+    asrMockState.armed = false;
+    asrMockState.stage = '正在录制音频…';
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+      for (let index = 0; index < 5; index += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    });
+
+    const stopButton = renderer.root.findAllByType('button').find((b) => getNodeText(b).includes('停止识别'));
+    expect(stopButton).toBeDefined();
+    await act(async () => {
+      stopButton?.props.onClick();
+    });
+    expect(asrMockState.stop).toHaveBeenCalledTimes(1);
+
+    // Now switch to idle
+    asrMockState.running = false;
+    asrMockState.armed = false;
+    asrMockState.stage = null;
+
+    let idleRenderer!: ReactTestRenderer;
+    await act(async () => {
+      idleRenderer = create(<App />);
+      renderers.push(idleRenderer);
+      await Promise.resolve();
+      await Promise.resolve();
+      for (let index = 0; index < 5; index += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    });
+
+    const idleButton = idleRenderer.root.findAllByType('button').find((b) => getNodeText(b).includes('语音识别'));
+    expect(idleButton).toBeDefined();
+    await act(async () => {
+      idleButton?.props.onClick();
+    });
+    expect(asrMockState.start).toHaveBeenCalledWith(7);
   });
 });

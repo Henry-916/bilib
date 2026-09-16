@@ -62,7 +62,17 @@ vi.mock('@/mcp/oauth', () => ({
 
 vi.stubGlobal('defineBackground', (entrypoint: unknown) => entrypoint);
 
-const { attachAsrPort, handleMessage } = await import('@/entrypoints/background');
+const {
+  ASR_ARMED_EXPIRY_MS,
+  attachAsrPort,
+  handleMessage,
+  handleAsrActionClick,
+  handleTabUpdatedForAsr,
+  handleTabRemovedForAsr,
+  resetArmedStateForTesting,
+  setArmClockForTesting,
+  getPendingArmForTesting,
+} = await import('@/entrypoints/background');
 
 function createFakePort() {
   let messageListener: ((command: AsrPortCommand) => void) | null = null;
@@ -104,20 +114,533 @@ const mockPage: PageVideo = {
   paused: false,
 };
 
-describe('attachAsrPort ownership and generation', () => {
+describe('attachAsrPort ownership, arming, and generation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     hasRunMock.mockReturnValue(false);
+    resetArmedStateForTesting();
 
     vi.stubGlobal('chrome', {
+      sidePanel: {
+        open: vi.fn().mockResolvedValue(undefined),
+        setPanelBehavior: vi.fn().mockResolvedValue(undefined),
+      },
+      action: {
+        onClicked: {
+          addListener: vi.fn(),
+        },
+        setBadgeText: vi.fn().mockResolvedValue(undefined),
+      },
       scripting: {
         executeScript: vi.fn().mockResolvedValue([{ result: mockPage }]),
       },
       tabs: {
-        sendMessage: vi.fn().mockResolvedValue({ video: mockPage }),
+        get: vi.fn().mockImplementation((tabId: number) =>
+          Promise.resolve({ id: tabId, windowId: 1, active: true }),
+        ),
+        sendMessage: vi.fn().mockResolvedValue(mockPage),
+        onUpdated: {
+          addListener: vi.fn(),
+        },
+        onRemoved: {
+          addListener: vi.fn(),
+        },
       },
     });
   });
+
+  /* ------------------------------------------------ Phase 4 Core Tests 1-8 */
+
+  it('1 unarmed action opens correct side panel and starts nothing', async () => {
+    const sidePanelOpen = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('chrome', {
+      ...chrome,
+      sidePanel: { open: sidePanelOpen },
+    });
+
+    await handleAsrActionClick({ id: 99, windowId: 1, active: true } as chrome.tabs.Tab);
+    expect(sidePanelOpen).toHaveBeenCalledWith({ tabId: 99 });
+    expect(chrome.action.setBadgeText).toHaveBeenCalledWith({ tabId: 99, text: '' });
+    expect(startMock).not.toHaveBeenCalled();
+  });
+
+  it('unarmed action with valid tab synchronously opens panel, clears badge, and does not start', async () => {
+    const sidePanelOpen = vi.fn().mockResolvedValue(undefined);
+    const setBadgeTextMock = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('chrome', {
+      ...chrome,
+      sidePanel: { open: sidePanelOpen },
+      action: {
+        ...chrome.action,
+        setBadgeText: setBadgeTextMock,
+      },
+    });
+
+    expect(getPendingArmForTesting()).toBeNull();
+
+    const validTab = { id: 42, windowId: 1, active: true } as chrome.tabs.Tab;
+    const actionPromise = handleAsrActionClick(validTab);
+
+    expect(sidePanelOpen).toHaveBeenCalledTimes(1);
+    expect(sidePanelOpen).toHaveBeenCalledWith({ tabId: 42 });
+    expect(setBadgeTextMock).toHaveBeenCalledTimes(1);
+    expect(setBadgeTextMock).toHaveBeenCalledWith({ tabId: 42, text: '' });
+    expect(startMock).not.toHaveBeenCalled();
+
+    await actionPromise;
+    expect(startMock).not.toHaveBeenCalled();
+  });
+
+  it('2 port start only arms (armed event, no session start), matching action starts once and receives a FRESH PageVideo plus a revalidate option', async () => {
+    const port = createFakePort();
+    attachAsrPort(port.port);
+
+    port.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(startMock).not.toHaveBeenCalled();
+    const armedEvent = port.postedMessages.find((e) => e.type === 'armed');
+    expect(armedEvent).toBeDefined();
+    expect(armedEvent).toEqual(
+      expect.objectContaining({
+        type: 'armed',
+        text: expect.stringContaining('vSub'),
+      }),
+    );
+
+    const freshVideo: PageVideo = { ...mockPage, title: 'Updated Title' };
+    vi.mocked(chrome.tabs.sendMessage).mockResolvedValue(freshVideo);
+
+    await handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(startMock).toHaveBeenCalledTimes(1);
+    const startCall = startMock.mock.calls[0]!;
+    expect(startCall[0]).toBe(1);
+    expect(startCall[1]).toEqual(freshVideo);
+    expect(startCall[5]).toEqual(
+      expect.objectContaining({
+        revalidateVideo: expect.any(Function),
+      }),
+    );
+
+    const revalidateFn = (startCall[5] as { revalidateVideo: (tabId: number) => Promise<PageVideo | null> })
+      .revalidateVideo;
+    const revalidated = await revalidateFn(1);
+    expect(revalidated).toEqual(freshVideo);
+  });
+
+  it('3 two rapid matching actions only start once', async () => {
+    const port = createFakePort();
+    attachAsrPort(port.port);
+
+    port.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(startMock).not.toHaveBeenCalled();
+
+    const p1 = handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
+    const p2 = handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
+    await Promise.all([p1, p2]);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(startMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('4 stop while armed gives one cancellation and later action cannot start', async () => {
+    const port = createFakePort();
+    attachAsrPort(port.port);
+
+    port.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(getPendingArmForTesting()).not.toBeNull();
+
+    port.sendMessage({ type: 'stop' });
+
+    expect(port.postedMessages).toContainEqual({
+      type: 'error',
+      message: '已取消。',
+    });
+    expect(stopMock).not.toHaveBeenCalled();
+    expect(getPendingArmForTesting()).toBeNull();
+
+    await handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(startMock).not.toHaveBeenCalled();
+  });
+
+  it('5 port disconnect while armed and tab navigation/removal clear arm/no start', async () => {
+    // 5a. Disconnect while armed
+    const portA = createFakePort();
+    attachAsrPort(portA.port);
+    portA.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(getPendingArmForTesting()).not.toBeNull();
+
+    portA.disconnect();
+    expect(getPendingArmForTesting()).toBeNull();
+    await handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
+    expect(startMock).not.toHaveBeenCalled();
+
+    // 5b. Tab navigation while armed
+    const portB = createFakePort();
+    attachAsrPort(portB.port);
+    portB.sendMessage({ type: 'start', tabId: 2 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(getPendingArmForTesting()).not.toBeNull();
+
+    handleTabUpdatedForAsr(2, { url: 'https://youtube.com/watch?v=other' });
+    expect(getPendingArmForTesting()).toBeNull();
+    expect(portB.postedMessages).toContainEqual({
+      type: 'error',
+      message: '视频标签页已跳转，已取消等待。',
+    });
+    await handleAsrActionClick({ id: 2, windowId: 1, active: true } as chrome.tabs.Tab);
+    expect(startMock).not.toHaveBeenCalled();
+
+    // 5c. Tab removal while armed
+    const portC = createFakePort();
+    attachAsrPort(portC.port);
+    portC.sendMessage({ type: 'start', tabId: 3 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(getPendingArmForTesting()).not.toBeNull();
+
+    handleTabRemovedForAsr(3);
+    expect(getPendingArmForTesting()).toBeNull();
+    expect(portC.postedMessages).toContainEqual({
+      type: 'error',
+      message: '视频标签页已关闭。',
+    });
+    await handleAsrActionClick({ id: 3, windowId: 1, active: true } as chrome.tabs.Tab);
+    expect(startMock).not.toHaveBeenCalled();
+  });
+
+  it('6 different tab/window action cannot consume/capture arm and does not start it', async () => {
+    const port = createFakePort();
+    attachAsrPort(port.port);
+
+    port.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(getPendingArmForTesting()).not.toBeNull();
+
+    // Action click on different tab
+    await handleAsrActionClick({ id: 99, windowId: 1, active: true } as chrome.tabs.Tab);
+    expect(startMock).not.toHaveBeenCalled();
+    expect(port.postedMessages).toContainEqual({
+      type: 'error',
+      message: '请在视频所在的标签页及窗口点击扩展图标。',
+    });
+    expect(getPendingArmForTesting()).toBeNull();
+
+    // Later click on original tab also starts nothing
+    await handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
+    expect(startMock).not.toHaveBeenCalled();
+  });
+
+  it('7 fresh probe video mismatch fails closed; matching fresh revalidate is passed', async () => {
+    const port = createFakePort();
+    attachAsrPort(port.port);
+
+    port.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Mismatched video
+    const mismatchedVideo: PageVideo = { ...mockPage, vid: 'different-vid' };
+    vi.mocked(chrome.tabs.sendMessage).mockResolvedValue(mismatchedVideo);
+
+    await handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(startMock).not.toHaveBeenCalled();
+    expect(port.postedMessages).toContainEqual({
+      type: 'error',
+      message: '视频已发生改变，请重新识别。',
+    });
+  });
+
+  it('8 expiry fails closed (use a testable timer/clock/helper, no long real sleep)', async () => {
+    let fakeNow = 1000;
+    setArmClockForTesting(() => fakeNow);
+
+    const port = createFakePort();
+    attachAsrPort(port.port);
+
+    port.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(getPendingArmForTesting()).not.toBeNull();
+
+    fakeNow += 25_000;
+
+    await handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(startMock).not.toHaveBeenCalled();
+    expect(port.postedMessages).toContainEqual({
+      type: 'error',
+      message: '等待超时，请重新点击开始识别。',
+    });
+    expect(getPendingArmForTesting()).toBeNull();
+
+    setArmClockForTesting(null);
+  });
+
+  /* ----------------------- Phase 4 Hardening Tests */
+
+  it('configured expiry is under 30 seconds (20-25s) and creates bounded arm with numeric windowId', async () => {
+    expect(ASR_ARMED_EXPIRY_MS).toBeLessThanOrEqual(25_000);
+    expect(ASR_ARMED_EXPIRY_MS).toBeGreaterThanOrEqual(20_000);
+
+    let fakeNow = 10_000;
+    setArmClockForTesting(() => fakeNow);
+
+    const port = createFakePort();
+    attachAsrPort(port.port);
+
+    port.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+
+    const arm = getPendingArmForTesting();
+    expect(arm).not.toBeNull();
+    expect(typeof arm?.windowId).toBe('number');
+    expect(arm?.windowId).toBe(1);
+    expect(arm?.expiresAt).toBe(fakeNow + ASR_ARMED_EXPIRY_MS);
+
+    setArmClockForTesting(null);
+  });
+
+  it('tabs.get rejection, wrong id, missing window, or inactive tab blocks arming', async () => {
+    // 1. tabs.get throws
+    resetArmedStateForTesting();
+    vi.mocked(chrome.tabs.get).mockRejectedValueOnce(new Error('Tab lookup failure'));
+    const port1 = createFakePort();
+    attachAsrPort(port1.port);
+    port1.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(getPendingArmForTesting()).toBeNull();
+    expect(port1.postedMessages).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        message: '无法获取有效的视频标签页信息，请确保标签页处于激活状态。',
+      }),
+    );
+
+    // 2. tabs.get returns mismatched tab id
+    resetArmedStateForTesting();
+    vi.mocked(chrome.tabs.get).mockResolvedValueOnce({
+      id: 999,
+      windowId: 1,
+      active: true,
+    } as chrome.tabs.Tab);
+    const port2 = createFakePort();
+    attachAsrPort(port2.port);
+    port2.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(getPendingArmForTesting()).toBeNull();
+    expect(port2.postedMessages).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        message: '无法获取有效的视频标签页信息，请确保标签页处于激活状态。',
+      }),
+    );
+
+    // 3. tabs.get returns missing windowId
+    resetArmedStateForTesting();
+    vi.mocked(chrome.tabs.get).mockResolvedValueOnce({
+      id: 1,
+      windowId: undefined,
+      active: true,
+    } as unknown as chrome.tabs.Tab);
+    const port3 = createFakePort();
+    attachAsrPort(port3.port);
+    port3.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(getPendingArmForTesting()).toBeNull();
+    expect(port3.postedMessages).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        message: '无法获取有效的视频标签页信息，请确保标签页处于激活状态。',
+      }),
+    );
+
+    // 4. tabs.get returns inactive tab
+    resetArmedStateForTesting();
+    vi.mocked(chrome.tabs.get).mockResolvedValueOnce({
+      id: 1,
+      windowId: 1,
+      active: false,
+    } as chrome.tabs.Tab);
+    const port4 = createFakePort();
+    attachAsrPort(port4.port);
+    port4.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(getPendingArmForTesting()).toBeNull();
+    expect(port4.postedMessages).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        message: '无法获取有效的视频标签页信息，请确保标签页处于激活状态。',
+      }),
+    );
+  });
+
+  it('action with missing windowId fails closed, clears arm and badge, and does not start', async () => {
+    resetArmedStateForTesting();
+    const port = createFakePort();
+    attachAsrPort(port.port);
+
+    port.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(getPendingArmForTesting()).not.toBeNull();
+
+    // Action click missing windowId
+    await handleAsrActionClick({ id: 1, windowId: undefined, active: true } as unknown as chrome.tabs.Tab);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(startMock).not.toHaveBeenCalled();
+    expect(getPendingArmForTesting()).toBeNull();
+    expect(port.postedMessages).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        message: '请在视频所在的标签页及窗口点击扩展图标。',
+      }),
+    );
+  });
+
+  it('same tab ID from different window clears arm/badge and does not start', async () => {
+    resetArmedStateForTesting();
+    const port = createFakePort();
+    attachAsrPort(port.port);
+
+    port.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(getPendingArmForTesting()?.windowId).toBe(1);
+
+    // Action click with same tabId: 1, but windowId: 2
+    await handleAsrActionClick({ id: 1, windowId: 2, active: true } as chrome.tabs.Tab);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(startMock).not.toHaveBeenCalled();
+    expect(getPendingArmForTesting()).toBeNull();
+    expect(port.postedMessages).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        message: '请在视频所在的标签页及窗口点击扩展图标。',
+      }),
+    );
+  });
+
+  it('action with missing active fails closed, clears arm and badge, and does not start', async () => {
+    resetArmedStateForTesting();
+    const port = createFakePort();
+    attachAsrPort(port.port);
+
+    port.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(getPendingArmForTesting()).not.toBeNull();
+
+    const setBadgeTextMock = vi.mocked(chrome.action.setBadgeText);
+    setBadgeTextMock.mockClear();
+
+    // Action click with matching tab and window but missing active
+    await handleAsrActionClick({ id: 1, windowId: 1 } as chrome.tabs.Tab);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(startMock).not.toHaveBeenCalled();
+    expect(getPendingArmForTesting()).toBeNull();
+    expect(setBadgeTextMock).toHaveBeenCalledWith({ tabId: 1, text: '' });
+    expect(port.postedMessages).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        message: '请在视频所在的标签页及窗口点击扩展图标。',
+      }),
+    );
+  });
+
+  it('action with active: false fails closed, clears arm and badge, and does not start', async () => {
+    resetArmedStateForTesting();
+    const port = createFakePort();
+    attachAsrPort(port.port);
+
+    port.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(getPendingArmForTesting()).not.toBeNull();
+
+    const setBadgeTextMock = vi.mocked(chrome.action.setBadgeText);
+    setBadgeTextMock.mockClear();
+
+    // Action click with matching tab and window but active === false
+    await handleAsrActionClick({ id: 1, windowId: 1, active: false } as chrome.tabs.Tab);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(startMock).not.toHaveBeenCalled();
+    expect(getPendingArmForTesting()).toBeNull();
+    expect(setBadgeTextMock).toHaveBeenCalledWith({ tabId: 1, text: '' });
+    expect(port.postedMessages).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        message: '请在视频所在的标签页及窗口点击扩展图标。',
+      }),
+    );
+  });
+
+  it('defensively clears any stale badge on the tab before setting new ASR badge', async () => {
+    resetArmedStateForTesting();
+    const setBadgeTextMock = vi.mocked(chrome.action.setBadgeText);
+    setBadgeTextMock.mockClear();
+
+    const port = createFakePort();
+    attachAsrPort(port.port);
+
+    port.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Stale-badge defense: cleared text: '' on tabId 1 before setting 'ASR'
+    const callsForTab1 = setBadgeTextMock.mock.calls.filter(
+      (c) => (c[0] as { tabId?: number }).tabId === 1,
+    );
+    expect(callsForTab1).toHaveLength(2);
+    expect(callsForTab1[0]![0]).toEqual({ tabId: 1, text: '' });
+    expect(callsForTab1[1]![0]).toEqual({ tabId: 1, text: 'ASR' });
+  });
+
+  it('background entrypoint registers setPanelBehavior(false) and action onClicked listener', async () => {
+    const setPanelBehaviorMock = vi.fn().mockResolvedValue(undefined);
+    const actionListenerMock = vi.fn();
+    vi.stubGlobal('chrome', {
+      ...chrome,
+      sidePanel: {
+        setPanelBehavior: setPanelBehaviorMock,
+      },
+      action: {
+        onClicked: {
+          addListener: actionListenerMock,
+        },
+      },
+      runtime: {
+        onInstalled: { addListener: vi.fn() },
+        onStartup: { addListener: vi.fn() },
+        onMessage: { addListener: vi.fn() },
+        onConnect: { addListener: vi.fn() },
+      },
+      storage: {
+        local: {
+          onChanged: { addListener: vi.fn() },
+        },
+      },
+    });
+
+    const backgroundModule = await import('@/entrypoints/background');
+    if (typeof backgroundModule.default === 'function') {
+      (backgroundModule.default as () => void)();
+    }
+
+    expect(setPanelBehaviorMock).toHaveBeenCalledWith({ openPanelOnActionClick: false });
+    expect(actionListenerMock).toHaveBeenCalledTimes(1);
+  });
+
+  /* ----------------------- 9 Existing active/flushing/Port ownership tests */
 
   it('被拒绝/断开的 Port B 不取消 Port A', async () => {
     let portARunId = '';
@@ -134,6 +657,9 @@ describe('attachAsrPort ownership and generation', () => {
     portA.sendMessage({ type: 'start', tabId: 1 });
 
     await new Promise((r) => setTimeout(r, 10));
+    void handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
+    await new Promise((r) => setTimeout(r, 10));
+
     expect(startMock).toHaveBeenCalledTimes(1);
     expect(portARunId).toBeTruthy();
 
@@ -157,6 +683,8 @@ describe('attachAsrPort ownership and generation', () => {
     );
 
     portB.sendMessage({ type: 'start', tabId: 2 });
+    await new Promise((r) => setTimeout(r, 10));
+    void handleAsrActionClick({ id: 2, windowId: 1, active: true } as chrome.tabs.Tab);
     await new Promise((r) => setTimeout(r, 10));
 
     expect(portB.postedMessages).toContainEqual({
@@ -187,6 +715,8 @@ describe('attachAsrPort ownership and generation', () => {
     );
     portC.sendMessage({ type: 'start', tabId: 3 });
     await new Promise((r) => setTimeout(r, 10));
+    void handleAsrActionClick({ id: 3, windowId: 1, active: true } as chrome.tabs.Tab);
+    await new Promise((r) => setTimeout(r, 10));
 
     portC.disconnect();
     const stopCallsAfterC = stopMock.mock.calls;
@@ -216,6 +746,8 @@ describe('attachAsrPort ownership and generation', () => {
 
     portA.sendMessage({ type: 'start', tabId: 1 });
     await new Promise((r) => setTimeout(r, 10));
+    await handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
+    await new Promise((r) => setTimeout(r, 10));
 
     // Now Port B starts
     const portB = createFakePort();
@@ -230,6 +762,8 @@ describe('attachAsrPort ownership and generation', () => {
     );
 
     portB.sendMessage({ type: 'start', tabId: 2 });
+    await new Promise((r) => setTimeout(r, 10));
+    await handleAsrActionClick({ id: 2, windowId: 1, active: true } as chrome.tabs.Tab);
     await new Promise((r) => setTimeout(r, 10));
 
     expect(runIdA).not.toBe(runIdB);
@@ -264,7 +798,9 @@ describe('attachAsrPort ownership and generation', () => {
     });
 
     vi.stubGlobal('chrome', {
+      ...chrome,
       tabs: {
+        ...chrome.tabs,
         sendMessage: vi.fn().mockImplementation((tabId: number) => {
           if (tabId === 1) return probePromiseA;
           if (tabId === 2) return probePromiseB;
@@ -302,6 +838,10 @@ describe('attachAsrPort ownership and generation', () => {
     resolveProbeB(mockPage);
     await new Promise((r) => setTimeout(r, 10));
 
+    // Action click starts B
+    await handleAsrActionClick({ id: 2, windowId: 1, active: true } as chrome.tabs.Tab);
+    await new Promise((r) => setTimeout(r, 10));
+
     // startMock called only for B (tabId: 2)
     expect(startMock).toHaveBeenCalledTimes(1);
     expect(startMock.mock.calls[0]![0]).toBe(2);
@@ -314,7 +854,9 @@ describe('attachAsrPort ownership and generation', () => {
     });
 
     vi.stubGlobal('chrome', {
+      ...chrome,
       tabs: {
+        ...chrome.tabs,
         sendMessage: vi.fn().mockReturnValue(probePromise),
       },
     });
@@ -380,6 +922,8 @@ describe('attachAsrPort ownership and generation', () => {
 
     fake.sendMessage({ type: 'start', tabId: 1 });
     await new Promise((r) => setTimeout(r, 10));
+    await handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
+    await new Promise((r) => setTimeout(r, 10));
 
     expect(startMock).toHaveBeenCalledTimes(1);
 
@@ -423,6 +967,8 @@ describe('attachAsrPort ownership and generation', () => {
 
     fake.sendMessage({ type: 'start', tabId: 1 });
     await new Promise((r) => setTimeout(r, 10));
+    await handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
+    await new Promise((r) => setTimeout(r, 10));
 
     fake.sendMessage({ type: 'stop' });
 
@@ -452,6 +998,8 @@ describe('attachAsrPort ownership and generation', () => {
     attachAsrPort(fake.port);
 
     fake.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    await handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
     await new Promise((r) => setTimeout(r, 10));
 
     fake.sendMessage({ type: 'stop' });
@@ -486,6 +1034,8 @@ describe('attachAsrPort ownership and generation', () => {
     attachAsrPort(fake.port);
 
     fake.sendMessage({ type: 'start', tabId: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    await handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
     await new Promise((r) => setTimeout(r, 10));
 
     // A flushes
@@ -535,6 +1085,8 @@ describe('attachAsrPort ownership and generation', () => {
 
     fake.sendMessage({ type: 'start', tabId: 1 });
     await new Promise((r) => setTimeout(r, 10));
+    await handleAsrActionClick({ id: 1, windowId: 1, active: true } as chrome.tabs.Tab);
+    await new Promise((r) => setTimeout(r, 10));
 
     // User calls stop multiple times
     fake.sendMessage({ type: 'stop' });
@@ -552,6 +1104,106 @@ describe('attachAsrPort ownership and generation', () => {
 
     expect(fake.postedMessages.filter((e) => e.type === 'done')).toHaveLength(1);
     expect(saveTranscriptMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('concurrent port starts with deferred tabs.get: first establishes arm, second fails safely without overwriting or leaking badge/run', async () => {
+    function createDeferred<T>() {
+      let resolve!: (value: T | PromiseLike<T>) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    const flushMicrotasks = async (count = 10) => {
+      for (let i = 0; i < count; i++) {
+        await Promise.resolve();
+      }
+    };
+
+    const deferredTab1 = createDeferred<chrome.tabs.Tab>();
+    const deferredTab2 = createDeferred<chrome.tabs.Tab>();
+
+    const tabsGetMock = vi.fn().mockImplementation((tabId: number) => {
+      if (tabId === 1) return deferredTab1.promise;
+      if (tabId === 2) return deferredTab2.promise;
+      return Promise.resolve({ id: tabId, windowId: 1, active: true });
+    });
+
+    vi.stubGlobal('chrome', {
+      ...chrome,
+      tabs: {
+        ...chrome.tabs,
+        get: tabsGetMock,
+      },
+    });
+
+    const port1 = createFakePort();
+    attachAsrPort(port1.port);
+
+    const port2 = createFakePort();
+    attachAsrPort(port2.port);
+
+    // Both starts enter pre-arm preparation
+    port1.sendMessage({ type: 'start', tabId: 1 });
+    await flushMicrotasks();
+    expect(tabsGetMock).toHaveBeenCalledWith(1);
+
+    port2.sendMessage({ type: 'start', tabId: 2 });
+    await flushMicrotasks();
+    expect(tabsGetMock).toHaveBeenCalledWith(2);
+
+    // Neither has armed yet; both are waiting on tabs.get
+    expect(getPendingArmForTesting()).toBeNull();
+    expect(port1.postedMessages).toHaveLength(0);
+    expect(port2.postedMessages).toHaveLength(0);
+
+    // Resolve first to establish arm
+    deferredTab1.resolve({ id: 1, windowId: 10, active: true } as chrome.tabs.Tab);
+    await flushMicrotasks();
+
+    const firstArm = getPendingArmForTesting();
+    expect(firstArm).not.toBeNull();
+    expect(firstArm?.tabId).toBe(1);
+    expect(firstArm?.windowId).toBe(10);
+    expect(port1.postedMessages).toEqual([
+      expect.objectContaining({ type: 'armed' }),
+    ]);
+    expect(chrome.action.setBadgeText).toHaveBeenCalledWith({ tabId: 1, text: 'ASR' });
+
+    // Resolve second
+    deferredTab2.resolve({ id: 2, windowId: 20, active: true } as chrome.tabs.Tab);
+    await flushMicrotasks();
+
+    // Assert first arm remains owner, no second overwrite or session start
+    expect(getPendingArmForTesting()).toBe(firstArm);
+    expect(getPendingArmForTesting()?.tabId).toBe(1);
+    expect(getPendingArmForTesting()?.windowId).toBe(10);
+    expect(startMock).not.toHaveBeenCalled();
+
+    // Second port gets terminal useful error
+    expect(port2.postedMessages).toEqual([
+      { type: 'error', message: '已经有一个识别任务在跑了。' },
+    ]);
+
+    // No stale badge on tab 2
+    expect(chrome.action.setBadgeText).not.toHaveBeenCalledWith(
+      expect.objectContaining({ tabId: 2 }),
+    );
+
+    // No run/badge leak: disconnect of second port does not disturb first arm
+    port2.disconnect();
+    expect(stopMock).not.toHaveBeenCalled();
+    expect(getPendingArmForTesting()).toBe(firstArm);
+
+    // First arm can still start cleanly when user clicks action on tab 1
+    void handleAsrActionClick({ id: 1, windowId: 10, active: true } as chrome.tabs.Tab);
+    await flushMicrotasks();
+
+    expect(startMock).toHaveBeenCalledTimes(1);
+    expect(getPendingArmForTesting()).toBeNull();
   });
 
   describe('background ASR_MEDIA_EVENT routing & rejection', () => {

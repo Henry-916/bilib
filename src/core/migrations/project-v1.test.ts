@@ -14,6 +14,14 @@ import {
 
 type LegacyRows = Record<string, string>;
 
+type LegacyV2Seed = {
+  conversations?: Record<string, unknown>[];
+  messages?: Record<string, unknown>[];
+  transcripts?: Record<string, unknown>[];
+  documents?: Record<string, unknown>[];
+  chunks?: Record<string, unknown>[];
+};
+
 function deleteDatabase(): Promise<void> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.deleteDatabase(DB_NAME);
@@ -23,7 +31,7 @@ function deleteDatabase(): Promise<void> {
   });
 }
 
-function createLegacyV2Database(): Promise<void> {
+function createLegacyV2Database(overrides?: LegacyV2Seed): Promise<void> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, 2);
     request.onupgradeneeded = () => {
@@ -51,31 +59,80 @@ function createLegacyV2Database(): Promise<void> {
         ],
         'readwrite',
       );
-      transaction.objectStore(STORES.conversations).put({
-        id: 'legacy-conversation',
-        videoKey: 'youtube:legacy',
-        title: 'Legacy conversation',
-      });
-      transaction.objectStore(STORES.messages).put({
-        id: 'legacy-message',
-        conversationId: 'legacy-conversation',
-        content: 'verbatim message',
-      });
-      transaction.objectStore(STORES.transcripts).put({
-        id: 'legacy-transcript',
-        videoKey: 'youtube:legacy',
-        transcript: { cues: [{ idx: 0, content: 'verbatim transcript' }] },
-      });
-      transaction.objectStore(STORES.knowledgeDocuments).put({
-        id: 'legacy-document',
-        videoKey: 'youtube:legacy',
-        title: 'Legacy knowledge',
-      });
-      transaction.objectStore(STORES.knowledgeChunks).put({
-        id: 'legacy-chunk',
-        documentId: 'legacy-document',
-        content: 'verbatim knowledge',
-      });
+      const conversationRows = overrides?.conversations ?? [
+        {
+          id: 'legacy-conversation',
+          videoKey: 'youtube:legacy',
+          title: 'Legacy conversation',
+        },
+        {
+          id: 'legacy-corrupt-scope',
+          videoKey: 'youtube:legacy',
+          title: 'Legacy corrupt scope conversation',
+          projectIds: ['p1', '', null],
+        },
+        {
+          id: 'legacy-duplicate-scope',
+          videoKey: 'youtube:legacy',
+          title: 'Legacy duplicate scope conversation',
+          projectIds: ['system:legacy-knowledge', 'system:legacy-knowledge'],
+        },
+      ];
+      for (const row of conversationRows) {
+        transaction.objectStore(STORES.conversations).put(row);
+      }
+      const messageRows = overrides?.messages ?? [
+        {
+          id: 'legacy-message',
+          conversationId: 'legacy-conversation',
+          content: 'verbatim message',
+        },
+      ];
+      for (const row of messageRows) {
+        transaction.objectStore(STORES.messages).put(row);
+      }
+      const transcriptRows = overrides?.transcripts ?? [
+        {
+          id: 'legacy-transcript',
+          videoKey: 'youtube:legacy',
+          transcript: { cues: [{ idx: 0, content: 'verbatim transcript' }] },
+        },
+      ];
+      for (const row of transcriptRows) {
+        transaction.objectStore(STORES.transcripts).put(row);
+      }
+      const documentRows = overrides?.documents ?? [
+        {
+          id: 'legacy-document',
+          videoKey: 'youtube:legacy',
+          title: 'Legacy knowledge',
+          url: '',
+          cuesCount: 1,
+          chunksCount: 1,
+          createdAt: 1000,
+          updatedAt: 1000,
+          status: 'indexed',
+        },
+      ];
+      for (const row of documentRows) {
+        transaction.objectStore(STORES.knowledgeDocuments).put(row);
+      }
+      const chunkRows = overrides?.chunks ?? [
+        {
+          id: 'legacy-chunk',
+          documentId: 'legacy-document',
+          videoKey: 'youtube:legacy',
+          videoTitle: 'Legacy knowledge',
+          chunkIndex: 0,
+          content: 'verbatim knowledge',
+          fromMs: 0,
+          toMs: 1000,
+          cueIndices: [0],
+        },
+      ];
+      for (const row of chunkRows) {
+        transaction.objectStore(STORES.knowledgeChunks).put(row);
+      }
       transaction.oncomplete = () => {
         db.close();
         resolve();
@@ -255,6 +312,12 @@ describe('v2 to v3 data migration retry behavior', () => {
         id: 'legacy-document',
         videoKey: 'youtube:legacy',
         title: 'Legacy knowledge',
+        url: '',
+        cuesCount: 1,
+        chunksCount: 1,
+        createdAt: 1000,
+        updatedAt: 1000,
+        status: 'indexed',
         sourceId: 'source:video:youtube:legacy',
       },
     ]);
@@ -262,9 +325,14 @@ describe('v2 to v3 data migration retry behavior', () => {
       {
         id: 'legacy-chunk',
         documentId: 'legacy-document',
-        content: 'verbatim knowledge',
-        sourceId: 'source:video:youtube:legacy',
         videoKey: 'youtube:legacy',
+        videoTitle: 'Legacy knowledge',
+        chunkIndex: 0,
+        content: 'verbatim knowledge',
+        fromMs: 0,
+        toMs: 1000,
+        cueIndices: [0],
+        sourceId: 'source:video:youtube:legacy',
       },
     ]);
   });
@@ -865,5 +933,332 @@ describe('v2 to v3 data migration retry behavior', () => {
       value: PROJECT_DATA_MIGRATION_VERSION,
     });
     reopenedDb.close();
+  });
+});
+
+describe('v2 to v3 post-upgrade application repository integration evidence (P8)', () => {
+  beforeEach(async () => {
+    await deleteDatabase();
+  });
+
+  it('executes the real migration/open path and provides usable Project, Source, and ProjectSource membership', async () => {
+    await createLegacyV2Database();
+
+    // Execute the real application open path through repositories
+    vi.resetModules();
+    const projectsRepo = await import('../repositories/projects');
+    const sourcesRepo = await import('../repositories/sources');
+    const dbModule = await import('../db');
+
+    // 1. Verify Project usability via repository
+    const legacyProject = await projectsRepo.getProject('system:legacy-knowledge');
+    expect(legacyProject).not.toBeNull();
+    expect(legacyProject).toMatchObject({
+      id: 'system:legacy-knowledge',
+      name: '已有知识库',
+      createdAt: expect.any(Number),
+      updatedAt: expect.any(Number),
+    });
+
+    const allProjects = await projectsRepo.listProjects();
+    expect(allProjects).toHaveLength(1);
+    expect(allProjects[0]).toEqual(legacyProject);
+
+    // 2. Verify Source usability via repository
+    const legacySource = await sourcesRepo.getSource('source:video:youtube:legacy');
+    expect(legacySource).not.toBeNull();
+    expect(legacySource).toMatchObject({
+      id: 'source:video:youtube:legacy',
+      type: 'video',
+      canonicalKey: 'video:youtube:legacy',
+      title: 'Legacy knowledge',
+      url: '',
+      video: { tid: 'youtube', vid: 'legacy' },
+      createdAt: expect.any(Number),
+      updatedAt: expect.any(Number),
+    });
+
+    const sourceByVideo = await sourcesRepo.getSourceByVideo({ tid: 'youtube', vid: 'legacy' });
+    expect(sourceByVideo).toEqual(legacySource);
+
+    // 3. Verify ProjectSource membership usability via repository
+    const projectSources = await sourcesRepo.listProjectSources('system:legacy-knowledge');
+    expect(projectSources).toEqual([legacySource]);
+
+    const sourceProjects = await sourcesRepo.listSourceProjects('source:video:youtube:legacy');
+    expect(sourceProjects).toEqual([legacyProject]);
+
+    const hasExact = await sourcesRepo.hasExactProjectSourceMembership(
+      'system:legacy-knowledge',
+      'source:video:youtube:legacy',
+    );
+    expect(hasExact).toBe(true);
+
+    // 4. Demonstrate post-upgrade membership mutations work seamlessly
+    const userProject = await projectsRepo.createProject('Research Workspace');
+    expect(userProject.name).toBe('Research Workspace');
+
+    await sourcesRepo.addSourceToProject(userProject.id, legacySource!.id);
+
+    const userProjectSources = await sourcesRepo.listProjectSources(userProject.id);
+    expect(userProjectSources).toEqual([legacySource]);
+
+    const multiSourceProjects = await sourcesRepo.listSourceProjects(legacySource!.id);
+    expect(multiSourceProjects.map((p) => p.id)).toEqual(
+      expect.arrayContaining(['system:legacy-knowledge', userProject.id]),
+    );
+    expect(multiSourceProjects).toHaveLength(2);
+
+    const membershipRows = await dbModule.dbGetAll(dbModule.STORES.projectSources);
+    expect(membershipRows).toHaveLength(2);
+  });
+
+  it('normalizes legacy Conversation project scope on read and supports post-upgrade scoping', async () => {
+    await createLegacyV2Database();
+
+    // Execute real open path
+    vi.resetModules();
+    const conversationsRepo = await import('../repositories/conversations');
+
+    // 1. Missing projectIds in v2 fixture normalizes to empty array
+    const legacyConv = await conversationsRepo.getConversation('legacy-conversation');
+    expect(legacyConv).not.toBeNull();
+    expect(legacyConv!.id).toBe('legacy-conversation');
+    expect(legacyConv!.title).toBe('Legacy conversation');
+    expect(legacyConv!.projectIds).toEqual([]);
+
+    // 2. Corrupted projectIds array (with empty/null elements) fails closed to []
+    const corruptConv = await conversationsRepo.getConversation('legacy-corrupt-scope');
+    expect(corruptConv).not.toBeNull();
+    expect(corruptConv!.projectIds).toEqual([]);
+
+    // 3. Duplicate projectIds array is deduplicated
+    const dupConv = await conversationsRepo.getConversation('legacy-duplicate-scope');
+    expect(dupConv).not.toBeNull();
+    expect(dupConv!.projectIds).toEqual(['system:legacy-knowledge']);
+
+    // 4. listConversations normalizes all active conversations
+    const convList = await conversationsRepo.listConversations();
+    expect(convList).toHaveLength(3);
+    for (const conv of convList) {
+      expect(Array.isArray(conv.projectIds)).toBe(true);
+      expect(conv.projectIds.every((id: unknown) => typeof id === 'string' && (id as string).trim().length > 0)).toBe(true);
+    }
+
+    // 5. Post-upgrade conversation project scoping mutation works
+    const scoped = await conversationsRepo.setConversationProjects('legacy-conversation', [
+      'system:legacy-knowledge',
+    ]);
+    expect(scoped).not.toBeNull();
+    expect(scoped!.projectIds).toEqual(['system:legacy-knowledge']);
+
+    const reloaded = await conversationsRepo.getConversation('legacy-conversation');
+    expect(reloaded!.projectIds).toEqual(['system:legacy-knowledge']);
+
+    // 6. Creating a new post-upgrade conversation with project scoping succeeds
+    const newConv = await conversationsRepo.createConversation({
+      title: 'New Scoped Conversation',
+      projectIds: ['system:legacy-knowledge'],
+    });
+    expect(newConv.projectIds).toEqual(['system:legacy-knowledge']);
+  });
+
+  it('demonstrates source-owned Knowledge search, scoped retrieval, and trusted citation references', async () => {
+    await createLegacyV2Database();
+
+    // Execute real open path
+    vi.resetModules();
+    const knowledgeRepo = await import('../repositories/knowledge');
+
+    // 1. Search knowledge within migrated legacy project scope
+    const hits = await knowledgeRepo.searchKnowledge('verbatim', {
+      projectIds: ['system:legacy-knowledge'],
+    });
+    expect(hits).toHaveLength(1);
+    const hit = hits[0]!;
+    expect(hit.chunk.id).toBe('legacy-chunk');
+    expect(hit.chunk.documentId).toBe('legacy-document');
+    expect(hit.chunk.sourceId).toBe('source:video:youtube:legacy');
+    expect(hit.chunk.videoKey).toBe('youtube:legacy');
+    expect(hit.source.id).toBe('source:video:youtube:legacy');
+    expect(hit.projectIds).toEqual(['system:legacy-knowledge']);
+
+    // Verify trusted MessageReference construction
+    expect(hit.reference).toEqual({
+      id: 'knowledge:legacy-chunk',
+      kind: 'video',
+      sourceId: 'source:video:youtube:legacy',
+      documentId: 'legacy-document',
+      chunkId: 'legacy-chunk',
+      title: 'Legacy knowledge',
+      url: '',
+      fromMs: 0,
+      toMs: 1000,
+      video: { tid: 'youtube', vid: 'legacy' },
+      projectId: 'system:legacy-knowledge',
+    });
+
+    // 2. Direct scoped chunk retrieval
+    const scopedChunk = await knowledgeRepo.getKnowledgeChunkInScope('legacy-chunk', {
+      projectIds: ['system:legacy-knowledge'],
+    });
+    expect(scopedChunk).not.toBeNull();
+    expect(scopedChunk!.id).toBe('legacy-chunk');
+    expect(scopedChunk!.sourceId).toBe('source:video:youtube:legacy');
+
+    // 3. Direct scoped chunk retrieval with reference
+    const chunkWithRef = await knowledgeRepo.getKnowledgeChunkWithReferenceInScope('legacy-chunk', {
+      projectIds: ['system:legacy-knowledge'],
+    });
+    expect(chunkWithRef).not.toBeNull();
+    expect(chunkWithRef!.chunk.id).toBe('legacy-chunk');
+    expect(chunkWithRef!.reference).toEqual(hit.reference);
+
+    // 4. Strict scope isolation: unlinked project scope yields no hits or references
+    const isolatedHits = await knowledgeRepo.searchKnowledge('verbatim', {
+      projectIds: ['unlinked-project'],
+    });
+    expect(isolatedHits).toEqual([]);
+
+    const isolatedChunk = await knowledgeRepo.getKnowledgeChunkInScope('legacy-chunk', {
+      projectIds: ['unlinked-project'],
+    });
+    expect(isolatedChunk).toBeNull();
+
+    const isolatedRef = await knowledgeRepo.getKnowledgeChunkWithReferenceInScope('legacy-chunk', {
+      projectIds: ['unlinked-project'],
+    });
+    expect(isolatedRef).toBeNull();
+  });
+
+  it('guarantees complete idempotency across reopen, repeat migration, and post-upgrade mutations', async () => {
+    await createLegacyV2Database();
+
+    // First open: executes real migration/open path
+    vi.resetModules();
+    const firstProjectsRepo = await import('../repositories/projects');
+    const firstSourcesRepo = await import('../repositories/sources');
+    const firstKnowledgeRepo = await import('../repositories/knowledge');
+    const firstDb = await import('../db');
+    const firstMigrations = await import('./project-v1');
+
+    const firstProject = await firstProjectsRepo.getProject('system:legacy-knowledge');
+    expect(firstProject).not.toBeNull();
+
+    // Snapshot complete persisted migrated records right after initial migration
+    const initialMigratedSnapshot = {
+      projects: await firstDb.dbGetAll<{ id: string; [key: string]: unknown }>(firstDb.STORES.projects),
+      sources: await firstDb.dbGetAll<{ id: string; [key: string]: unknown }>(firstDb.STORES.sources),
+      projectSources: await firstDb.dbGetAll<{ id: string; [key: string]: unknown }>(firstDb.STORES.projectSources),
+      documents: await firstDb.dbGetAll<{ id: string; [key: string]: unknown }>(firstDb.STORES.knowledgeDocuments),
+      chunks: await firstDb.dbGetAll<{ id: string; [key: string]: unknown }>(firstDb.STORES.knowledgeChunks),
+    };
+    expect(initialMigratedSnapshot.projects).toHaveLength(1);
+    expect(initialMigratedSnapshot.sources).toHaveLength(1);
+    expect(initialMigratedSnapshot.projectSources).toHaveLength(1);
+    expect(initialMigratedSnapshot.documents).toHaveLength(1);
+    expect(initialMigratedSnapshot.chunks).toHaveLength(1);
+
+    // Make one simple valid post-upgrade mutation through an application repository
+    const createdProject = await firstProjectsRepo.createProject('Post-upgrade Workspace');
+    expect(createdProject.name).toBe('Post-upgrade Workspace');
+
+    // Snapshot complete persisted records before reopen
+    const beforeReopenSnapshot = {
+      projects: await firstDb.dbGetAll<{ id: string; [key: string]: unknown }>(firstDb.STORES.projects),
+      sources: await firstDb.dbGetAll<{ id: string; [key: string]: unknown }>(firstDb.STORES.sources),
+      projectSources: await firstDb.dbGetAll<{ id: string; [key: string]: unknown }>(firstDb.STORES.projectSources),
+      documents: await firstDb.dbGetAll<{ id: string; [key: string]: unknown }>(firstDb.STORES.knowledgeDocuments),
+      chunks: await firstDb.dbGetAll<{ id: string; [key: string]: unknown }>(firstDb.STORES.knowledgeChunks),
+    };
+    expect(beforeReopenSnapshot.projects).toEqual(expect.arrayContaining([firstProject, createdProject]));
+    expect(beforeReopenSnapshot.sources).toEqual(initialMigratedSnapshot.sources);
+    expect(beforeReopenSnapshot.projectSources).toEqual(initialMigratedSnapshot.projectSources);
+    expect(beforeReopenSnapshot.documents).toEqual(initialMigratedSnapshot.documents);
+    expect(beforeReopenSnapshot.chunks).toEqual(initialMigratedSnapshot.chunks);
+
+    // Verify migration marker
+    const markerAfterFirst = await firstDb.dbGet<{ id: string; value: number }>(
+      firstDb.STORES.meta,
+      firstMigrations.DATA_MIGRATION_META_KEY,
+    );
+    expect(markerAfterFirst?.value).toBe(firstMigrations.PROJECT_DATA_MIGRATION_VERSION);
+
+    // Second open: fresh module load, simulates browser/extension restart
+    vi.resetModules();
+    const reopenedProjectsRepo = await import('../repositories/projects');
+    const reopenedSourcesRepo = await import('../repositories/sources');
+    const reopenedKnowledgeRepo = await import('../repositories/knowledge');
+    const reopenedDb = await import('../db');
+    const reopenedMigrations = await import('./project-v1');
+
+    // Verify post-upgrade mutation survives reopening
+    const reloadedCreatedProject = await reopenedProjectsRepo.getProject(createdProject.id);
+    expect(reloadedCreatedProject).toEqual(createdProject);
+
+    // Verify reopen through repositories
+    const reopenedProject = await reopenedProjectsRepo.getProject('system:legacy-knowledge');
+    expect(reopenedProject).toEqual(firstProject);
+
+    const projectList = await reopenedProjectsRepo.listProjects();
+    expect(projectList).toHaveLength(2);
+    expect(projectList).toEqual(expect.arrayContaining([firstProject, createdProject]));
+
+    const sourcesList = await reopenedSourcesRepo.listProjectSources('system:legacy-knowledge');
+    expect(sourcesList).toHaveLength(1);
+    expect(sourcesList[0]!.id).toBe('source:video:youtube:legacy');
+
+    // Run explicit data migration again to assert idempotency at migration layer
+    const underlyingDb = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open(reopenedDb.DB_NAME, reopenedDb.DB_VERSION);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    await reopenedMigrations.runDataMigrations(underlyingDb);
+    underlyingDb.close();
+
+    // Confirm meta version unchanged
+    const markerAfterSecond = await reopenedDb.dbGet<{ id: string; value: number }>(
+      reopenedDb.STORES.meta,
+      reopenedMigrations.DATA_MIGRATION_META_KEY,
+    );
+    expect(markerAfterSecond?.value).toBe(reopenedMigrations.PROJECT_DATA_MIGRATION_VERSION);
+
+    // Snapshot complete persisted records after reopen and repeat migration invocation
+    const afterRepeatSnapshot = {
+      projects: await reopenedDb.dbGetAll<{ id: string; [key: string]: unknown }>(reopenedDb.STORES.projects),
+      sources: await reopenedDb.dbGetAll<{ id: string; [key: string]: unknown }>(reopenedDb.STORES.sources),
+      projectSources: await reopenedDb.dbGetAll<{ id: string; [key: string]: unknown }>(reopenedDb.STORES.projectSources),
+      documents: await reopenedDb.dbGetAll<{ id: string; [key: string]: unknown }>(reopenedDb.STORES.knowledgeDocuments),
+      chunks: await reopenedDb.dbGetAll<{ id: string; [key: string]: unknown }>(reopenedDb.STORES.knowledgeChunks),
+    };
+
+    // Assert complete persisted record snapshot equality across reopen + repeat migration
+    expect(afterRepeatSnapshot).toEqual(beforeReopenSnapshot);
+
+    // Excluding genuinely expected post-upgrade mutation effects (createdProject),
+    // persisted migrated records match initial migrated state exactly with zero in-place drift
+    const migratedProjectsAfterRepeat = afterRepeatSnapshot.projects.filter(
+      (project) => project.id !== createdProject.id,
+    );
+    expect(migratedProjectsAfterRepeat).toEqual(initialMigratedSnapshot.projects);
+    expect(afterRepeatSnapshot.sources).toEqual(initialMigratedSnapshot.sources);
+    expect(afterRepeatSnapshot.projectSources).toEqual(initialMigratedSnapshot.projectSources);
+    expect(afterRepeatSnapshot.documents).toEqual(initialMigratedSnapshot.documents);
+    expect(afterRepeatSnapshot.chunks).toEqual(initialMigratedSnapshot.chunks);
+
+    // Confirm store counts
+    expect(await reopenedDb.dbCount(reopenedDb.STORES.projects)).toBe(2);
+    expect(await reopenedDb.dbCount(reopenedDb.STORES.sources)).toBe(1);
+    expect(await reopenedDb.dbCount(reopenedDb.STORES.projectSources)).toBe(1);
+    expect(await reopenedDb.dbCount(reopenedDb.STORES.knowledgeDocuments)).toBe(1);
+    expect(await reopenedDb.dbCount(reopenedDb.STORES.knowledgeChunks)).toBe(1);
+
+    // Confirm knowledge query remains intact
+    const hits = await reopenedKnowledgeRepo.searchKnowledge('verbatim', {
+      projectIds: ['system:legacy-knowledge'],
+    });
+    expect(hits).toHaveLength(1);
+    expect(hits[0]!.reference.projectId).toBe('system:legacy-knowledge');
   });
 });
