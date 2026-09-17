@@ -12,6 +12,7 @@ import type {
 import type { BilibiliPartsInfo } from '@/capture/adapters/bilibili';
 import type { ProjectKnowledgeSummary, SourceKnowledgeStatus } from './knowledge-readiness';
 import type { ProjectSourceImportJob } from './import-jobs';
+import type { WorkspaceSearchResults } from './repositories/workspace-search';
 
 export type { AsrMediaEventMessage, AsrMediaEventType, AsrMediaSnapshot };
 export type { Project, ProjectSource, Source, SourceType } from './domain';
@@ -21,6 +22,14 @@ export type {
   ProjectKnowledgeSummary,
   SourceKnowledgeStatus,
 } from './knowledge-readiness';
+export type {
+  WorkspaceSearchConversationHit,
+  WorkspaceSearchKnowledgeHit,
+  WorkspaceSearchProjectHit,
+  WorkspaceSearchProjectRef,
+  WorkspaceSearchResults,
+  WorkspaceSearchSourceHit,
+} from './repositories/workspace-search';
 export type {
   ImportJobItemStatus,
   ImportJobStatus,
@@ -75,6 +84,11 @@ export type Request =
   | { type: 'REMOVE_SOURCE_FROM_PROJECT'; projectId: string; sourceId: string }
   /** Batched, read-only Knowledge readiness for every Source in a Project. */
   | { type: 'GET_PROJECT_SOURCE_KNOWLEDGE_STATUS'; projectId: string }
+  /**
+   * Read-only Workspace search over Projects, Sources, Conversation titles and
+   * Knowledge. Knowledge stays limited to Sources of live Projects.
+   */
+  | { type: 'SEARCH_WORKSPACE'; query: string }
   /** Lexical Knowledge search restricted to one Project's effective Sources. */
   | { type: 'SEARCH_PROJECT_KNOWLEDGE'; projectId: string; query: string; limit?: number }
   /** A Source's chunks, readable only while it is an effective member of `projectId`. */
@@ -159,6 +173,10 @@ export interface ProjectKnowledgeItem {
   score?: number;
   reference: MessageReference;
 }
+
+export type WorkspaceSearchResult =
+  | ({ ok: true; query: string } & WorkspaceSearchResults)
+  | { ok: false; reason: 'invalid-request' | 'network-error'; error: string };
 
 export type ProjectKnowledgeSearchResult =
   | { ok: true; projectId: string; query: string; hits: ProjectKnowledgeItem[] }
@@ -267,6 +285,7 @@ export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
                                                   ? { ok: true } | ProjectRequestFailure
                                                 : R extends 'GET_PROJECT_SOURCE_KNOWLEDGE_STATUS'
                                                   ? ProjectSourceKnowledgeStatusResult
+                                                : R extends 'SEARCH_WORKSPACE' ? WorkspaceSearchResult
                                                 : R extends 'SEARCH_PROJECT_KNOWLEDGE' ? ProjectKnowledgeSearchResult
                                                 : R extends 'GET_SOURCE_KNOWLEDGE_CHUNKS' ? SourceKnowledgeChunksResult
                                                 : R extends 'GET_SOURCE_PROJECTS' ? Project[]

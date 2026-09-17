@@ -11,6 +11,10 @@ import { ConfirmAction } from './ConfirmAction';
 import { ProjectKnowledgeSummaryLine, SourceKnowledgeStatusView } from './SourceKnowledge';
 import { ProjectKnowledgeExplorer } from './ProjectKnowledgeExplorer';
 import { useProjectKnowledgeExplorer } from './useProjectKnowledgeExplorer';
+import { useWorkspaceSearch } from './useWorkspaceSearch';
+import { WorkspaceSearchResults, type SourceContextChooser } from './WorkspaceSearchResults';
+import { handleReferenceTimeAction } from '@/entrypoints/sidepanel/ReferenceList';
+import type { WorkspaceSearchKnowledgeHit } from '@/core/messaging';
 import { useProjectKnowledgeStatus } from './useProjectKnowledgeStatus';
 import { ProjectImportJobPanel } from './ProjectImportJobPanel';
 import { useProjectImportJob } from './useProjectImportJob';
@@ -135,6 +139,7 @@ export function Workspace() {
     void loadProjectSources(projectId);
     void knowledge.refresh();
   });
+  const workspaceSearch = useWorkspaceSearch();
   const knowledge = useProjectKnowledgeStatus(selectedProject?.id ?? null, {
     keepPolling: importJob.active,
   });
@@ -262,6 +267,7 @@ export function Workspace() {
       await projects.refresh();
       if (!isMountedRef.current) return true;
       setProjectFormOpen(false);
+      closeSearch();
       setNavSelection({ type: 'project', id: created.id });
       return true;
     } catch (err) {
@@ -315,6 +321,7 @@ export function Workspace() {
     );
     // Deleting a project also strips it from every conversation scope.
     await Promise.all([projects.refresh(), conversations.refresh()]);
+    workspaceSearch.rerun();
   };
 
   const handleRemoveSource = async (projectId: string, sourceId: string): Promise<void> => {
@@ -334,6 +341,7 @@ export function Workspace() {
       setSources((prev) => prev.filter((s) => s.id !== sourceId));
       await Promise.all([loadProjectSources(projectId), knowledge.refresh()]);
     }
+    workspaceSearch.rerun();
   };
 
   const handleRenameConversation = async (conversationId: string, title: string): Promise<boolean> => {
@@ -363,6 +371,7 @@ export function Workspace() {
     setNavSelection((current) =>
       current?.type === 'conversation' && current.id === conversationId ? null : current,
     );
+    workspaceSearch.rerun();
   };
 
   const handleExportConversation = async (conversation: Conversation): Promise<void> => {
@@ -379,6 +388,183 @@ export function Workspace() {
       if (isMountedRef.current) setConversationActionError(`导出失败：${errorText(err)}`);
     }
   };
+
+  /* ------------------------------------------------ Workspace search navigation */
+
+  const [searchDraft, setSearchDraft] = useState('');
+  const [searchNavBusy, setSearchNavBusy] = useState(false);
+  const [searchNotice, setSearchNotice] = useState<string | null>(null);
+  const [sourceChooser, setSourceChooser] = useState<SourceContextChooser | null>(null);
+  const [pendingBrowse, setPendingBrowse] = useState<
+    { projectId: string; sourceId: string; title: string; nonce: number } | null
+  >(null);
+  const searchNavTokenRef = useRef(0);
+
+  const closeSearch = useCallback(() => {
+    searchNavTokenRef.current += 1;
+    workspaceSearch.clear();
+    setSearchNotice(null);
+    setSourceChooser(null);
+    setSearchNavBusy(false);
+  }, [workspaceSearch.clear]);
+
+  /**
+   * Starts a navigation from a search result. Results are a snapshot, so every
+   * navigation re-reads the target from the worker first. The returned check
+   * turns false once another navigation, search, or close supersedes it.
+   */
+  const beginSearchNavigation = () => {
+    const token = ++searchNavTokenRef.current;
+    const generation = workspaceSearch.currentGeneration();
+    setSearchNavBusy(true);
+    setSearchNotice(null);
+    return () =>
+      isMountedRef.current &&
+      token === searchNavTokenRef.current &&
+      generation === workspaceSearch.currentGeneration();
+  };
+
+  const reportStaleResult = (message: string) => {
+    setSearchNotice(message);
+    setSourceChooser(null);
+    setSearchNavBusy(false);
+    workspaceSearch.rerun();
+  };
+
+  const navigateToSourceInProject = async (projectId: string, sourceId: string, title: string, isCurrent: () => boolean) => {
+    if (!projects.projects.some((p) => p.id === projectId)) await projects.refresh();
+    if (!isCurrent()) return;
+    closeSearch();
+    setPendingBrowse({ projectId, sourceId, title, nonce: Date.now() });
+    setNavSelection({ type: 'project', id: projectId });
+  };
+
+  const openSearchProject = async (projectId: string) => {
+    const isCurrent = beginSearchNavigation();
+    try {
+      const project = await send({ type: 'GET_PROJECT', projectId });
+      if (!isCurrent()) return;
+      if (!project) {
+        reportStaleResult('该项目已不存在，搜索结果已刷新。');
+        return;
+      }
+      if (!projects.projects.some((p) => p.id === projectId)) await projects.refresh();
+      if (!isCurrent()) return;
+      closeSearch();
+      setNavSelection({ type: 'project', id: projectId });
+    } catch (err) {
+      if (isCurrent()) {
+        setSearchNotice(errorText(err));
+        setSearchNavBusy(false);
+      }
+    }
+  };
+
+  const openSearchConversation = async (conversationId: string) => {
+    const isCurrent = beginSearchNavigation();
+    try {
+      const conversation = await send({ type: 'GET_CONVERSATION', conversationId });
+      if (!isCurrent()) return;
+      if (!conversation) {
+        reportStaleResult('该会话已被删除，搜索结果已刷新。');
+        return;
+      }
+      if (!conversations.conversations.some((c) => c.id === conversationId)) await conversations.refresh();
+      if (!isCurrent()) return;
+      closeSearch();
+      conversations.select(conversationId);
+      setNavSelection({ type: 'conversation', id: conversationId });
+    } catch (err) {
+      if (isCurrent()) {
+        setSearchNotice(errorText(err));
+        setSearchNavBusy(false);
+      }
+    }
+  };
+
+  /** A Source only opens inside a Project it currently belongs to, chosen explicitly when shared. */
+  const openSearchSource = async (source: { id: string; title: string }) => {
+    const isCurrent = beginSearchNavigation();
+    setSourceChooser(null);
+    try {
+      const owners = await send({ type: 'GET_SOURCE_PROJECTS', sourceId: source.id });
+      if (!isCurrent()) return;
+      const live = Array.isArray(owners) ? owners : [];
+      if (live.length === 0) {
+        reportStaleResult('该来源已不属于任何项目，搜索结果已刷新。');
+        return;
+      }
+      if (live.length === 1) {
+        await navigateToSourceInProject(live[0]!.id, source.id, source.title, isCurrent);
+        return;
+      }
+      setSourceChooser({
+        sourceId: source.id,
+        title: source.title,
+        projects: live.map((p) => ({ id: p.id, name: p.name })),
+      });
+      setSearchNavBusy(false);
+    } catch (err) {
+      if (isCurrent()) {
+        setSearchNotice(errorText(err));
+        setSearchNavBusy(false);
+      }
+    }
+  };
+
+  const chooseSourceProject = async (projectId: string) => {
+    const chooser = sourceChooser;
+    if (!chooser) return;
+    const isCurrent = beginSearchNavigation();
+    try {
+      const owners = await send({ type: 'GET_SOURCE_PROJECTS', sourceId: chooser.sourceId });
+      if (!isCurrent()) return;
+      if (!Array.isArray(owners) || !owners.some((p) => p.id === projectId)) {
+        reportStaleResult('该来源已不在所选项目中，搜索结果已刷新。');
+        return;
+      }
+      await navigateToSourceInProject(projectId, chooser.sourceId, chooser.title, isCurrent);
+    } catch (err) {
+      if (isCurrent()) {
+        setSearchNotice(errorText(err));
+        setSearchNavBusy(false);
+      }
+    }
+  };
+
+  /**
+   * Opens a Knowledge hit at its timestamp. The chunk is re-read through a
+   * Project the Source still belongs to, and the freshly built trusted
+   * reference is what gets opened.
+   */
+  const openSearchKnowledge = async (hit: WorkspaceSearchKnowledgeHit) => {
+    const isCurrent = beginSearchNavigation();
+    try {
+      const owners = await send({ type: 'GET_SOURCE_PROJECTS', sourceId: hit.sourceId });
+      if (!isCurrent()) return;
+      const owner = Array.isArray(owners) ? owners[0] : undefined;
+      if (!owner) {
+        reportStaleResult('该知识所属来源已不在任何项目中，搜索结果已刷新。');
+        return;
+      }
+      const reply = await send({ type: 'GET_SOURCE_KNOWLEDGE_CHUNKS', projectId: owner.id, sourceId: hit.sourceId });
+      if (!isCurrent()) return;
+      const fresh = reply?.ok === true ? reply.chunks.find((chunk) => chunk.chunkId === hit.chunkId) : undefined;
+      if (!fresh) {
+        reportStaleResult('该知识片段已不可用，搜索结果已刷新。');
+        return;
+      }
+      setSearchNavBusy(false);
+      handleReferenceTimeAction(fresh.reference);
+    } catch (err) {
+      if (isCurrent()) {
+        setSearchNotice(errorText(err));
+        setSearchNavBusy(false);
+      }
+    }
+  };
+
+  const searchActive = workspaceSearch.state.status !== 'idle';
 
   return (
     <div className="flex h-screen flex-col bg-white text-neutral-900 antialiased dark:bg-neutral-900 dark:text-neutral-100">
@@ -397,6 +583,38 @@ export function Workspace() {
             </span>
           </div>
         </div>
+
+        <form
+          data-testid="workspace-search-form"
+          role="search"
+          className="mx-4 flex min-w-0 max-w-md flex-1 items-center gap-1.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            searchNavTokenRef.current += 1;
+            setSearchNotice(null);
+            setSourceChooser(null);
+            setSearchNavBusy(false);
+            void workspaceSearch.run(searchDraft);
+          }}
+        >
+          <input
+            type="search"
+            data-testid="workspace-search-input"
+            aria-label="搜索工作区"
+            value={searchDraft}
+            onChange={(e) => setSearchDraft(e.target.value)}
+            placeholder="搜索项目、来源、会话和知识…"
+            className="min-w-0 flex-1 rounded-lg border border-neutral-200 bg-neutral-50 px-2.5 py-1.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
+          />
+          <button
+            type="submit"
+            data-testid="workspace-search-submit"
+            disabled={!searchDraft.trim()}
+            className="rounded-lg bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-blue-700 disabled:opacity-50"
+          >
+            搜索
+          </button>
+        </form>
 
         <div className="flex items-center gap-2">
           <ThemeToggle theme={theme} onChange={setTheme} />
@@ -515,7 +733,10 @@ export function Workspace() {
                         key={project.id}
                         type="button"
                         data-testid={`project-nav-item-${project.id}`}
-                        onClick={() => setNavSelection({ type: 'project', id: project.id })}
+                        onClick={() => {
+                          closeSearch();
+                          setNavSelection({ type: 'project', id: project.id });
+                        }}
                         className={`group flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-all ${
                           isSelected
                             ? 'bg-blue-50 text-blue-900 shadow-xs ring-1 ring-blue-500/20 dark:bg-blue-950/40 dark:text-blue-200 dark:ring-blue-400/20'
@@ -591,6 +812,7 @@ export function Workspace() {
                         type="button"
                         data-testid={`conversation-nav-item-${conv.id}`}
                         onClick={() => {
+                          closeSearch();
                           conversations.select(conv.id);
                           setNavSelection({ type: 'conversation', id: conv.id });
                         }}
@@ -639,7 +861,21 @@ export function Workspace() {
           className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-white p-6 md:p-8 dark:bg-neutral-900"
           data-testid="workspace-detail-pane"
         >
-          {selectedProject ? (
+          {searchActive ? (
+            <WorkspaceSearchResults
+              state={workspaceSearch.state}
+              busy={searchNavBusy}
+              notice={searchNotice}
+              chooser={sourceChooser}
+              onClose={closeSearch}
+              onOpenProject={(id) => void openSearchProject(id)}
+              onOpenConversation={(id) => void openSearchConversation(id)}
+              onOpenSource={(source) => void openSearchSource(source)}
+              onOpenKnowledge={(hit) => void openSearchKnowledge(hit)}
+              onChooseSourceProject={(id) => void chooseSourceProject(id)}
+              onCancelChooser={() => setSourceChooser(null)}
+            />
+          ) : selectedProject ? (
             <ProjectDetail
               key={selectedProject.id}
               project={selectedProject}
@@ -662,6 +898,8 @@ export function Workspace() {
               }
               onDeleteProject={() => handleDeleteProject(selectedProject.id)}
               onRemoveSource={(sourceId) => handleRemoveSource(selectedProject.id, sourceId)}
+              pendingBrowse={pendingBrowse?.projectId === selectedProject.id ? pendingBrowse : null}
+              onPendingBrowseConsumed={() => setPendingBrowse(null)}
             />
           ) : selectedConversation ? (
             <ConversationDetail
@@ -793,6 +1031,8 @@ function ProjectDetail({
   onRemoveSource,
   knowledge,
   importJob,
+  pendingBrowse,
+  onPendingBrowseConsumed,
 }: {
   project: Project;
   sources: Source[];
@@ -808,9 +1048,20 @@ function ProjectDetail({
   onRemoveSource: (sourceId: string) => Promise<void>;
   knowledge: ReturnType<typeof useProjectKnowledgeStatus>;
   importJob: ReturnType<typeof useProjectImportJob>;
+  /** A Source to open in the explorer, requested by a Workspace search result. */
+  pendingBrowse?: { sourceId: string; title: string; nonce: number } | null;
+  onPendingBrowseConsumed?: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const explorer = useProjectKnowledgeExplorer(project.id);
+
+  // The chunk read below is scoped to this Project by the worker, so a Source
+  // that left the Project in the meantime shows the not-found error.
+  useEffect(() => {
+    if (!pendingBrowse) return;
+    void explorer.openSource(pendingBrowse.sourceId, pendingBrowse.title);
+    onPendingBrowseConsumed?.();
+  }, [pendingBrowse?.nonce]);
   const [saving, setSaving] = useState(false);
 
   return (

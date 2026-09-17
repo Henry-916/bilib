@@ -51,6 +51,7 @@ import {
   listKnowledgeDocuments,
 } from '@/core/repositories/knowledge';
 import { readProjectSourceKnowledgeRecords } from '@/core/repositories/knowledge-status';
+import { searchWorkspace } from '@/core/repositories/workspace-search';
 import {
   resolveKnowledgeReadiness,
   summarizeKnowledgeReadiness,
@@ -236,6 +237,7 @@ const RESULT_SHAPED_REQUESTS = new Set<string>([
   'PAGE_EVENT',
   'IMPORT_PROJECT_SOURCE',
   'GET_PROJECT_SOURCE_KNOWLEDGE_STATUS',
+  'SEARCH_WORKSPACE',
   'SEARCH_PROJECT_KNOWLEDGE',
   'GET_SOURCE_KNOWLEDGE_CHUNKS',
   'START_PROJECT_SOURCE_IMPORT_JOB',
@@ -1276,6 +1278,21 @@ export async function handleMessage(
       // predicate. A rejection above never reaches this line.
       revokeTurnsWithProjectAccess(projectId);
       return { ok: true };
+    }
+
+    case 'SEARCH_WORKSPACE': {
+      if (!isExtensionPageSender(sender)) {
+        throw new Error('Unauthorized sender: workspace search is restricted to extension pages');
+      }
+      if (typeof message.query !== 'string') {
+        return { ok: false, reason: 'invalid-request', error: 'Invalid query' };
+      }
+      try {
+        const results = await searchWorkspace(message.query);
+        return { ok: true, query: message.query, ...results };
+      } catch (error: unknown) {
+        return { ok: false, reason: 'network-error', error: error instanceof Error ? error.message : String(error) };
+      }
     }
 
     case 'SEARCH_PROJECT_KNOWLEDGE': {
