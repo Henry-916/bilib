@@ -12,6 +12,7 @@ import {
   type ImportProjectSourceResult,
   type PageMessage,
   type PageVideo,
+  type ProjectKnowledgeItem,
   type Request,
   errorReply,
   type TranslatePortCommand,
@@ -44,6 +45,9 @@ import {
   deleteKnowledgeDocument,
   getKnowledgeStats,
   indexVideoTranscript,
+  listSourceKnowledgeInScope,
+  searchKnowledge,
+  type KnowledgeChunk,
   listKnowledgeDocuments,
 } from '@/core/repositories/knowledge';
 import { readProjectSourceKnowledgeRecords } from '@/core/repositories/knowledge-status';
@@ -232,6 +236,8 @@ const RESULT_SHAPED_REQUESTS = new Set<string>([
   'PAGE_EVENT',
   'IMPORT_PROJECT_SOURCE',
   'GET_PROJECT_SOURCE_KNOWLEDGE_STATUS',
+  'SEARCH_PROJECT_KNOWLEDGE',
+  'GET_SOURCE_KNOWLEDGE_CHUNKS',
   'START_PROJECT_SOURCE_IMPORT_JOB',
   'GET_PROJECT_SOURCE_IMPORT_JOBS',
   'CANCEL_PROJECT_SOURCE_IMPORT_JOB',
@@ -894,6 +900,26 @@ async function handleImportProjectSource(
   }
 }
 
+const DEFAULT_EXPLORER_SEARCH_RESULTS = 20;
+const MAX_EXPLORER_SEARCH_RESULTS = 50;
+
+function toProjectKnowledgeItem(
+  chunk: KnowledgeChunk,
+  reference: MessageReference,
+  score?: number,
+): ProjectKnowledgeItem {
+  return {
+    chunkId: chunk.id,
+    sourceId: chunk.sourceId,
+    chunkIndex: chunk.chunkIndex,
+    content: chunk.content,
+    fromMs: chunk.fromMs,
+    toMs: chunk.toMs,
+    ...(score === undefined ? {} : { score }),
+    reference: { ...reference },
+  };
+}
+
 export async function handleMessage(
   message: RouterMessage,
   sender: chrome.runtime.MessageSender,
@@ -1250,6 +1276,58 @@ export async function handleMessage(
       // predicate. A rejection above never reaches this line.
       revokeTurnsWithProjectAccess(projectId);
       return { ok: true };
+    }
+
+    case 'SEARCH_PROJECT_KNOWLEDGE': {
+      // Knowledge content is user data: only extension pages may read it.
+      if (!isExtensionPageSender(sender)) {
+        throw new Error('Unauthorized sender: knowledge reads are restricted to extension pages');
+      }
+      const { projectId, query } = message;
+      if (typeof projectId !== 'string' || !projectId.trim() || typeof query !== 'string') {
+        return { ok: false, reason: 'invalid-request', error: 'Invalid projectId or query' };
+      }
+      const limit =
+        typeof message.limit === 'number' && Number.isFinite(message.limit)
+          ? Math.min(Math.max(Math.floor(message.limit), 1), MAX_EXPLORER_SEARCH_RESULTS)
+          : DEFAULT_EXPLORER_SEARCH_RESULTS;
+      try {
+        // The scope is exactly the requested Project; the repository resolves
+        // its effective memberships inside one readonly transaction.
+        const hits = await searchKnowledge(query, { projectIds: [projectId] }, limit);
+        return {
+          ok: true,
+          projectId,
+          query,
+          hits: hits.map((hit) => toProjectKnowledgeItem(hit.chunk, hit.reference, hit.score)),
+        };
+      } catch (error: unknown) {
+        return { ok: false, reason: 'network-error', error: error instanceof Error ? error.message : String(error) };
+      }
+    }
+
+    case 'GET_SOURCE_KNOWLEDGE_CHUNKS': {
+      if (!isExtensionPageSender(sender)) {
+        throw new Error('Unauthorized sender: knowledge reads are restricted to extension pages');
+      }
+      const { projectId, sourceId } = message;
+      if (typeof projectId !== 'string' || !projectId.trim() || typeof sourceId !== 'string' || !sourceId.trim()) {
+        return { ok: false, reason: 'invalid-request', error: 'Invalid projectId or sourceId' };
+      }
+      try {
+        const chunks = await listSourceKnowledgeInScope(sourceId, { projectIds: [projectId] });
+        if (!chunks) {
+          return { ok: false, reason: 'not-found', error: '该来源不在此项目中或不存在' };
+        }
+        return {
+          ok: true,
+          projectId,
+          sourceId,
+          chunks: chunks.map((item) => toProjectKnowledgeItem(item.chunk, item.reference)),
+        };
+      } catch (error: unknown) {
+        return { ok: false, reason: 'network-error', error: error instanceof Error ? error.message : String(error) };
+      }
     }
 
     case 'GET_PROJECT_SOURCE_KNOWLEDGE_STATUS': {

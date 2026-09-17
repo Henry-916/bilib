@@ -740,6 +740,40 @@ function createKnowledgeReference(
   return reference;
 }
 
+/**
+ * Every retrievable chunk of one Source, read through a Project scope, in
+ * chunk order. The Source must be an effective member of the scope: a
+ * `sourceId` from another Project, a removed membership, a deleted Project,
+ * or Knowledge whose Source/Document/Chunk identities disagree all resolve to
+ * `null`, exactly like a Source that does not exist. Candidates pass the same
+ * integrity checks as `searchKnowledge`, and references are built only after.
+ */
+export async function listSourceKnowledgeInScope(
+  sourceId: string,
+  scope: KnowledgeSearchScope,
+): Promise<KnowledgeChunkWithReference[] | null> {
+  if (!isNonEmptyString(sourceId)) return null;
+  const projectIds = normalizeScopeProjectIds(scope);
+  if (projectIds.length === 0) return null;
+
+  const records = await readScopedKnowledgeRecords(projectIds, sourceId);
+  const sourceValue = records.sourcesById.get(sourceId);
+  const sourceProjectIds = records.sourceProjectIds.get(sourceId);
+  if (!sourceProjectIds || sourceProjectIds.length === 0 || !isUsableKnowledgeSource(sourceValue)) {
+    return null;
+  }
+  const source = sourceValue;
+  const results: KnowledgeChunkWithReference[] = [];
+  for (const candidate of records.candidates) {
+    const chunk = candidate.chunk;
+    if (!isScopedKnowledgeCandidate(chunk, candidate.document, sourceValue)) continue;
+    if (chunk.sourceId !== sourceId) continue;
+    results.push({ chunk, reference: createKnowledgeReference(chunk, source, sourceProjectIds) });
+  }
+  results.sort((a, b) => a.chunk.chunkIndex - b.chunk.chunkIndex || a.chunk.fromMs - b.chunk.fromMs);
+  return results;
+}
+
 /** A scoped chunk paired with its trusted reference, safe for agent citation. */
 export interface KnowledgeChunkWithReference {
   chunk: KnowledgeChunk;
@@ -939,7 +973,14 @@ function normalizeScopeProjectIds(scope: KnowledgeSearchScope): string[] {
   return [...new Set(scope.projectIds.filter(isNonEmptyString))];
 }
 
-function readScopedKnowledgeRecords(projectIds: string[]): Promise<ScopedKnowledgeRecords> {
+/**
+ * `onlySourceId` narrows the candidate read to one Source after membership has
+ * been resolved; it never widens the scope.
+ */
+function readScopedKnowledgeRecords(
+  projectIds: string[],
+  onlySourceId?: string,
+): Promise<ScopedKnowledgeRecords> {
   return dbTransaction<ScopedKnowledgeRecords>(
     [STORES.projects, STORES.sources, STORES.projectSources, STORES.knowledgeDocuments, STORES.knowledgeChunks],
     'readonly',
@@ -977,7 +1018,9 @@ function readScopedKnowledgeRecords(projectIds: string[]): Promise<ScopedKnowled
                 sourceProjectIds.set(sourceId, ids);
               }
             }
-            const effectiveSourceIds = [...sourceProjectIds.keys()];
+            const effectiveSourceIds = [...sourceProjectIds.keys()].filter(
+              (sourceId) => onlySourceId === undefined || sourceId === onlySourceId,
+            );
             if (effectiveSourceIds.length === 0) {
               complete({ candidates, sourcesById, sourceProjectIds });
               return;

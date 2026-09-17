@@ -75,6 +75,10 @@ export type Request =
   | { type: 'REMOVE_SOURCE_FROM_PROJECT'; projectId: string; sourceId: string }
   /** Batched, read-only Knowledge readiness for every Source in a Project. */
   | { type: 'GET_PROJECT_SOURCE_KNOWLEDGE_STATUS'; projectId: string }
+  /** Lexical Knowledge search restricted to one Project's effective Sources. */
+  | { type: 'SEARCH_PROJECT_KNOWLEDGE'; projectId: string; query: string; limit?: number }
+  /** A Source's chunks, readable only while it is an effective member of `projectId`. */
+  | { type: 'GET_SOURCE_KNOWLEDGE_CHUNKS'; projectId: string; sourceId: string }
   | { type: 'GET_SOURCE_PROJECTS'; sourceId: string }
   | { type: 'GET_SOURCE_PROJECTS'; video: VideoRef }
   | {
@@ -140,6 +144,30 @@ export type ProjectSourceKnowledgeStatusResult =
       summary: ProjectKnowledgeSummary;
     }
   | { ok: false; reason: 'project-not-found' | 'network-error'; error: string };
+
+/**
+ * One Knowledge chunk as shown in the Workspace explorer. `reference` is the
+ * repository-built trusted reference used for opening the original video.
+ */
+export interface ProjectKnowledgeItem {
+  chunkId: string;
+  sourceId: string;
+  chunkIndex: number;
+  content: string;
+  fromMs: number;
+  toMs: number;
+  score?: number;
+  reference: MessageReference;
+}
+
+export type ProjectKnowledgeSearchResult =
+  | { ok: true; projectId: string; query: string; hits: ProjectKnowledgeItem[] }
+  | { ok: false; reason: 'invalid-request' | 'network-error'; error: string };
+
+export type SourceKnowledgeChunksResult =
+  | { ok: true; projectId: string; sourceId: string; chunks: ProjectKnowledgeItem[] }
+  /** `not-found` covers a missing Source and one outside the Project alike. */
+  | { ok: false; reason: 'invalid-request' | 'not-found' | 'network-error'; error: string };
 
 export type ImportJobMutationResult =
   | { ok: true; job: ProjectSourceImportJob }
@@ -239,6 +267,8 @@ export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
                                                   ? { ok: true } | ProjectRequestFailure
                                                 : R extends 'GET_PROJECT_SOURCE_KNOWLEDGE_STATUS'
                                                   ? ProjectSourceKnowledgeStatusResult
+                                                : R extends 'SEARCH_PROJECT_KNOWLEDGE' ? ProjectKnowledgeSearchResult
+                                                : R extends 'GET_SOURCE_KNOWLEDGE_CHUNKS' ? SourceKnowledgeChunksResult
                                                 : R extends 'GET_SOURCE_PROJECTS' ? Project[]
                                                 : R extends 'IMPORT_PROJECT_SOURCE' ? ImportProjectSourceResult
                                                 : R extends

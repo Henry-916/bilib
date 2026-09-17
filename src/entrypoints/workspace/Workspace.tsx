@@ -9,6 +9,8 @@ import { DownloadIcon, EditIcon, TrashIcon } from '@/entrypoints/sidepanel/icons
 import { useTheme } from '@/ui/useTheme';
 import { ConfirmAction } from './ConfirmAction';
 import { ProjectKnowledgeSummaryLine, SourceKnowledgeStatusView } from './SourceKnowledge';
+import { ProjectKnowledgeExplorer } from './ProjectKnowledgeExplorer';
+import { useProjectKnowledgeExplorer } from './useProjectKnowledgeExplorer';
 import { useProjectKnowledgeStatus } from './useProjectKnowledgeStatus';
 import { ProjectImportJobPanel } from './ProjectImportJobPanel';
 import { useProjectImportJob } from './useProjectImportJob';
@@ -808,6 +810,7 @@ function ProjectDetail({
   importJob: ReturnType<typeof useProjectImportJob>;
 }) {
   const [editing, setEditing] = useState(false);
+  const explorer = useProjectKnowledgeExplorer(project.id);
   const [saving, setSaving] = useState(false);
 
   return (
@@ -919,6 +922,8 @@ function ProjectDetail({
         )}
       </div>
 
+      <ProjectKnowledgeExplorer explorer={explorer} />
+
       <ProjectImportJobPanel
         job={importJob.job}
         busy={importJob.busy}
@@ -1027,6 +1032,16 @@ function ProjectDetail({
                     <span>{formatDate(source.createdAt)}</span>
                   </span>
                   <div className="flex items-center gap-1.5">
+                    {knowledge.state?.byId[source.id]?.readiness === 'ready' && (
+                      <button
+                        type="button"
+                        data-testid={`browse-source-knowledge-${source.id}`}
+                        onClick={() => void explorer.openSource(source.id, source.title || source.url)}
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-neutral-500 transition hover:bg-neutral-100 hover:text-blue-600 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-blue-400"
+                      >
+                        <span>查看知识</span>
+                      </button>
+                    )}
                     {source.url && (
                       <a
                         href={source.url}
@@ -1044,7 +1059,12 @@ function ProjectDetail({
                       label="移除"
                       message="仅从当前项目移除；其他项目中的同一来源与知识不受影响。"
                       confirmLabel="确认移除"
-                      onConfirm={() => onRemoveSource(source.id)}
+                      onConfirm={async () => {
+                        await onRemoveSource(source.id);
+                        // Results read before the removal may include this Source.
+                        if (explorer.browse.sourceId === source.id) explorer.closeSource();
+                        if (explorer.search.query) void explorer.runSearch(explorer.search.query);
+                      }}
                       className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-neutral-500 transition hover:bg-red-50 hover:text-red-600 dark:text-neutral-400 dark:hover:bg-red-950/40 dark:hover:text-red-300"
                     />
                   </div>
