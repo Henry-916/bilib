@@ -1,0 +1,136 @@
+{
+  "datasetVersion": "retrieval-eval-v1",
+  "datasetFingerprint": "ed37a13c77280d739d94f7d0ead92c64c342b62a12f314179bb4e34d42f2abf3",
+  "retriever": "lexical searchKnowledge (current)",
+  "size": {
+    "projects": 4,
+    "sources": 11,
+    "chunks": 44,
+    "queries": 48,
+    "answerableQueries": 43,
+    "noAnswerQueries": 5
+  },
+  "cutoff": 10,
+  "overall": {
+    "recallAt5": 0.872,
+    "recallAt10": 0.895,
+    "mrrAt10": 0.822,
+    "noHitAccuracy": 0.0
+  },
+  "byCategory": {
+    "exact": {
+      "recallAt5": 1.0,
+      "recallAt10": 1.0,
+      "mrrAt10": 0.875,
+      "noHitAccuracy": null
+    },
+    "keyword": {
+      "recallAt5": 0.944,
+      "recallAt10": 0.944,
+      "mrrAt10": 0.944,
+      "noHitAccuracy": null
+    },
+    "title": {
+      "recallAt5": 1.0,
+      "recallAt10": 1.0,
+      "mrrAt10": 1.0,
+      "noHitAccuracy": null
+    },
+    "paraphrase": {
+      "recallAt5": 0.938,
+      "recallAt10": 0.938,
+      "mrrAt10": 0.688,
+      "noHitAccuracy": null
+    },
+    "synonym": {
+      "recallAt5": 0.667,
+      "recallAt10": 0.667,
+      "mrrAt10": 0.556,
+      "noHitAccuracy": null
+    },
+    "chinese": {
+      "recallAt5": 0.971,
+      "recallAt10": 0.971,
+      "mrrAt10": 0.902,
+      "noHitAccuracy": 0.0
+    },
+    "english": {
+      "recallAt5": 0.733,
+      "recallAt10": 0.733,
+      "mrrAt10": 0.667,
+      "noHitAccuracy": 0.0
+    },
+    "mixed": {
+      "recallAt5": 0.909,
+      "recallAt10": 1.0,
+      "mrrAt10": 0.909,
+      "noHitAccuracy": 0.0
+    },
+    "multi-source": {
+      "recallAt5": 0.65,
+      "recallAt10": 0.75,
+      "mrrAt10": 0.833,
+      "noHitAccuracy": null
+    },
+    "no-answer": {
+      "recallAt5": null,
+      "recallAt10": null,
+      "mrrAt10": null,
+      "noHitAccuracy": 0.0
+    },
+    "scoped": {
+      "recallAt5": 0.625,
+      "recallAt10": 0.625,
+      "mrrAt10": 0.75,
+      "noHitAccuracy": 0.0
+    }
+  },
+  "missesAt10": [
+    {
+      "queryId": "q26",
+      "query": "dictionary lookup complexity"
+    },
+    {
+      "queryId": "q28",
+      "query": "regularisation penalty on weights"
+    },
+    {
+      "queryId": "q47",
+      "query": "collision"
+    }
+  ],
+  "noAnswerFalseHits": [
+    {
+      "queryId": "q40",
+      "query": "卷积神经网络的池化层有什么作用",
+      "retrievedCount": 10
+    },
+    {
+      "queryId": "q41",
+      "query": "how does garbage collection work in Java",
+      "retrievedCount": 10
+    },
+    {
+      "queryId": "q42",
+      "query": "React useEffect 依赖数组",
+      "retrievedCount": 10
+    },
+    {
+      "queryId": "q43",
+      "query": "区块链共识算法",
+      "retrievedCount": 10
+    },
+    {
+      "queryId": "q46",
+      "query": "三次握手",
+      "retrievedCount": 3
+    }
+  ],
+  "correctness": {
+    "scopeIsolation": true,
+    "removedMembership": true,
+    "deletedProject": true,
+    "orphanCorruptFailedKnowledge": true,
+    "repeatedRankingsIdentical": true
+  }
+}
