@@ -74,6 +74,9 @@ const chromeMock = {
   },
   storage: {
     local: {
+      // The worker startup reconciles persisted import jobs.
+      get: vi.fn(async () => ({})),
+      set: vi.fn(async () => undefined),
       onChanged: { addListener: vi.fn() },
     },
   },

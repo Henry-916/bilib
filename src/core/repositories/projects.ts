@@ -40,14 +40,33 @@ export async function listProjects(): Promise<Project[]> {
 }
 
 export function renameProject(id: string, name: string): Promise<Project | null> {
-  const nextName = validName(name);
+  return updateProject(id, { name });
+}
+
+export type ProjectUpdateInput = { name?: string; description?: string | null };
+
+/**
+ * Applies a metadata patch to an existing Project. An omitted field is kept;
+ * an empty (or null) description clears it. The name, when present, must not
+ * be blank.
+ */
+export function updateProject(id: string, patch: ProjectUpdateInput): Promise<Project | null> {
+  const nextName = patch.name === undefined ? undefined : validName(patch.name);
+  const hasDescription = Object.prototype.hasOwnProperty.call(patch, 'description');
+  const nextDescription =
+    typeof patch.description === 'string' ? patch.description.trim() : '';
   return dbTransaction<Project | null>(STORES.projects, 'readwrite', (transaction, complete) => {
     const store = transaction.objectStore(STORES.projects);
     const request = store.get(id);
     request.onsuccess = () => {
       const project = request.result as Project | undefined;
       if (!project) { complete(null); return; }
-      const updated = { ...project, name: nextName, updatedAt: Date.now() };
+      const updated: Project = { ...project, updatedAt: Date.now() };
+      if (nextName !== undefined) updated.name = nextName;
+      if (hasDescription) {
+        if (nextDescription) updated.description = nextDescription;
+        else delete updated.description;
+      }
       store.put(updated);
       complete(updated);
     };

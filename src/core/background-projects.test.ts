@@ -9,6 +9,7 @@ const listSourceProjectsByVideoMock = vi.fn();
 const listSourceProjectsMock = vi.fn();
 const removeSourceFromProjectMock = vi.fn();
 const setConversationProjectsMock = vi.fn();
+const updateProjectMock = vi.fn();
 
 vi.mock('@/core/storage', () => ({
   clearTranscriptCache: vi.fn(),
@@ -67,6 +68,7 @@ vi.mock('@/core/repositories/projects', () => ({
   getProject: vi.fn(),
   listProjects: vi.fn(),
   renameProject: vi.fn(),
+  updateProject: (...args: unknown[]) => updateProjectMock(...args),
 }));
 
 vi.mock('@/core/repositories/sources', () => ({
@@ -177,6 +179,22 @@ describe('background Project/Source message routing', () => {
     };
 
     expect(incompleteRequest.type).toBe('ADD_VIDEO_TO_PROJECT');
+  });
+
+  it('routes UPDATE_PROJECT name/description patches without inventing omitted fields', async () => {
+    updateProjectMock.mockResolvedValue(project);
+
+    await handleMessage({ type: 'UPDATE_PROJECT', projectId: project.id, name: 'Renamed' }, sender);
+    expect(updateProjectMock).toHaveBeenLastCalledWith(project.id, { name: 'Renamed' });
+
+    await handleMessage(
+      { type: 'UPDATE_PROJECT', projectId: project.id, name: 'Renamed', description: '' },
+      sender,
+    );
+    expect(updateProjectMock).toHaveBeenLastCalledWith(project.id, { name: 'Renamed', description: '' });
+
+    await handleMessage({ type: 'UPDATE_PROJECT', projectId: project.id, description: 'Only desc' }, sender);
+    expect(updateProjectMock).toHaveBeenLastCalledWith(project.id, { description: 'Only desc' });
   });
 
   it('passes the complete VideoInfo unchanged to the atomic add operation', async () => {

@@ -10,7 +10,7 @@ import {
   saveMessage,
 } from './conversations';
 import { searchKnowledge } from './knowledge';
-import { createProject, deleteProject, getProject, listProjects, renameProject } from './projects';
+import { createProject, deleteProject, getProject, listProjects, renameProject, updateProject } from './projects';
 import {
   addSourceToProject,
   addVideoToProject,
@@ -37,6 +37,20 @@ describe('Project and Source repositories', () => {
     expect((await listProjects()).map((item) => item.id)).toContain(project.id);
     await deleteProject(project.id);
     expect(await getProject(project.id)).toBeNull();
+  });
+
+  it('patches project name and description independently and clears an empty description', async () => {
+    const project = await createProject({ name: 'Course', description: 'old' });
+    const described = await updateProject(project.id, { description: '  new description  ' });
+    expect(described).toMatchObject({ name: 'Course', description: 'new description' });
+    const renamed = await updateProject(project.id, { name: ' Renamed ' });
+    expect(renamed).toMatchObject({ name: 'Renamed', description: 'new description' });
+    const cleared = await updateProject(project.id, { name: 'Renamed', description: '' });
+    expect(cleared && 'description' in cleared).toBe(false);
+    expect(await getProject(project.id)).toEqual(cleared);
+    expect(await updateProject('missing', { name: 'x' })).toBeNull();
+    expect(() => updateProject(project.id, { name: '   ' })).toThrow('Project name must not be empty');
+    expect((await getProject(project.id))?.name).toBe('Renamed');
   });
 
   it('deduplicates membership and shares one source across projects', async () => {

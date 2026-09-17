@@ -1,7 +1,7 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VideoInfo } from '@/core/transcript';
-import { send, type BilibiliPartsInfo, type Source } from '@/core/messaging';
+import { send, type BilibiliPartsInfo, type ProjectSourceImportJob, type Source } from '@/core/messaging';
 import type { UseProjectsResult } from './useProjects';
 import { ProjectSelectDrawer } from './ProjectSelectDrawer';
 
@@ -1256,316 +1256,197 @@ describe('ProjectSelectDrawer component', () => {
     expect(countEl.props.children).toEqual(['已选 ', 1, '/', 3]);
   });
 
-  it('multiple Bilibili durable sources: one import returns failure and later source still starts/succeeds; correct sequential call/order and running/success/failure progress outcome', async () => {
+  /* --------------------------------------------- durable multi-P import job (Slice C) */
+
+  function jobOf(
+    projectId: string,
+    statuses: Array<'pending' | 'running' | 'indexed' | 'skipped' | 'failed' | 'cancelled'>,
+    status: ProjectSourceImportJob['status'],
+    extra: Partial<ProjectSourceImportJob> = {},
+  ): ProjectSourceImportJob {
+    return {
+      id: 'job-1',
+      projectId,
+      status,
+      currentIndex: 0,
+      items: statuses.map((itemStatus, i) => ({
+        sourceId: mockBilibiliSources[i]!.id,
+        title: mockBilibiliSources[i]!.title,
+        video: mockBilibiliSources[i]!.video,
+        status: itemStatus,
+        ...(itemStatus === 'failed' ? { reason: 'no-subtitles' as const, error: 'No subtitles available' } : {}),
+      })),
+      createdAt: 1,
+      updatedAt: 1,
+      ...extra,
+    };
+  }
+
+  function installJobWorker(projectSources: Source[] = mockBilibiliSources) {
+    const worker = { job: null as ProjectSourceImportJob | null, started: [] as string[][] };
     vi.mocked(send).mockImplementation(async (req: any): Promise<any> => {
-      if (req?.type === 'GET_BILIBILI_PARTS') {
-        return mockBilibiliPartsInfo;
+      switch (req?.type) {
+        case 'GET_BILIBILI_PARTS':
+          return mockBilibiliPartsInfo;
+        case 'GET_PROJECT_SOURCES':
+          return projectSources;
+        case 'START_PROJECT_SOURCE_IMPORT_JOB':
+          worker.started.push(req.sourceIds);
+          worker.job = jobOf(req.projectId, req.sourceIds.map(() => 'pending'), 'queued');
+          return { ok: true, job: worker.job };
+        case 'GET_PROJECT_SOURCE_IMPORT_JOBS':
+          return { ok: true, jobs: worker.job ? [worker.job] : [] };
+        case 'CANCEL_PROJECT_SOURCE_IMPORT_JOB':
+          worker.job = { ...worker.job!, cancelRequested: true };
+          return { ok: true, job: worker.job };
+        case 'RETRY_PROJECT_SOURCE_IMPORT_JOB':
+          return { ok: true, job: worker.job };
+        default:
+          return null;
       }
-      if (req?.type === 'GET_PROJECT_SOURCES') {
-        return mockBilibiliSources;
-      }
-      if (req?.type === 'IMPORT_PROJECT_SOURCE') {
-        if (req.sourceId === 'source-p1') {
-          return {
-            ok: false,
-            reason: 'no-subtitles',
-            operationId: req.operationId,
-            projectId: req.projectId,
-            sourceId: req.sourceId,
-          };
-        }
-        if (req.sourceId === 'source-p2') {
-          return {
-            ok: true,
-            status: 'indexed',
-            operationId: req.operationId,
-            projectId: req.projectId,
-            sourceId: req.sourceId,
-          };
-        }
-      }
-      return null;
     });
+    return worker;
+  }
 
-    const addVideosToProject = vi.fn(async () => ({
-      succeeded: [
-        {
-          tid: 'bilibili' as const,
-          vid: 'BV1xx',
-          title: '深入理解 TypeScript 核心 - P1',
-          url: 'https://www.bilibili.com/video/BV1xx?p=1',
-          durationMs: 600_000,
-        },
-        {
-          tid: 'bilibili' as const,
-          vid: 'BV1xx_2',
-          title: '深入理解 TypeScript 核心 - P2',
-          url: 'https://www.bilibili.com/video/BV1xx?p=2',
-          durationMs: 0,
-        },
-      ],
-      failed: [],
-      stale: false,
-    }));
-    const projectState = createMockProjectState({ addVideosToProject });
-    let renderer!: ReactTestRenderer;
+  function sentTypes(): string[] {
+    return vi.mocked(send).mock.calls.map(([m]: any) => m.type);
+  }
 
-    await act(async () => {
-      renderer = create(
-        <ProjectSelectDrawer
-          isOpen={true}
-          onClose={vi.fn()}
-          video={mockBilibiliVideo}
-          projectState={projectState}
-        />,
-      );
-    });
-
-    // Toggle P2 so P1 and P2 are selected
-    act(() => {
-      findByTestId(renderer.root, 'bilibili-part-checkbox-2').props.onChange();
-    });
-
-    // Join p2
-    const joinBtn = renderer.root.findByProps({ title: '将所选 2 个分P加入到 系统设计' });
+  async function joinSelectedParts(renderer: ReactTestRenderer, count: number) {
+    const joinBtn = renderer.root.findByProps({ title: `将所选 ${count} 个分P加入到 系统设计` });
     await act(async () => {
       await joinBtn.props.onClick();
     });
+  }
 
-    // Succeeded adding -> import panel appears
-    expect(findByTestId(renderer.root, 'bilibili-batch-import-panel')).toBeDefined();
-    const startBtn = findByTestId(renderer.root, 'start-batch-import-btn');
-    expect(startBtn).toBeDefined();
+  const p1p2Succeeded = {
+    succeeded: [
+      { tid: 'bilibili' as const, vid: 'BV1xx', title: 'Course P1', url: 'https://bilibili.com/video/BV1xx?p=1', durationMs: 600_000 },
+      { tid: 'bilibili' as const, vid: 'BV1xx_2', title: 'Course P2', url: 'https://bilibili.com/video/BV1xx?p=2', durationMs: 0 },
+    ],
+    failed: [],
+    stale: false,
+  };
 
-    // Click start import
-    await act(async () => {
-      await startBtn.props.onClick();
-    });
+  it('starts a worker job for the joined parts and renders its partial outcome with per-item failures', async () => {
+    vi.useFakeTimers();
+    try {
+      const worker = installJobWorker();
+      const projectState = createMockProjectState({ addVideosToProject: vi.fn(async () => p1p2Succeeded) });
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(
+          <ProjectSelectDrawer isOpen={true} onClose={vi.fn()} video={mockBilibiliVideo} projectState={projectState} />,
+        );
+      });
+      act(() => {
+        findByTestId(renderer.root, 'bilibili-part-checkbox-2').props.onChange();
+      });
+      await joinSelectedParts(renderer, 2);
 
-    // Sequential calls verification
-    const importCalls = vi.mocked(send).mock.calls.filter(([m]: any) => m.type === 'IMPORT_PROJECT_SOURCE');
-    expect(importCalls).toHaveLength(2);
-    expect(importCalls[0]?.[0]).toMatchObject({ sourceId: 'source-p1', projectId: 'p2' });
-    expect(importCalls[1]?.[0]).toMatchObject({ sourceId: 'source-p2', projectId: 'p2' });
+      await act(async () => {
+        await findByTestId(renderer.root, 'start-batch-import-btn').props.onClick();
+      });
+      expect(worker.started).toEqual([['source-p1', 'source-p2']]);
+      expect(sentTypes()).not.toContain('IMPORT_PROJECT_SOURCE');
+      expect(findByTestId(renderer.root, 'batch-import-status-text')).toBeDefined();
+      expect(findByTestId(renderer.root, 'batch-import-background-hint')).toBeDefined();
 
-    // Outcome summary: 1 succeeded, 1 failed
-    const summary = findByTestId(renderer.root, 'batch-import-result-summary');
-    expect(summary.props.children).toBe('导入完成：成功 1 个，失败 1 个');
+      worker.job = jobOf('p2', ['failed', 'indexed'], 'partial');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+      expect(findByTestId(renderer.root, 'batch-import-result-summary').props.children).toBe(
+        '导入完成：成功 1 个，失败 1 个',
+      );
+      expect(findAllByTestId(renderer.root, 'batch-import-failed-item-source-p1').length).toBeGreaterThan(0);
+      const retry = findByTestId(renderer.root, 'retry-batch-import-btn');
+      expect(retry.props.children).toBe('重试未完成的 1 个');
+      await act(async () => {
+        await retry.props.onClick();
+      });
+      expect(send).toHaveBeenCalledWith({ type: 'RETRY_PROJECT_SOURCE_IMPORT_JOB', jobId: 'job-1' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('cancellation after first success during a pending second: only current operation gets cancellation message, later sources are never imported, first success remains rendered', async () => {
-    let resolveP2!: (val: any) => void;
-    const p2Promise = new Promise((resolve) => {
-      resolveP2 = resolve;
-    });
-
-    vi.mocked(send).mockImplementation(async (req: any): Promise<any> => {
-      if (req?.type === 'GET_BILIBILI_PARTS') return mockBilibiliPartsInfo;
-      if (req?.type === 'GET_PROJECT_SOURCES') return mockBilibiliSources;
-      if (req?.type === 'IMPORT_PROJECT_SOURCE') {
-        if (req.sourceId === 'source-p1') {
-          return { ok: true, status: 'indexed', operationId: req.operationId, projectId: req.projectId, sourceId: req.sourceId };
-        }
-        if (req.sourceId === 'source-p2') {
-          return p2Promise;
-        }
-      }
-      if (req?.type === 'CANCEL_PROJECT_SOURCE_IMPORT') {
-        return { ok: true };
-      }
-      return null;
-    });
-
-    const addVideosToProject = vi.fn(async () => ({
-      succeeded: [
-        { tid: 'bilibili' as const, vid: 'BV1xx', title: 'Course P1', url: 'https://bilibili.com/video/BV1xx?p=1', durationMs: 600_000 },
-        { tid: 'bilibili' as const, vid: 'BV1xx_2', title: 'Course P2', url: 'https://bilibili.com/video/BV1xx?p=2', durationMs: 0 },
-        { tid: 'bilibili' as const, vid: 'BV1xx_3', title: 'Course P3', url: 'https://bilibili.com/video/BV1xx?p=3', durationMs: 0 },
-      ],
-      failed: [],
-      stale: false,
-    }));
-    const projectState = createMockProjectState({ addVideosToProject });
+  it('cancel sends a job cancellation; the cancelled job keeps its completed items', async () => {
+    const worker = installJobWorker();
+    worker.job = jobOf('p2', ['indexed', 'running', 'pending'], 'running');
     let renderer!: ReactTestRenderer;
-
     await act(async () => {
       renderer = create(
-        <ProjectSelectDrawer
-          isOpen={true}
-          onClose={vi.fn()}
-          video={mockBilibiliVideo}
-          projectState={projectState}
-        />,
+        <ProjectSelectDrawer isOpen={true} onClose={vi.fn()} video={mockBilibiliVideo} projectState={createMockProjectState()} />,
       );
     });
+    expect(findByTestId(renderer.root, 'batch-import-status-text').props.children).toBe(
+      '正在导入 (2/3)：深入理解 TypeScript 核心 - P2',
+    );
 
-    // Select all
-    act(() => {
-      findByTestId(renderer.root, 'bilibili-select-all-parts').props.onClick();
-    });
-
-    // Join p2
-    const joinBtn = renderer.root.findByProps({ title: '将所选 3 个分P加入到 系统设计' });
     await act(async () => {
-      await joinBtn.props.onClick();
+      await findByTestId(renderer.root, 'cancel-batch-import-btn').props.onClick();
     });
+    expect(send).toHaveBeenCalledWith({ type: 'CANCEL_PROJECT_SOURCE_IMPORT_JOB', jobId: 'job-1' });
+    expect(sentTypes()).not.toContain('CANCEL_PROJECT_SOURCE_IMPORT');
+    expect(findByTestId(renderer.root, 'cancel-batch-import-btn').props.disabled).toBe(true);
 
-    const startBtn = findByTestId(renderer.root, 'start-batch-import-btn');
-
-    // Click start import
+    worker.job = jobOf('p2', ['indexed', 'cancelled', 'cancelled'], 'cancelled', { cancelRequested: true });
     act(() => {
-      void startBtn.props.onClick();
+      renderer.update(
+        <ProjectSelectDrawer isOpen={false} onClose={vi.fn()} video={mockBilibiliVideo} projectState={createMockProjectState()} />,
+      );
     });
-
-    // Wait for P1 to resolve and P2 to be in flight
     await act(async () => {
-      await Promise.resolve();
+      renderer.update(
+        <ProjectSelectDrawer isOpen={true} onClose={vi.fn()} video={mockBilibiliVideo} projectState={createMockProjectState()} />,
+      );
     });
-
-    // P2 is running
-    const statusText = findByTestId(renderer.root, 'batch-import-status-text');
-    expect(statusText.props.children).toEqual(['正在导入 (', 2, '/', 3, ')：', '深入理解 TypeScript 核心 - P2']);
-
-    // Cancel while P2 is pending
-    const cancelBtn = findByTestId(renderer.root, 'cancel-batch-import-btn');
-    act(() => {
-      cancelBtn.props.onClick();
-    });
-
-    // Terminal display cancelled immediately without waiting for cancellation response
-    const cancelledSummary = findByTestId(renderer.root, 'batch-import-cancelled-summary');
-    expect(cancelledSummary.props.children).toBe('已取消导入（已完成 1 个）');
-
-    // Verify cancellation was sent for active P2 operationId only
-    const cancelCalls = vi.mocked(send).mock.calls.filter(([m]: any) => m.type === 'CANCEL_PROJECT_SOURCE_IMPORT');
-    expect(cancelCalls).toHaveLength(1);
-
-    // Resolve P2 late
-    await act(async () => {
-      resolveP2({ ok: true, status: 'indexed' });
-      await Promise.resolve();
-    });
-
-    // P3 was never imported
-    const importCalls = vi.mocked(send).mock.calls.filter(([m]: any) => m.type === 'IMPORT_PROJECT_SOURCE');
-    expect(importCalls).toHaveLength(2);
-    expect(importCalls.some(([m]: any) => m.sourceId === 'source-p3')).toBe(false);
-
-    // Cancelled summary still shows preserved first success
     expect(findByTestId(renderer.root, 'batch-import-cancelled-summary').props.children).toBe('已取消导入（已完成 1 个）');
   });
 
-  it('close drawer or video switch during pending import: no later stale result/progress reaches new/reopened drawer; operation cancellation is requested', async () => {
-    let resolveP1!: (val: any) => void;
-    const p1Promise = new Promise((resolve) => {
-      resolveP1 = resolve;
-    });
-
-    vi.mocked(send).mockImplementation(async (req: any): Promise<any> => {
-      if (req?.type === 'GET_BILIBILI_PARTS') return mockBilibiliPartsInfo;
-      if (req?.type === 'GET_PROJECT_SOURCES') return mockBilibiliSources;
-      if (req?.type === 'IMPORT_PROJECT_SOURCE') return p1Promise;
-      if (req?.type === 'CANCEL_PROJECT_SOURCE_IMPORT') return { ok: true };
-      return null;
-    });
-
-    const addVideosToProject = vi.fn(async () => ({
-      succeeded: [
-        { tid: 'bilibili' as const, vid: 'BV1xx', title: 'Course P1', url: 'https://bilibili.com/video/BV1xx?p=1', durationMs: 600_000 },
-      ],
-      failed: [],
-      stale: false,
-    }));
-    const projectState = createMockProjectState({ addVideosToProject });
+  it('closing the drawer during a running job sends no cancellation, and reopening shows the job still running', async () => {
+    const worker = installJobWorker();
+    const projectState = createMockProjectState({ addVideosToProject: vi.fn(async () => p1p2Succeeded) });
     let renderer!: ReactTestRenderer;
-
     await act(async () => {
       renderer = create(
-        <ProjectSelectDrawer
-          isOpen={true}
-          onClose={vi.fn()}
-          video={mockBilibiliVideo}
-          projectState={projectState}
-        />,
+        <ProjectSelectDrawer isOpen={true} onClose={vi.fn()} video={mockBilibiliVideo} projectState={projectState} />,
       );
     });
-
-    // Select P2 and join
     act(() => {
       findByTestId(renderer.root, 'bilibili-part-checkbox-2').props.onChange();
     });
-    const joinBtn = renderer.root.findByProps({ title: '将所选 2 个分P加入到 系统设计' });
+    await joinSelectedParts(renderer, 2);
     await act(async () => {
-      await joinBtn.props.onClick();
+      await findByTestId(renderer.root, 'start-batch-import-btn').props.onClick();
     });
 
-    const startBtn = findByTestId(renderer.root, 'start-batch-import-btn');
-    act(() => {
-      void startBtn.props.onClick();
-    });
-
-    expect(findByTestId(renderer.root, 'batch-import-status-text')).toBeDefined();
-
-    // 1. Close drawer during pending import
     act(() => {
       renderer.update(
-        <ProjectSelectDrawer
-          isOpen={false}
-          onClose={vi.fn()}
-          video={mockBilibiliVideo}
-          projectState={projectState}
-        />,
+        <ProjectSelectDrawer isOpen={false} onClose={vi.fn()} video={mockBilibiliVideo} projectState={projectState} />,
       );
     });
+    expect(sentTypes().filter((t) => t.startsWith('CANCEL'))).toEqual([]);
 
-    // Active operation cancellation was requested
-    expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'CANCEL_PROJECT_SOURCE_IMPORT' }),
+    worker.job = jobOf('p2', ['indexed', 'running'], 'running');
+    await act(async () => {
+      renderer.update(
+        <ProjectSelectDrawer isOpen={true} onClose={vi.fn()} video={mockBilibiliVideo} projectState={projectState} />,
+      );
+    });
+    expect(findByTestId(renderer.root, 'batch-import-status-text').props.children).toBe(
+      '正在导入 (2/2)：深入理解 TypeScript 核心 - P2',
     );
 
-    // Resolve late P1
-    await act(async () => {
-      resolveP1({ ok: true, status: 'indexed' });
-      await Promise.resolve();
-    });
-
-    // 2. Reopen drawer
-    act(() => {
-      renderer.update(
-        <ProjectSelectDrawer
-          isOpen={true}
-          onClose={vi.fn()}
-          video={mockBilibiliVideo}
-          projectState={projectState}
-        />,
-      );
-    });
-
-    // Stale import progress / summary must NOT reach reopened drawer
-    expect(findAllByTestId(renderer.root, 'bilibili-batch-import-panel')).toHaveLength(0);
-    expect(findAllByTestId(renderer.root, 'batch-import-status-text')).toHaveLength(0);
-    expect(findAllByTestId(renderer.root, 'batch-import-result-summary')).toHaveLength(0);
+    act(() => renderer.unmount());
+    expect(sentTypes().filter((t) => t.startsWith('CANCEL'))).toEqual([]);
   });
 
-  it('ensures only actual Project sources are queued (not an unjoined selected part) and no controls for regular one-video/Youtube path', async () => {
-    vi.mocked(send).mockImplementation(async (req: any): Promise<any> => {
-      if (req?.type === 'GET_BILIBILI_PARTS') return mockBilibiliPartsInfo;
-      if (req?.type === 'GET_PROJECT_SOURCES') {
-        // Project only contains source-p1 and source-p2 (P3 failed to join)
-        return [mockBilibiliSources[0], mockBilibiliSources[1]];
-      }
-      if (req?.type === 'IMPORT_PROJECT_SOURCE') {
-        return { ok: true, status: 'indexed', operationId: req.operationId, projectId: req.projectId, sourceId: req.sourceId };
-      }
-      return null;
-    });
-
-    // P1 and P2 succeeded, P3 failed
+  it('queues only Sources that are actually in the Project, and the YouTube path shows no import controls', async () => {
+    const worker = installJobWorker([mockBilibiliSources[0]!, mockBilibiliSources[1]!]);
     const addVideosToProject = vi.fn(async () => ({
-      succeeded: [
-        { tid: 'bilibili' as const, vid: 'BV1xx', title: 'Course P1', url: 'https://bilibili.com/video/BV1xx?p=1', durationMs: 600_000 },
-        { tid: 'bilibili' as const, vid: 'BV1xx_2', title: 'Course P2', url: 'https://bilibili.com/video/BV1xx?p=2', durationMs: 0 },
-      ],
+      succeeded: p1p2Succeeded.succeeded,
       failed: [
         { tid: 'bilibili' as const, vid: 'BV1xx_3', title: 'Course P3', url: 'https://bilibili.com/video/BV1xx?p=3', durationMs: 0 },
       ],
@@ -1573,134 +1454,66 @@ describe('ProjectSelectDrawer component', () => {
     }));
     const projectState = createMockProjectState({ addVideosToProject });
     let renderer!: ReactTestRenderer;
-
     await act(async () => {
       renderer = create(
-        <ProjectSelectDrawer
-          isOpen={true}
-          onClose={vi.fn()}
-          video={mockBilibiliVideo}
-          projectState={projectState}
-        />,
+        <ProjectSelectDrawer isOpen={true} onClose={vi.fn()} video={mockBilibiliVideo} projectState={projectState} />,
       );
     });
-
-    // Select all 3 parts
     act(() => {
       findByTestId(renderer.root, 'bilibili-select-all-parts').props.onClick();
     });
-
-    // Join p2
-    const joinBtn = renderer.root.findByProps({ title: '将所选 3 个分P加入到 系统设计' });
+    await joinSelectedParts(renderer, 3);
     await act(async () => {
-      await joinBtn.props.onClick();
+      await findByTestId(renderer.root, 'start-batch-import-btn').props.onClick();
     });
+    expect(worker.started).toEqual([['source-p1', 'source-p2']]);
 
-    // Panel states 2 parts succeeded (NOT claiming 3 parts)
-    const panel = findByTestId(renderer.root, 'bilibili-batch-import-panel');
-    const countMatches = panel.findAll(
-      (n) => Array.isArray(n.props?.children) && n.props.children.includes(2),
-    );
-    expect(countMatches.length).toBeGreaterThan(0);
-
-    // Start import
-    const startBtn = findByTestId(renderer.root, 'start-batch-import-btn');
-    await act(async () => {
-      await startBtn.props.onClick();
-    });
-
-    // Only source-p1 and source-p2 were called
-    const importCalls = vi.mocked(send).mock.calls.filter(([m]: any) => m.type === 'IMPORT_PROJECT_SOURCE');
-    expect(importCalls).toHaveLength(2);
-    expect(importCalls.map(([m]: any) => m.sourceId)).toEqual(['source-p1', 'source-p2']);
-
-    // Youtube path: mount with YouTube video and verify no import panel
     let ytRenderer!: ReactTestRenderer;
     await act(async () => {
       ytRenderer = create(
-        <ProjectSelectDrawer
-          isOpen={true}
-          onClose={vi.fn()}
-          video={mockVideo} // youtube
-          projectState={projectState}
-        />,
+        <ProjectSelectDrawer isOpen={true} onClose={vi.fn()} video={mockVideo} projectState={projectState} />,
       );
     });
     expect(findAllByTestId(ytRenderer.root, 'bilibili-batch-import-panel')).toHaveLength(0);
+    expect(sentTypes().filter((t) => t === 'GET_PROJECT_SOURCE_IMPORT_JOBS')).toHaveLength(1);
   });
 
-  it('created Project batch path enables import for created project sources', async () => {
-    vi.mocked(send).mockImplementation(async (req: any): Promise<any> => {
-      if (req?.type === 'GET_BILIBILI_PARTS') return mockBilibiliPartsInfo;
-      if (req?.type === 'GET_PROJECT_SOURCES' && req.projectId === 'p-new-created') {
-        return [mockBilibiliSources[0], mockBilibiliSources[1]];
-      }
-      if (req?.type === 'IMPORT_PROJECT_SOURCE') {
-        return { ok: true, status: 'indexed', operationId: req.operationId, projectId: req.projectId, sourceId: req.sourceId };
-      }
-      return null;
-    });
-
+  it('created Project batch path starts a job for the created project sources', async () => {
+    const worker = installJobWorker([mockBilibiliSources[0]!, mockBilibiliSources[1]!]);
     const createProjectAndAddVideos = vi.fn(async (name: string, desc?: string) => ({
       project: { id: 'p-new-created', name, description: desc, createdAt: 100, updatedAt: 100 },
-      result: {
-        succeeded: [
-          { tid: 'bilibili' as const, vid: 'BV1xx', title: 'Course P1', url: 'https://bilibili.com/video/BV1xx?p=1', durationMs: 600_000 },
-          { tid: 'bilibili' as const, vid: 'BV1xx_2', title: 'Course P2', url: 'https://bilibili.com/video/BV1xx?p=2', durationMs: 0 },
-        ],
-        failed: [],
-        stale: false,
-      },
+      result: p1p2Succeeded,
     }));
-
     const projectState = createMockProjectState({ createProjectAndAddVideos });
     let renderer!: ReactTestRenderer;
-
     await act(async () => {
       renderer = create(
-        <ProjectSelectDrawer
-          isOpen={true}
-          onClose={vi.fn()}
-          video={mockBilibiliVideo}
-          projectState={projectState}
-        />,
+        <ProjectSelectDrawer isOpen={true} onClose={vi.fn()} video={mockBilibiliVideo} projectState={projectState} />,
       );
     });
-
-    // Toggle P2
     act(() => {
       findByTestId(renderer.root, 'bilibili-part-checkbox-2').props.onChange();
     });
-
-    // Open create form
     const newProjectBtn = renderer.root.findAllByProps({ children: '新建项目' })[0];
     act(() => {
       newProjectBtn?.parent?.props.onClick();
     });
-
     const nameInput = renderer.root.findByProps({ placeholder: '项目名称（例如：机器学习核心实战）' });
     act(() => {
       nameInput.props.onChange({ target: { value: '新建的分P项目' } });
     });
-
-    const form = renderer.root.findByType('form');
     await act(async () => {
-      await form.props.onSubmit({ preventDefault: vi.fn() });
+      await renderer.root.findByType('form').props.onSubmit({ preventDefault: vi.fn() });
     });
 
-    // Import panel appears for created project
-    expect(findByTestId(renderer.root, 'bilibili-batch-import-panel')).toBeDefined();
-    const startBtn = findByTestId(renderer.root, 'start-batch-import-btn');
-    expect(startBtn).toBeDefined();
-
-    // Start import
     await act(async () => {
-      await startBtn.props.onClick();
+      await findByTestId(renderer.root, 'start-batch-import-btn').props.onClick();
     });
-
-    const importCalls = vi.mocked(send).mock.calls.filter(([m]: any) => m.type === 'IMPORT_PROJECT_SOURCE');
-    expect(importCalls).toHaveLength(2);
-    expect(importCalls[0]?.[0]).toMatchObject({ projectId: 'p-new-created', sourceId: 'source-p1' });
-    expect(importCalls[1]?.[0]).toMatchObject({ projectId: 'p-new-created', sourceId: 'source-p2' });
+    expect(send).toHaveBeenCalledWith({
+      type: 'START_PROJECT_SOURCE_IMPORT_JOB',
+      projectId: 'p-new-created',
+      sourceIds: ['source-p1', 'source-p2'],
+    });
+    expect(worker.started).toHaveLength(1);
   });
 });

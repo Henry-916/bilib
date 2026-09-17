@@ -86,17 +86,19 @@ export function ProjectSelectDrawer({
 
   const {
     importTarget,
+    job: importJob,
     batchState,
+    actionError: importActionError,
     prepareImportTarget,
     startImport,
     cancelImport,
+    retryImport,
     clearImport,
   } = useProjectSourceImport({
     isOpen,
     videoKey: currentVideoKey,
   });
 
-  const isImportRunning = batchState.status === 'running';
 
   // Generations & refs for stale guards
   const partsGenRef = useRef(0);
@@ -314,7 +316,7 @@ export function ProjectSelectDrawer({
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newProjectName.trim() || isCreating || actionLoadingProjectId !== null || isImportRunning) return;
+    if (!newProjectName.trim() || isCreating || actionLoadingProjectId !== null) return;
     clearError();
     setLocalError(null);
 
@@ -373,7 +375,7 @@ export function ProjectSelectDrawer({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            disabled={isCreating || actionLoadingProjectId !== null || isImportRunning}
+            disabled={isCreating || actionLoadingProjectId !== null}
             onClick={() => {
               clearError();
               setLocalError(null);
@@ -527,13 +529,13 @@ export function ProjectSelectDrawer({
         </div>
       )}
 
-      {/* Bilibili Multi-P Source Import Panel */}
-      {Boolean(importTarget || batchState.status !== 'idle') && importTarget && (
+      {/* Bilibili Multi-P Source Import Panel: observes the worker-owned job */}
+      {Boolean(importTarget || importJob) && (
         <div
           data-testid="bilibili-batch-import-panel"
           className="border-b border-blue-200/80 bg-blue-50/80 px-3 py-2 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200"
         >
-          {batchState.status === 'idle' && (
+          {batchState.status === 'idle' && importTarget && (
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 flex-1 items-center gap-1.5">
                 <FolderIcon className="h-3.5 w-3.5 shrink-0 text-blue-500" />
@@ -565,77 +567,127 @@ export function ProjectSelectDrawer({
           )}
 
           {batchState.status === 'running' && (
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                <RefreshIcon className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600 dark:text-blue-400" />
-                <span
-                  data-testid="batch-import-status-text"
-                  className="truncate text-[11px] font-medium text-blue-800 dark:text-blue-200"
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <RefreshIcon className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600 dark:text-blue-400" />
+                  <span
+                    data-testid="batch-import-status-text"
+                    className="truncate text-[11px] font-medium text-blue-800 dark:text-blue-200"
+                  >
+                    {batchState.cancelRequested
+                      ? `正在取消 (${batchState.currentIndex}/${batchState.total})…`
+                      : `正在导入 (${batchState.currentIndex}/${batchState.total})：${batchState.currentSourceTitle || '排队中…'}`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="cancel-batch-import-btn"
+                  disabled={batchState.cancelRequested}
+                  onClick={cancelImport}
+                  className="shrink-0 rounded border border-blue-300 bg-white px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:border-blue-800 dark:bg-neutral-800 dark:text-blue-300 dark:hover:bg-neutral-700"
                 >
-                  正在导入 ({batchState.currentIndex}/{batchState.total})：{batchState.currentSourceTitle || '…'}
-                </span>
+                  取消
+                </button>
               </div>
-              <button
-                type="button"
-                data-testid="cancel-batch-import-btn"
-                onClick={cancelImport}
-                className="shrink-0 rounded border border-blue-300 bg-white px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-neutral-800 dark:text-blue-300 dark:hover:bg-neutral-700"
+              <p
+                data-testid="batch-import-background-hint"
+                className="text-[10px] text-blue-600/80 dark:text-blue-300/80"
               >
-                取消
-              </button>
+                导入在后台进行，关闭面板不会中断；可在工作区查看进度。
+              </p>
             </div>
           )}
 
-          {batchState.status === 'completed' && (
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                {batchState.failureCount === 0 ? (
-                  <CheckIcon className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                ) : (
-                  <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                )}
-                <span
-                  data-testid="batch-import-result-summary"
-                  className="truncate text-[11px] font-medium text-blue-900 dark:text-blue-100"
-                >
-                  {batchState.failureCount === 0
-                    ? `导入完成：全部 ${batchState.successCount} 个分P已导入知识库`
-                    : `导入完成：成功 ${batchState.successCount} 个，失败 ${batchState.failureCount} 个`}
-                </span>
+          {(batchState.status === 'completed' ||
+            batchState.status === 'cancelled' ||
+            batchState.status === 'interrupted') && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  {batchState.status === 'completed' && batchState.failureCount === 0 ? (
+                    <CheckIcon className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  )}
+                  {batchState.status === 'completed' && (
+                    <span
+                      data-testid="batch-import-result-summary"
+                      className="truncate text-[11px] font-medium text-blue-900 dark:text-blue-100"
+                    >
+                      {batchState.failureCount === 0
+                        ? `导入完成：全部 ${batchState.successCount} 个分P已导入知识库`
+                        : `导入完成：成功 ${batchState.successCount} 个，失败 ${batchState.failureCount} 个`}
+                    </span>
+                  )}
+                  {batchState.status === 'cancelled' && (
+                    <span
+                      data-testid="batch-import-cancelled-summary"
+                      className="truncate text-[11px] font-medium text-neutral-700 dark:text-neutral-300"
+                    >
+                      {batchState.successCount > 0
+                        ? `已取消导入（已完成 ${batchState.successCount} 个）`
+                        : '已取消导入'}
+                    </span>
+                  )}
+                  {batchState.status === 'interrupted' && (
+                    <span
+                      data-testid="batch-import-interrupted-summary"
+                      className="truncate text-[11px] font-medium text-amber-800 dark:text-amber-200"
+                    >
+                      导入被中断（已完成 {batchState.successCount}/{batchState.total}）
+                    </span>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {batchState.retryableCount > 0 && (
+                    <button
+                      type="button"
+                      data-testid="retry-batch-import-btn"
+                      onClick={retryImport}
+                      className="rounded border border-blue-300 bg-white px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-neutral-800 dark:text-blue-300 dark:hover:bg-neutral-700"
+                    >
+                      {batchState.status === 'interrupted'
+                        ? '继续导入'
+                        : `重试未完成的 ${batchState.retryableCount} 个`}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={clearImport}
+                    className="rounded p-0.5 text-blue-400 hover:text-blue-600 dark:hover:text-blue-200"
+                    title="关闭提示"
+                  >
+                    <XIcon className="h-3 w-3" />
+                  </button>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={clearImport}
-                className="rounded p-0.5 text-blue-400 hover:text-blue-600 dark:hover:text-blue-200"
-                title="关闭提示"
-              >
-                <XIcon className="h-3 w-3" />
-              </button>
+              {batchState.results.some((r) => r.status === 'failed') && (
+                <ul className="max-h-20 space-y-0.5 overflow-y-auto text-[10px] text-red-700 dark:text-red-300">
+                  {batchState.results
+                    .filter((r) => r.status === 'failed')
+                    .map((r) => (
+                      <li
+                        key={r.sourceId}
+                        data-testid={`batch-import-failed-item-${r.sourceId}`}
+                        className="truncate"
+                        title={r.error}
+                      >
+                        {r.title}：{r.error || r.reason}
+                      </li>
+                    ))}
+                </ul>
+              )}
             </div>
           )}
 
-          {batchState.status === 'cancelled' && (
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-neutral-500 dark:text-neutral-400" />
-                <span
-                  data-testid="batch-import-cancelled-summary"
-                  className="truncate text-[11px] font-medium text-neutral-700 dark:text-neutral-300"
-                >
-                  {batchState.successCount > 0
-                    ? `已取消导入（已完成 ${batchState.successCount} 个）`
-                    : '已取消导入'}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={clearImport}
-                className="rounded p-0.5 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200"
-                title="关闭提示"
-              >
-                <XIcon className="h-3 w-3" />
-              </button>
-            </div>
+          {importActionError && (
+            <p
+              data-testid="batch-import-action-error"
+              className="mt-1 text-[10px] text-red-600 dark:text-red-400"
+            >
+              {importActionError}
+            </p>
           )}
         </div>
       )}
@@ -685,7 +737,6 @@ export function ProjectSelectDrawer({
                   !newProjectName.trim() ||
                   isCreating ||
                   actionLoadingProjectId !== null ||
-                  isImportRunning ||
                   !video ||
                   (!isDefaultCurrentOnly && selectedVideos.length === 0)
                 }
@@ -749,7 +800,7 @@ export function ProjectSelectDrawer({
             </p>
             <button
               type="button"
-              disabled={isCreating || actionLoadingProjectId !== null || isImportRunning}
+              disabled={isCreating || actionLoadingProjectId !== null}
               onClick={() => setIsCreateOpen(true)}
               className="mt-3 inline-flex items-center gap-1 rounded-md bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-600 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-blue-950/60 dark:text-blue-300"
             >
@@ -804,7 +855,6 @@ export function ProjectSelectDrawer({
                         !video ||
                         isCreating ||
                         actionLoadingProjectId != null ||
-                        isImportRunning ||
                         (!isDefaultCurrentOnly && selectedVideos.length === 0)
                       }
                       onClick={() => handleAddToProject(p)}

@@ -10,10 +10,23 @@ import type {
   AsrMediaSnapshot,
 } from '@/asr/protocol';
 import type { BilibiliPartsInfo } from '@/capture/adapters/bilibili';
+import type { ProjectKnowledgeSummary, SourceKnowledgeStatus } from './knowledge-readiness';
+import type { ProjectSourceImportJob } from './import-jobs';
 
 export type { AsrMediaEventMessage, AsrMediaEventType, AsrMediaSnapshot };
 export type { Project, ProjectSource, Source, SourceType } from './domain';
 export type { BilibiliPartsInfo };
+export type {
+  KnowledgeReadiness,
+  ProjectKnowledgeSummary,
+  SourceKnowledgeStatus,
+} from './knowledge-readiness';
+export type {
+  ImportJobItemStatus,
+  ImportJobStatus,
+  ProjectSourceImportJob,
+  ProjectSourceImportJobItem,
+} from './import-jobs';
 
 /**
  * One typed union for every cross-context message. Keeping it in a single file
@@ -51,12 +64,17 @@ export type Request =
   | { type: 'GET_PROJECT'; projectId: string }
   | { type: 'CREATE_PROJECT'; name: string; description?: string }
   | { type: 'CREATE_PROJECT_WITH_VIDEO'; name: string; description?: string; video: VideoInfo }
-  /** P1 currently supports project renaming; description updates are deferred. */
-  | { type: 'UPDATE_PROJECT'; projectId: string; name: string }
+  /**
+   * Metadata patch: an omitted field is kept, an empty description clears it.
+   * `name` stays accepted on its own for the original rename-only callers.
+   */
+  | { type: 'UPDATE_PROJECT'; projectId: string; name?: string; description?: string | null }
   | { type: 'DELETE_PROJECT'; projectId: string }
   | { type: 'GET_PROJECT_SOURCES'; projectId: string }
   | { type: 'ADD_VIDEO_TO_PROJECT'; projectId: string; video: VideoInfo }
   | { type: 'REMOVE_SOURCE_FROM_PROJECT'; projectId: string; sourceId: string }
+  /** Batched, read-only Knowledge readiness for every Source in a Project. */
+  | { type: 'GET_PROJECT_SOURCE_KNOWLEDGE_STATUS'; projectId: string }
   | { type: 'GET_SOURCE_PROJECTS'; sourceId: string }
   | { type: 'GET_SOURCE_PROJECTS'; video: VideoRef }
   | {
@@ -67,6 +85,15 @@ export type Request =
       force?: boolean;
     }
   | { type: 'CANCEL_PROJECT_SOURCE_IMPORT'; operationId: string }
+  /**
+   * Durable batch import owned by the worker. Closing the page that started
+   * it never cancels it; only CANCEL_PROJECT_SOURCE_IMPORT_JOB does.
+   */
+  | { type: 'START_PROJECT_SOURCE_IMPORT_JOB'; projectId: string; sourceIds: string[] }
+  | { type: 'GET_PROJECT_SOURCE_IMPORT_JOBS'; projectId?: string; jobId?: string }
+  | { type: 'CANCEL_PROJECT_SOURCE_IMPORT_JOB'; jobId: string }
+  /** Re-runs only the items that have not succeeded (failed / cancelled / pending). */
+  | { type: 'RETRY_PROJECT_SOURCE_IMPORT_JOB'; jobId: string }
   | { type: 'CANCEL_OPERATION'; operationId: string }
   /** MCP, all from the options page. */
   | { type: 'MCP_CONNECT'; server: McpServer }
@@ -104,6 +131,28 @@ export interface AutoIndexStatus {
   error?: string;
   reason?: string;
 }
+
+export type ProjectSourceKnowledgeStatusResult =
+  | {
+      ok: true;
+      projectId: string;
+      sources: SourceKnowledgeStatus[];
+      summary: ProjectKnowledgeSummary;
+    }
+  | { ok: false; reason: 'project-not-found' | 'network-error'; error: string };
+
+export type ImportJobMutationResult =
+  | { ok: true; job: ProjectSourceImportJob }
+  | {
+      ok: false;
+      reason: 'invalid-request' | 'project-not-found' | 'job-not-found' | 'job-already-running' | 'network-error';
+      error: string;
+      job?: ProjectSourceImportJob;
+    };
+
+export type ImportJobListResult =
+  | { ok: true; jobs: ProjectSourceImportJob[] }
+  | { ok: false; error: string };
 
 export interface ProjectRequestFailure {
   ok: false;
@@ -188,8 +237,16 @@ export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
                                                 : R extends 'ADD_VIDEO_TO_PROJECT' ? Source
                                                 : R extends 'REMOVE_SOURCE_FROM_PROJECT'
                                                   ? { ok: true } | ProjectRequestFailure
+                                                : R extends 'GET_PROJECT_SOURCE_KNOWLEDGE_STATUS'
+                                                  ? ProjectSourceKnowledgeStatusResult
                                                 : R extends 'GET_SOURCE_PROJECTS' ? Project[]
                                                 : R extends 'IMPORT_PROJECT_SOURCE' ? ImportProjectSourceResult
+                                                : R extends
+                                                    | 'START_PROJECT_SOURCE_IMPORT_JOB'
+                                                    | 'CANCEL_PROJECT_SOURCE_IMPORT_JOB'
+                                                    | 'RETRY_PROJECT_SOURCE_IMPORT_JOB'
+                                                  ? ImportJobMutationResult
+                                                : R extends 'GET_PROJECT_SOURCE_IMPORT_JOBS' ? ImportJobListResult
                                                 : R extends 'CANCEL_PROJECT_SOURCE_IMPORT' | 'CANCEL_OPERATION' ? { ok: boolean }
                                                 : { ok: boolean };
 

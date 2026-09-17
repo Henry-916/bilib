@@ -1,24 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   send,
+  type ImportJobMutationResult,
   type ImportProjectSourceFailureReason,
-  type ImportProjectSourceResult,
-  type ImportProjectSourceSuccessStatus,
+  type ProjectSourceImportJob,
   type Source,
 } from '@/core/messaging';
+import { importJobProgress, isActiveImportJob } from '@/core/import-jobs';
 import type { VideoInfo } from '@/core/transcript';
+
+export const IMPORT_JOB_POLL_MS = 1500;
 
 export interface BatchImportResultItem {
   sourceId: string;
   title: string;
   ok: boolean;
-  status?: ImportProjectSourceSuccessStatus;
-  reason?: ImportProjectSourceFailureReason;
+  status: ProjectSourceImportJob['items'][number]['status'];
+  reason?: ImportProjectSourceFailureReason | 'interrupted';
   error?: string;
 }
 
 export interface BatchImportState {
-  status: 'idle' | 'running' | 'completed' | 'cancelled';
+  status: 'idle' | 'running' | 'completed' | 'cancelled' | 'interrupted';
+  jobId: string | null;
   projectId: string | null;
   projectName: string | null;
   total: number;
@@ -26,6 +30,9 @@ export interface BatchImportState {
   currentSourceTitle: string;
   successCount: number;
   failureCount: number;
+  /** Items a retry would run: failed, cancelled or never finished. */
+  retryableCount: number;
+  cancelRequested: boolean;
   results: BatchImportResultItem[];
 }
 
@@ -42,314 +49,287 @@ export interface UseProjectSourceImportOptions {
 
 export interface UseProjectSourceImportResult {
   importTarget: ImportTarget | null;
+  job: ProjectSourceImportJob | null;
   batchState: BatchImportState;
+  actionError: string | null;
   prepareImportTarget: (
     projectId: string,
     projectName: string,
     succeededVideos: VideoInfo[],
   ) => Promise<void>;
   startImport: () => Promise<void>;
-  cancelImport: () => void;
+  cancelImport: () => Promise<void>;
+  retryImport: () => Promise<void>;
   clearImport: () => void;
 }
 
-let opCounter = 0;
-function createOperationId(): string {
-  opCounter += 1;
-  const rand = Math.random().toString(36).slice(2, 8);
-  return `import-op-${Date.now()}-${opCounter}-${rand}`;
+/** `bilibili:BV1xx_3` -> `BV1xx`: every part of one multi-P video shares it. */
+function bilibiliSeriesId(videoKey: string | null): string | null {
+  if (!videoKey || !videoKey.startsWith('bilibili:')) return null;
+  const vid = videoKey.slice('bilibili:'.length);
+  return vid.split('_')[0] || null;
 }
 
-function createInitialBatchState(
-  projectId: string | null = null,
-  projectName: string | null = null,
-  total = 0,
-): BatchImportState {
+function jobMatchesSeries(job: ProjectSourceImportJob, seriesId: string): boolean {
+  return job.items.some(
+    (item) => item.video?.tid === 'bilibili' && item.video.vid.split('_')[0] === seriesId,
+  );
+}
+
+function idleState(): BatchImportState {
   return {
     status: 'idle',
-    projectId,
-    projectName,
-    total,
+    jobId: null,
+    projectId: null,
+    projectName: null,
+    total: 0,
     currentIndex: 0,
     currentSourceTitle: '',
     successCount: 0,
     failureCount: 0,
+    retryableCount: 0,
+    cancelRequested: false,
     results: [],
   };
 }
 
+export function batchStateFromJob(
+  job: ProjectSourceImportJob | null,
+  target: ImportTarget | null,
+): BatchImportState {
+  if (!job) {
+    return target
+      ? { ...idleState(), projectId: target.projectId, projectName: target.projectName, total: target.sources.length }
+      : idleState();
+  }
+  const progress = importJobProgress(job);
+  const runningIndex = job.items.findIndex((item) => item.status === 'running');
+  const status: BatchImportState['status'] = isActiveImportJob(job)
+    ? 'running'
+    : job.status === 'cancelled'
+      ? 'cancelled'
+      : job.status === 'interrupted'
+        ? 'interrupted'
+        : 'completed';
+  return {
+    status,
+    jobId: job.id,
+    projectId: job.projectId,
+    projectName: target?.projectId === job.projectId ? target.projectName : null,
+    total: progress.total,
+    currentIndex: runningIndex >= 0 ? runningIndex + 1 : progress.done,
+    currentSourceTitle: runningIndex >= 0 ? job.items[runningIndex]!.title : '',
+    successCount: progress.succeeded,
+    failureCount: progress.failed,
+    retryableCount: progress.total - progress.succeeded,
+    cancelRequested: Boolean(job.cancelRequested),
+    results: job.items.map((item) => ({
+      sourceId: item.sourceId,
+      title: item.title,
+      ok: item.status === 'indexed' || item.status === 'skipped',
+      status: item.status,
+      ...(item.reason ? { reason: item.reason } : {}),
+      ...(item.error ? { error: item.error } : {}),
+    })),
+  };
+}
+
+/**
+ * Observer and controller for the durable multi-P import job.
+ *
+ * The job itself lives in the worker. This hook only starts, watches, cancels
+ * or retries it: closing the drawer, switching video or unmounting never
+ * sends a cancellation. Reopening the drawer on any part of the same Bilibili
+ * video reads the most recent job for it back from the worker.
+ */
 export function useProjectSourceImport({
   isOpen,
   videoKey,
 }: UseProjectSourceImportOptions): UseProjectSourceImportResult {
   const [importTarget, setImportTarget] = useState<ImportTarget | null>(null);
-  const [batchState, setBatchState] = useState<BatchImportState>(() => createInitialBatchState());
+  const [job, setJob] = useState<ProjectSourceImportJob | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const isOpenRef = useRef(isOpen);
   const videoKeyRef = useRef<string | null>(videoKey);
-  const batchGenRef = useRef(0);
-  const activeOpIdRef = useRef<string | null>(null);
-  const runOwnerRef = useRef<number | null>(null);
-  const runTokenRef = useRef(0);
+  const sessionGenRef = useRef(0);
+  const jobIdRef = useRef<string | null>(null);
+  const dismissedJobIdsRef = useRef(new Set<string>());
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
 
   isOpenRef.current = isOpen;
   videoKeyRef.current = videoKey;
+  jobIdRef.current = job?.id ?? null;
 
-  // Synchronous session invalidation during render:
-  // When drawer closes or video identity changes, immediately cancel any active operation,
-  // increment batch generation so in-flight calls are ignored, release run owner, and reset state.
+  // A drawer/video session change only resets what this view shows. The job
+  // keeps running in the worker and is read back when the view reopens.
   const sessionKey = `${isOpen ? 'open' : 'closed'}:${videoKey ?? ''}`;
   const [prevSessionKey, setPrevSessionKey] = useState(sessionKey);
   if (prevSessionKey !== sessionKey) {
     setPrevSessionKey(sessionKey);
-    batchGenRef.current += 1;
-    runOwnerRef.current = null;
-    if (activeOpIdRef.current) {
-      const opId = activeOpIdRef.current;
-      activeOpIdRef.current = null;
-      void send({ type: 'CANCEL_PROJECT_SOURCE_IMPORT', operationId: opId }).catch(() => {});
-    }
+    sessionGenRef.current += 1;
+    busyRef.current = false;
     setImportTarget(null);
-    setBatchState(createInitialBatchState());
+    setJob(null);
+    setActionError(null);
   }
 
-  // Cleanup on unmount
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      batchGenRef.current += 1;
-      runOwnerRef.current = null;
-      if (activeOpIdRef.current) {
-        const opId = activeOpIdRef.current;
-        activeOpIdRef.current = null;
-        void send({ type: 'CANCEL_PROJECT_SOURCE_IMPORT', operationId: opId }).catch(() => {});
-      }
+      mountedRef.current = false;
+      sessionGenRef.current += 1;
     };
   }, []);
+
+  const isSessionCurrent = useCallback((generation: number) => {
+    return mountedRef.current && generation === sessionGenRef.current;
+  }, []);
+
+  const acceptJob = useCallback((next: ProjectSourceImportJob | null | undefined, generation: number) => {
+    if (!isSessionCurrent(generation) || !next) return;
+    if (dismissedJobIdsRef.current.has(next.id)) return;
+    setJob(next);
+  }, [isSessionCurrent]);
+
+  // Restore the latest job for this Bilibili video when the view opens.
+  useEffect(() => {
+    const seriesId = bilibiliSeriesId(videoKey);
+    if (!isOpen || !seriesId) return;
+    const generation = sessionGenRef.current;
+    void (async () => {
+      try {
+        const reply = await send({ type: 'GET_PROJECT_SOURCE_IMPORT_JOBS' });
+        if (!isSessionCurrent(generation) || !reply || reply.ok !== true || !Array.isArray(reply.jobs)) return;
+        const latest = reply.jobs.find(
+          (candidate) => jobMatchesSeries(candidate, seriesId) && !dismissedJobIdsRef.current.has(candidate.id),
+        );
+        if (latest && jobIdRef.current === null) setJob(latest);
+      } catch {
+        // Restoring is best effort; the add/import flow still works.
+      }
+    })();
+  }, [isOpen, videoKey, isSessionCurrent]);
+
+  // Watch an active job while the view is open.
+  const activeJobId = job && isActiveImportJob(job) ? job.id : null;
+  useEffect(() => {
+    if (!isOpen || !activeJobId) return;
+    const generation = sessionGenRef.current;
+    const timer = setInterval(() => {
+      void (async () => {
+        try {
+          const reply = await send({ type: 'GET_PROJECT_SOURCE_IMPORT_JOBS', jobId: activeJobId });
+          if (reply?.ok === true) acceptJob(reply.jobs.find((candidate) => candidate.id === activeJobId), generation);
+        } catch {
+          // Try again on the next tick.
+        }
+      })();
+    }, IMPORT_JOB_POLL_MS);
+    return () => clearInterval(timer);
+  }, [isOpen, activeJobId, acceptJob]);
 
   const prepareImportTarget = useCallback(
     async (projectId: string, projectName: string, succeededVideos: VideoInfo[]) => {
       if (!isOpenRef.current || !videoKeyRef.current) return;
-      const targetVideoKey = videoKeyRef.current;
-      const currentGen = batchGenRef.current;
-
+      const generation = sessionGenRef.current;
       try {
-        const projectSources = await send({
-          type: 'GET_PROJECT_SOURCES',
-          projectId,
-        });
-
-        if (
-          !isOpenRef.current ||
-          videoKeyRef.current !== targetVideoKey ||
-          batchGenRef.current !== currentGen
-        ) {
-          return;
-        }
-
+        const projectSources = await send({ type: 'GET_PROJECT_SOURCES', projectId });
+        if (!isSessionCurrent(generation)) return;
         if (!Array.isArray(projectSources)) {
           setImportTarget(null);
           return;
         }
-
-        // Filter and match durable project sources for succeeded videos that are Bilibili
+        // Only durable Bilibili Sources actually in the Project are queued.
         const matched: Source[] = [];
-        for (const v of succeededVideos) {
-          const found = projectSources.find(
-            (s) => s.video?.tid === 'bilibili' && s.video.vid === v.vid,
-          );
-          if (found && !matched.some((m) => m.id === found.id)) {
-            matched.push(found);
-          }
+        for (const video of succeededVideos) {
+          const found = projectSources.find((s) => s.video?.tid === 'bilibili' && s.video.vid === video.vid);
+          if (found && !matched.some((m) => m.id === found.id)) matched.push(found);
         }
-
         if (matched.length > 0) {
-          setImportTarget({
-            projectId,
-            projectName,
-            sources: matched,
-          });
-          setBatchState(createInitialBatchState(projectId, projectName, matched.length));
+          setImportTarget({ projectId, projectName, sources: matched });
+          // A new target replaces the previously shown finished job.
+          setJob((current) => (current && isActiveImportJob(current) ? current : null));
         } else {
           setImportTarget(null);
-          setBatchState(createInitialBatchState());
         }
       } catch {
-        if (
-          !isOpenRef.current ||
-          videoKeyRef.current !== targetVideoKey ||
-          batchGenRef.current !== currentGen
-        ) {
-          return;
-        }
-        setImportTarget(null);
-        setBatchState(createInitialBatchState());
+        if (isSessionCurrent(generation)) setImportTarget(null);
       }
     },
-    [],
+    [isSessionCurrent],
+  );
+
+  const runMutation = useCallback(
+    async (request: () => Promise<ImportJobMutationResult>) => {
+      if (busyRef.current) return;
+      busyRef.current = true;
+      const generation = sessionGenRef.current;
+      setActionError(null);
+      try {
+        const reply = await request();
+        if (!isSessionCurrent(generation)) return;
+        if (!reply) {
+          setActionError('导入任务请求没有返回结果');
+          return;
+        }
+        if (reply.job) {
+          dismissedJobIdsRef.current.delete(reply.job.id);
+          setJob(reply.job);
+        }
+        if (!reply.ok) setActionError(reply.error);
+      } catch (err) {
+        if (isSessionCurrent(generation)) setActionError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (generation === sessionGenRef.current) busyRef.current = false;
+      }
+    },
+    [isSessionCurrent],
   );
 
   const startImport = useCallback(async () => {
     if (!importTarget || importTarget.sources.length === 0) return;
-    if (runOwnerRef.current !== null) {
-      return;
-    }
-    const runToken = ++runTokenRef.current;
-    runOwnerRef.current = runToken;
+    if (job && isActiveImportJob(job)) return;
+    const target = importTarget;
+    await runMutation(() =>
+      send({
+        type: 'START_PROJECT_SOURCE_IMPORT_JOB',
+        projectId: target.projectId,
+        sourceIds: target.sources.map((source) => source.id),
+      }),
+    );
+  }, [importTarget, job, runMutation]);
 
-    const currentGen = ++batchGenRef.current;
-    const targetVideoKey = videoKeyRef.current;
-    const targetProjectId = importTarget.projectId;
-    const targetProjectName = importTarget.projectName;
-    const sourcesToImport = [...importTarget.sources];
+  const cancelImport = useCallback(async () => {
+    const jobId = jobIdRef.current;
+    if (!jobId) return;
+    await runMutation(() => send({ type: 'CANCEL_PROJECT_SOURCE_IMPORT_JOB', jobId }));
+  }, [runMutation]);
 
-    // If an operation was active from prior generation, cancel it
-    if (activeOpIdRef.current) {
-      const opId = activeOpIdRef.current;
-      activeOpIdRef.current = null;
-      void send({ type: 'CANCEL_PROJECT_SOURCE_IMPORT', operationId: opId }).catch(() => {});
-    }
+  const retryImport = useCallback(async () => {
+    const jobId = jobIdRef.current;
+    if (!jobId) return;
+    await runMutation(() => send({ type: 'RETRY_PROJECT_SOURCE_IMPORT_JOB', jobId }));
+  }, [runMutation]);
 
-    setBatchState({
-      status: 'running',
-      projectId: targetProjectId,
-      projectName: targetProjectName,
-      total: sourcesToImport.length,
-      currentIndex: 0,
-      currentSourceTitle: '',
-      successCount: 0,
-      failureCount: 0,
-      results: [],
-    });
-
-    const isStale = () => {
-      return (
-        !isOpenRef.current ||
-        videoKeyRef.current !== targetVideoKey ||
-        batchGenRef.current !== currentGen
-      );
-    };
-
-    try {
-      for (let i = 0; i < sourcesToImport.length; i++) {
-        if (isStale()) {
-          return;
-        }
-
-        const source = sourcesToImport[i]!;
-        const opId = createOperationId();
-        activeOpIdRef.current = opId;
-
-        setBatchState((prev) => {
-          if (prev.status !== 'running' || isStale()) return prev;
-          return {
-            ...prev,
-            currentIndex: i + 1,
-            currentSourceTitle: source.title,
-          };
-        });
-
-        let result: ImportProjectSourceResult;
-        try {
-          result = await send({
-            type: 'IMPORT_PROJECT_SOURCE',
-            operationId: opId,
-            projectId: targetProjectId,
-            sourceId: source.id,
-          });
-        } catch (err) {
-          result = {
-            ok: false,
-            reason: 'network-error',
-            error: err instanceof Error ? err.message : String(err),
-            operationId: opId,
-            projectId: targetProjectId,
-            sourceId: source.id,
-          };
-        } finally {
-          if (activeOpIdRef.current === opId) {
-            activeOpIdRef.current = null;
-          }
-        }
-
-        if (isStale()) {
-          return;
-        }
-
-        const isSuccess = result.ok === true;
-        setBatchState((prev) => {
-          if (prev.status !== 'running' || isStale()) return prev;
-          return {
-            ...prev,
-            successCount: prev.successCount + (isSuccess ? 1 : 0),
-            failureCount: prev.failureCount + (isSuccess ? 0 : 1),
-            results: [
-              ...prev.results,
-              {
-                sourceId: source.id,
-                title: source.title,
-                ok: isSuccess,
-                status: result.ok ? result.status : undefined,
-                reason: !result.ok ? result.reason : undefined,
-                error: !result.ok ? result.error : undefined,
-              },
-            ],
-          };
-        });
-      }
-
-      if (!isStale()) {
-        setBatchState((prev) => {
-          if (prev.status !== 'running') return prev;
-          return {
-            ...prev,
-            status: 'completed',
-          };
-        });
-      }
-    } finally {
-      if (runOwnerRef.current === runToken) {
-        runOwnerRef.current = null;
-      }
-    }
-  }, [importTarget]);
-
-  const cancelImport = useCallback(() => {
-    batchGenRef.current += 1;
-    runOwnerRef.current = null;
-    const opToCancel = activeOpIdRef.current;
-    activeOpIdRef.current = null;
-
-    if (opToCancel) {
-      void send({
-        type: 'CANCEL_PROJECT_SOURCE_IMPORT',
-        operationId: opToCancel,
-      }).catch(() => {});
-    }
-
-    setBatchState((prev) => ({
-      ...prev,
-      status: 'cancelled',
-    }));
-  }, []);
-
+  /** Hides the panel locally. A running job is not affected. */
   const clearImport = useCallback(() => {
-    batchGenRef.current += 1;
-    runOwnerRef.current = null;
-    if (activeOpIdRef.current) {
-      const opId = activeOpIdRef.current;
-      activeOpIdRef.current = null;
-      void send({ type: 'CANCEL_PROJECT_SOURCE_IMPORT', operationId: opId }).catch(() => {});
-    }
+    if (jobIdRef.current) dismissedJobIdsRef.current.add(jobIdRef.current);
     setImportTarget(null);
-    setBatchState(createInitialBatchState());
+    setJob(null);
+    setActionError(null);
   }, []);
 
   return {
     importTarget,
-    batchState,
+    job,
+    batchState: batchStateFromJob(job, importTarget),
+    actionError,
     prepareImportTarget,
     startImport,
     cancelImport,
+    retryImport,
     clearImport,
   };
 }

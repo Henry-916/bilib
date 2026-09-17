@@ -46,6 +46,13 @@ import {
   indexVideoTranscript,
   listKnowledgeDocuments,
 } from '@/core/repositories/knowledge';
+import { readProjectSourceKnowledgeRecords } from '@/core/repositories/knowledge-status';
+import {
+  resolveKnowledgeReadiness,
+  summarizeKnowledgeReadiness,
+  type SourceKnowledgeStatus,
+} from '@/core/knowledge-readiness';
+import { createImportJobRunner } from '@/core/import-job-runner';
 import { batchTranslate } from '@/core/translation';
 import { capture, clearSniffedPayloads, recordSniffedPayload } from '@/capture';
 import {
@@ -60,6 +67,7 @@ import {
   autoIndexTranscript,
   clearAutoIndexStatus,
   getAutoIndexStatus,
+  getCachedAutoIndexStatus,
   recordManualIndexSuccess,
   resetAutoIndexStateForTesting,
   trackPendingAutoIndex,
@@ -95,6 +103,12 @@ export default defineBackground(() => {
 
   chrome.runtime?.onStartup?.addListener?.(() => {
     void registerInjectedScript();
+  });
+
+  // A fresh worker owns no import runner, so any job persisted as queued or
+  // running belongs to a worker that is gone: settle it as interrupted now.
+  void importJobs.listJobs().catch((error: unknown) => {
+    console.error('[vsub] could not reconcile import jobs', error);
   });
 
   chrome.storage?.local?.onChanged?.addListener?.((changes) => {
@@ -217,6 +231,11 @@ const RESULT_SHAPED_REQUESTS = new Set<string>([
   'ASR_MEDIA_EVENT',
   'PAGE_EVENT',
   'IMPORT_PROJECT_SOURCE',
+  'GET_PROJECT_SOURCE_KNOWLEDGE_STATUS',
+  'START_PROJECT_SOURCE_IMPORT_JOB',
+  'GET_PROJECT_SOURCE_IMPORT_JOBS',
+  'CANCEL_PROJECT_SOURCE_IMPORT_JOB',
+  'RETRY_PROJECT_SOURCE_IMPORT_JOB',
   'CANCEL_PROJECT_SOURCE_IMPORT',
   'CANCEL_OPERATION',
 ]);
@@ -321,9 +340,108 @@ export function isExtensionPageSender(sender?: chrome.runtime.MessageSender): bo
 }
 
 export const activeImportOperations = new Map<string, AbortController>();
+/** sourceId -> number of import operations currently running for it. */
+const activeImportSourceCounts = new Map<string, number>();
 
 export function resetImportOperationsForTesting(): void {
   activeImportOperations.clear();
+  activeImportSourceCounts.clear();
+  importJobs.resetForTesting();
+}
+
+function cancelImportOperation(operationId: string): void {
+  const controller = activeImportOperations.get(operationId);
+  if (controller) {
+    controller.abort(new DOMException('Operation cancelled', 'AbortError'));
+    activeImportOperations.delete(operationId);
+  }
+}
+
+/**
+ * Durable multi-Source import jobs. Each item runs through the same
+ * single-Source import path as IMPORT_PROJECT_SOURCE; the runner only
+ * sequences items and persists their results.
+ */
+export const importJobs = createImportJobRunner({
+  importSource: ({ operationId, projectId, sourceId, force }) =>
+    handleImportProjectSource({
+      type: 'IMPORT_PROJECT_SOURCE',
+      operationId,
+      projectId,
+      sourceId,
+      ...(force ? { force: true } : {}),
+    }),
+  cancelOperation: cancelImportOperation,
+  listProjectSources: async (projectId) => {
+    const project = await projectRepository.getProject(projectId);
+    if (!project) return null;
+    const sources = await sourceRepository.listProjectSources(projectId);
+    return sources.map((source) => ({ id: source.id, title: source.title, video: source.video }));
+  },
+});
+
+function trackImportSource(sourceId: string, delta: 1 | -1): void {
+  const next = (activeImportSourceCounts.get(sourceId) ?? 0) + delta;
+  if (next > 0) activeImportSourceCounts.set(sourceId, next);
+  else activeImportSourceCounts.delete(sourceId);
+}
+
+/**
+ * A video Source whose canonical key matches its own identity. Sources that
+ * are not Bilibili parts can still be (re)indexed from a stored transcript,
+ * but cannot fetch one without a tab.
+ */
+function consistentVideoRef(source: Source): VideoRef | null {
+  if (source.type !== 'video' || !source.video) return null;
+  const { tid, vid } = source.video;
+  if (typeof vid !== 'string' || !vid.trim()) return null;
+  if (source.canonicalKey !== `video:${tid}:${vid}`) return null;
+  return { tid, vid };
+}
+
+async function getProjectSourceKnowledgeStatus(projectId: string) {
+  const records = await readProjectSourceKnowledgeRecords(projectId);
+  if (!records) {
+    return {
+      ok: false as const,
+      reason: 'project-not-found' as const,
+      error: `Project ${projectId} not found`,
+    };
+  }
+  const sources: SourceKnowledgeStatus[] = records.map((record) => {
+    const { source, document } = record;
+    const ref = consistentVideoRef(source);
+    const inFlight =
+      activeImportSourceCounts.has(source.id) ||
+      (ref !== null && getCachedAutoIndexStatus(`${ref.tid}:${ref.vid}`)?.status === 'indexing');
+    const canFetchTranscript = isConsistentBilibiliSource(source).ok;
+    const resolved = resolveKnowledgeReadiness({
+      sourceId: source.id,
+      document: document
+        ? { status: document.status, errorMessage: document.errorMessage, updatedAt: document.updatedAt }
+        : null,
+      storedChunks: record.storedChunks,
+      hasOriginalTranscript: record.hasOriginalTranscript,
+      canFetchTranscript,
+      inFlight,
+    });
+    return {
+      sourceId: source.id,
+      readiness: resolved.readiness,
+      ...(resolved.error ? { error: resolved.error } : {}),
+      chunksCount: record.storedChunks,
+      ...(document ? { updatedAt: document.updatedAt } : {}),
+      hasOriginalTranscript: record.hasOriginalTranscript,
+      canFetchTranscript,
+      projectCount: record.projectCount,
+    };
+  });
+  return {
+    ok: true as const,
+    projectId,
+    sources,
+    summary: summarizeKnowledgeReadiness(sources),
+  };
 }
 
 async function handleImportProjectSource(
@@ -362,6 +480,7 @@ async function handleImportProjectSource(
 
   const controller = new AbortController();
   activeImportOperations.set(operationId, controller);
+  trackImportSource(sourceId, 1);
 
   try {
     if (controller.signal.aborted) {
@@ -412,9 +531,15 @@ async function handleImportProjectSource(
 
     const { source } = exactRecord;
 
-    // 2. Validate source is consistent Bilibili video source
+    // 2. Validate source identity. A consistent Bilibili part can fetch its
+    // transcript tablessly; any other consistent video Source can only be
+    // indexed from a transcript that is already stored.
     const consistency = isConsistentBilibiliSource(source);
-    if (!consistency.ok) {
+    const genericRef =
+      !consistency.ok && consistency.reason === 'unsupported' && source.video?.tid !== 'bilibili'
+        ? consistentVideoRef(source)
+        : null;
+    if (!consistency.ok && !genericRef) {
       return {
         ok: false,
         reason: consistency.reason,
@@ -425,7 +550,7 @@ async function handleImportProjectSource(
       };
     }
 
-    const videoRef = consistency.video;
+    const videoRef: VideoRef = consistency.ok ? consistency.video : genericRef!;
 
     if (controller.signal.aborted) {
       return {
@@ -503,6 +628,17 @@ async function handleImportProjectSource(
     }
 
     // 5. If no existing usable transcript, fetch tablessly using Bilibili adapter primitives
+    if (!transcript && !consistency.ok) {
+      return {
+        ok: false,
+        reason: 'unsupported',
+        error: '该来源暂无已保存的字幕，且不支持后台获取；请打开原视频获取字幕后重试',
+        operationId,
+        projectId,
+        sourceId,
+      };
+    }
+
     if (!transcript) {
       if (controller.signal.aborted) {
         return {
@@ -751,6 +887,7 @@ async function handleImportProjectSource(
       documentId: indexOutcome.document?.id ?? `doc_bilibili:${videoRef.vid}`,
     };
   } finally {
+    trackImportSource(sourceId, -1);
     if (activeImportOperations.get(operationId) === controller) {
       activeImportOperations.delete(operationId);
     }
@@ -1074,7 +1211,12 @@ export async function handleMessage(
     }
 
     case 'UPDATE_PROJECT': {
-      return projectRepository.renameProject(message.projectId, message.name);
+      const patch: projectRepository.ProjectUpdateInput = {};
+      if (message.name !== undefined) patch.name = message.name;
+      if (Object.prototype.hasOwnProperty.call(message, 'description')) {
+        patch.description = message.description ?? null;
+      }
+      return projectRepository.updateProject(message.projectId, patch);
     }
 
     case 'DELETE_PROJECT': {
@@ -1110,6 +1252,21 @@ export async function handleMessage(
       return { ok: true };
     }
 
+    case 'GET_PROJECT_SOURCE_KNOWLEDGE_STATUS': {
+      if (typeof message.projectId !== 'string' || !message.projectId.trim()) {
+        return { ok: false, reason: 'project-not-found', error: 'Missing projectId' };
+      }
+      try {
+        return await getProjectSourceKnowledgeStatus(message.projectId);
+      } catch (error: unknown) {
+        return {
+          ok: false,
+          reason: 'network-error',
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }
+
     case 'GET_SOURCE_PROJECTS': {
       if ('sourceId' in message) return sourceRepository.listSourceProjects(message.sourceId);
       if ('video' in message) {
@@ -1143,14 +1300,45 @@ export async function handleMessage(
         throw new Error('Unauthorized sender: cancellation requests are restricted to extension pages');
       }
       try {
-        const controller = activeImportOperations.get(message.operationId);
-        if (controller) {
-          controller.abort(new DOMException('Operation cancelled', 'AbortError'));
-          activeImportOperations.delete(message.operationId);
-        }
+        cancelImportOperation(message.operationId);
         return { ok: true };
       } catch {
         return { ok: false };
+      }
+    }
+
+    case 'START_PROJECT_SOURCE_IMPORT_JOB':
+    case 'CANCEL_PROJECT_SOURCE_IMPORT_JOB':
+    case 'RETRY_PROJECT_SOURCE_IMPORT_JOB': {
+      if (!isExtensionPageSender(sender)) {
+        throw new Error('Unauthorized sender: import job requests are restricted to extension pages');
+      }
+      try {
+        if (message.type === 'START_PROJECT_SOURCE_IMPORT_JOB') {
+          return await importJobs.startJob(message.projectId, message.sourceIds);
+        }
+        if (message.type === 'CANCEL_PROJECT_SOURCE_IMPORT_JOB') {
+          return await importJobs.cancelJob(message.jobId);
+        }
+        return await importJobs.retryJob(message.jobId);
+      } catch (error: unknown) {
+        return {
+          ok: false,
+          reason: 'network-error',
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }
+
+    case 'GET_PROJECT_SOURCE_IMPORT_JOBS': {
+      try {
+        const jobs = await importJobs.listJobs({
+          ...(typeof message.projectId === 'string' ? { projectId: message.projectId } : {}),
+          ...(typeof message.jobId === 'string' ? { jobId: message.jobId } : {}),
+        });
+        return { ok: true, jobs };
+      } catch (error: unknown) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
       }
     }
 

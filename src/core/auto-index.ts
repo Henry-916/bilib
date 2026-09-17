@@ -277,6 +277,8 @@ export async function autoIndexTranscript(options: AutoIndexOptions): Promise<Au
       const errorMessage = error instanceof Error ? error.message : String(error);
 
       if (options.projectId && isRequiredProjectMembershipRevokedError(error)) {
+        // Nothing was written; do not leave a permanent in-memory 'indexing'.
+        if (statusRegistry.get(vKey)?.status === 'indexing') statusRegistry.delete(vKey);
         return {
           ok: false,
           status: 'failed',

@@ -1,9 +1,10 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useEffect } from 'react';
-import { send, type Source } from '@/core/messaging';
+import { send, type ProjectSourceImportJob, type Source } from '@/core/messaging';
 import type { VideoInfo } from '@/core/transcript';
 import {
+  IMPORT_JOB_POLL_MS,
   useProjectSourceImport,
   type UseProjectSourceImportOptions,
   type UseProjectSourceImportResult,
@@ -159,392 +160,261 @@ describe('useProjectSourceImport hook', () => {
     renderer.unmount();
   });
 
-  it('executes sequential queue in exact order, continuing after failure without rollback', async () => {
+  /* ------------------------------------------------ durable job observer/controller */
+
+  function makeJob(overrides: Partial<ProjectSourceImportJob> = {}): ProjectSourceImportJob {
+    return {
+      id: 'job-1',
+      projectId: 'p-1',
+      status: 'running',
+      currentIndex: 0,
+      items: [
+        { sourceId: 'src-p1', title: 'Course P1', video: { tid: 'bilibili', vid: 'BV1xx_1' }, status: 'running' },
+        { sourceId: 'src-p2', title: 'Course P2', video: { tid: 'bilibili', vid: 'BV1xx_2' }, status: 'pending' },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+      ...overrides,
+    };
+  }
+
+  /** A stand-in for the worker: the job lives here, not in the hook. */
+  function installWorker(initial: ProjectSourceImportJob | null = null) {
+    const worker = { job: initial as ProjectSourceImportJob | null };
     vi.mocked(send).mockImplementation(async (msg: any): Promise<any> => {
-      if (msg.type === 'GET_PROJECT_SOURCES') return mockProjectSources;
-      if (msg.type === 'IMPORT_PROJECT_SOURCE') {
-        if (msg.sourceId === 'src-p1') {
-          return { ok: false, reason: 'no-subtitles', operationId: msg.operationId, projectId: msg.projectId, sourceId: msg.sourceId };
-        }
-        if (msg.sourceId === 'src-p2') {
-          return { ok: true, status: 'indexed', operationId: msg.operationId, projectId: msg.projectId, sourceId: msg.sourceId };
-        }
+      switch (msg.type) {
+        case 'GET_PROJECT_SOURCES':
+          return mockProjectSources;
+        case 'START_PROJECT_SOURCE_IMPORT_JOB':
+          worker.job = makeJob({
+            items: msg.sourceIds.map((sourceId: string, i: number) => ({
+              sourceId,
+              title: `Course P${i + 1}`,
+              video: { tid: 'bilibili', vid: `BV1xx_${i + 1}` },
+              status: 'pending',
+            })),
+            status: 'queued',
+          });
+          return { ok: true, job: worker.job };
+        case 'GET_PROJECT_SOURCE_IMPORT_JOBS':
+          return { ok: true, jobs: worker.job ? [worker.job] : [] };
+        case 'CANCEL_PROJECT_SOURCE_IMPORT_JOB':
+          worker.job = { ...worker.job!, cancelRequested: true };
+          return { ok: true, job: worker.job };
+        case 'RETRY_PROJECT_SOURCE_IMPORT_JOB':
+          worker.job = {
+            ...worker.job!,
+            status: 'queued',
+            items: worker.job!.items.map((item) =>
+              item.status === 'indexed' ? item : { ...item, status: 'pending', reason: undefined, error: undefined },
+            ),
+          };
+          return { ok: true, job: worker.job };
+        default:
+          return null;
       }
-      return null;
     });
+    return worker;
+  }
 
-    let hookResult!: UseProjectSourceImportResult;
+  function mount(options: UseProjectSourceImportOptions) {
+    const ref: { current: UseProjectSourceImportResult | null } = { current: null };
     let renderer!: ReactTestRenderer;
-
     act(() => {
-      renderer = create(
-        <Harness
-          options={{ isOpen: true, videoKey: 'bilibili:BV1xx_1' }}
-          onReady={(val) => {
-            hookResult = val;
-          }}
-        />,
-      );
+      renderer = create(<Harness options={options} onReady={(value) => (ref.current = value)} />);
     });
+    return {
+      get hook() {
+        return ref.current!;
+      },
+      renderer,
+      update(next: UseProjectSourceImportOptions) {
+        act(() => {
+          renderer.update(<Harness options={next} onReady={(value) => (ref.current = value)} />);
+        });
+      },
+    };
+  }
 
+  function cancelMessages() {
+    return vi
+      .mocked(send)
+      .mock.calls.map(([m]: any) => m.type)
+      .filter((type: string) => type === 'CANCEL_PROJECT_SOURCE_IMPORT' || type === 'CANCEL_PROJECT_SOURCE_IMPORT_JOB');
+  }
+
+  it('starts one durable worker job for the prepared sources instead of looping imports in the UI', async () => {
+    installWorker();
+    const view = mount({ isOpen: true, videoKey: 'bilibili:BV1xx_1' });
     await act(async () => {
-      await hookResult.prepareImportTarget('p-1', '测试项目', mockSucceededVideos);
+      await view.hook.prepareImportTarget('p-1', '测试项目', mockSucceededVideos);
     });
-
     await act(async () => {
-      await hookResult.startImport();
+      await view.hook.startImport();
     });
 
-    expect(hookResult.batchState.status).toBe('completed');
-    expect(hookResult.batchState.total).toBe(2);
-    expect(hookResult.batchState.successCount).toBe(1);
-    expect(hookResult.batchState.failureCount).toBe(1);
-    expect(hookResult.batchState.results).toHaveLength(2);
-    expect(hookResult.batchState.results[0]?.ok).toBe(false);
-    expect(hookResult.batchState.results[0]?.reason).toBe('no-subtitles');
-    expect(hookResult.batchState.results[1]?.ok).toBe(true);
-    expect(hookResult.batchState.results[1]?.status).toBe('indexed');
-
-    // Verify calls were sequential
-    const importCalls = vi.mocked(send).mock.calls.filter(([m]: any) => m.type === 'IMPORT_PROJECT_SOURCE');
-    expect(importCalls).toHaveLength(2);
-    expect(importCalls[0]?.[0]).toMatchObject({ sourceId: 'src-p1', projectId: 'p-1' });
-    expect(importCalls[1]?.[0]).toMatchObject({ sourceId: 'src-p2', projectId: 'p-1' });
-    // Unique operation IDs
-    expect((importCalls[0]?.[0] as any).operationId).not.toEqual((importCalls[1]?.[0] as any).operationId);
-    renderer.unmount();
+    const types = vi.mocked(send).mock.calls.map(([m]: any) => m.type);
+    expect(types.filter((t: string) => t === 'START_PROJECT_SOURCE_IMPORT_JOB')).toHaveLength(1);
+    expect(types).not.toContain('IMPORT_PROJECT_SOURCE');
+    expect(send).toHaveBeenCalledWith({
+      type: 'START_PROJECT_SOURCE_IMPORT_JOB',
+      projectId: 'p-1',
+      sourceIds: ['src-p1', 'src-p2'],
+    });
+    expect(view.hook.batchState).toMatchObject({ status: 'running', jobId: 'job-1', total: 2 });
+    view.renderer.unmount();
   });
 
-  it('cancels pending operation mid-queue, preserves already received successes, and stops remaining', async () => {
-    let resolveP2!: (val: any) => void;
-    const p2Promise = new Promise((resolve) => {
-      resolveP2 = resolve;
-    });
+  it('follows worker progress by polling while open, including a partial outcome that keeps successes', async () => {
+    vi.useFakeTimers();
+    try {
+      const worker = installWorker(makeJob());
+      const view = mount({ isOpen: true, videoKey: 'bilibili:BV1xx_2' });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(view.hook.batchState).toMatchObject({ status: 'running', currentIndex: 1, currentSourceTitle: 'Course P1' });
 
-    vi.mocked(send).mockImplementation(async (msg: any): Promise<any> => {
-      if (msg.type === 'GET_PROJECT_SOURCES') return mockProjectSources;
-      if (msg.type === 'IMPORT_PROJECT_SOURCE') {
-        if (msg.sourceId === 'src-p1') {
-          return { ok: true, status: 'indexed', operationId: msg.operationId, projectId: msg.projectId, sourceId: msg.sourceId };
-        }
-        if (msg.sourceId === 'src-p2') {
-          return p2Promise;
-        }
-      }
-      if (msg.type === 'CANCEL_PROJECT_SOURCE_IMPORT') {
-        return { ok: true };
-      }
-      return null;
-    });
+      worker.job = makeJob({
+        status: 'partial',
+        items: [
+          { sourceId: 'src-p1', title: 'Course P1', video: { tid: 'bilibili', vid: 'BV1xx_1' }, status: 'indexed' },
+          { sourceId: 'src-p2', title: 'Course P2', video: { tid: 'bilibili', vid: 'BV1xx_2' }, status: 'failed', reason: 'no-subtitles', error: 'none' },
+        ],
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(IMPORT_JOB_POLL_MS);
+      });
+      expect(view.hook.batchState).toMatchObject({
+        status: 'completed',
+        successCount: 1,
+        failureCount: 1,
+        retryableCount: 1,
+      });
+      expect(view.hook.batchState.results.map((r) => r.status)).toEqual(['indexed', 'failed']);
+      view.renderer.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
-    let hookResult!: UseProjectSourceImportResult;
-    let renderer!: ReactTestRenderer;
-
-    act(() => {
-      renderer = create(
-        <Harness
-          options={{ isOpen: true, videoKey: 'bilibili:BV1xx_1' }}
-          onReady={(val) => {
-            hookResult = val;
-          }}
-        />,
-      );
-    });
-
+  it('closing the view or unmounting never cancels, and reopening restores the real job progress', async () => {
+    const worker = installWorker();
+    const view = mount({ isOpen: true, videoKey: 'bilibili:BV1xx_1' });
     await act(async () => {
-      await hookResult.prepareImportTarget('p-1', '测试项目', mockSucceededVideos);
+      await view.hook.prepareImportTarget('p-1', '测试项目', mockSucceededVideos);
+    });
+    await act(async () => {
+      await view.hook.startImport();
     });
 
-    // Start import
-    let importPromise!: Promise<void>;
-    act(() => {
-      importPromise = hookResult.startImport();
-    });
+    view.update({ isOpen: false, videoKey: 'bilibili:BV1xx_1' });
+    expect(view.hook.job).toBeNull();
+    expect(cancelMessages()).toEqual([]);
 
-    // Allow P1 to complete and P2 to start
+    worker.job = { ...worker.job!, status: 'running', items: [{ ...worker.job!.items[0]!, status: 'indexed' }, { ...worker.job!.items[1]!, status: 'running' }] };
+    view.update({ isOpen: true, videoKey: 'bilibili:BV1xx_1' });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(view.hook.batchState).toMatchObject({ status: 'running', jobId: 'job-1', successCount: 1, currentIndex: 2 });
+
+    view.renderer.unmount();
+    expect(cancelMessages()).toEqual([]);
+  });
+
+  it('a video switch hides a job of another series without cancelling it; switching back restores it', async () => {
+    installWorker(makeJob());
+    const view = mount({ isOpen: true, videoKey: 'bilibili:BV1xx_1' });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(view.hook.job?.id).toBe('job-1');
+
+    view.update({ isOpen: true, videoKey: 'bilibili:BV9other' });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(view.hook.job).toBeNull();
+    expect(view.hook.batchState.status).toBe('idle');
+
+    view.update({ isOpen: true, videoKey: 'bilibili:BV1xx_2' });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(view.hook.job?.id).toBe('job-1');
+    expect(cancelMessages()).toEqual([]);
+    view.renderer.unmount();
+  });
+
+  it('cancel and retry are explicit job commands addressed to the worker', async () => {
+    const worker = installWorker(makeJob());
+    const view = mount({ isOpen: true, videoKey: 'bilibili:BV1xx_1' });
     await act(async () => {
       await Promise.resolve();
     });
 
-    expect(hookResult.batchState.status).toBe('running');
-    expect(hookResult.batchState.currentIndex).toBe(2);
-    expect(hookResult.batchState.successCount).toBe(1);
-
-    // Cancel while P2 is pending
-    act(() => {
-      hookResult.cancelImport();
-    });
-
-    expect(hookResult.batchState.status).toBe('cancelled');
-    expect(hookResult.batchState.successCount).toBe(1);
-
-    // Cancellation message sent targeting P2's operationId
-    const cancelCalls = vi.mocked(send).mock.calls.filter(([m]: any) => m.type === 'CANCEL_PROJECT_SOURCE_IMPORT');
-    expect(cancelCalls).toHaveLength(1);
-
-    // Now resolve P2 late
     await act(async () => {
-      resolveP2({ ok: true, status: 'indexed' });
-      await importPromise;
+      await view.hook.cancelImport();
     });
+    expect(send).toHaveBeenCalledWith({ type: 'CANCEL_PROJECT_SOURCE_IMPORT_JOB', jobId: 'job-1' });
+    expect(view.hook.batchState.cancelRequested).toBe(true);
 
-    // P2 late result is ignored, status remains cancelled and successCount remains 1
-    expect(hookResult.batchState.status).toBe('cancelled');
-    expect(hookResult.batchState.successCount).toBe(1);
-    renderer.unmount();
-  });
-
-  it('synchronously invalidates batch and requests cancellation when videoKey changes', async () => {
-    let resolveP1!: (val: any) => void;
-    const p1Promise = new Promise((resolve) => {
-      resolveP1 = resolve;
+    worker.job = makeJob({
+      status: 'cancelled',
+      items: [
+        { sourceId: 'src-p1', title: 'Course P1', video: { tid: 'bilibili', vid: 'BV1xx_1' }, status: 'indexed' },
+        { sourceId: 'src-p2', title: 'Course P2', video: { tid: 'bilibili', vid: 'BV1xx_2' }, status: 'cancelled' },
+      ],
     });
-
-    vi.mocked(send).mockImplementation(async (msg: any): Promise<any> => {
-      if (msg.type === 'GET_PROJECT_SOURCES') return mockProjectSources;
-      if (msg.type === 'IMPORT_PROJECT_SOURCE') return p1Promise;
-      if (msg.type === 'CANCEL_PROJECT_SOURCE_IMPORT') return { ok: true };
-      return null;
-    });
-
-    let hookResult!: UseProjectSourceImportResult;
-    let renderer!: ReactTestRenderer;
-
-    act(() => {
-      renderer = create(
-        <Harness
-          options={{ isOpen: true, videoKey: 'bilibili:BV1xx_1' }}
-          onReady={(val) => {
-            hookResult = val;
-          }}
-        />,
-      );
-    });
-
+    view.update({ isOpen: false, videoKey: 'bilibili:BV1xx_1' });
+    view.update({ isOpen: true, videoKey: 'bilibili:BV1xx_1' });
     await act(async () => {
-      await hookResult.prepareImportTarget('p-1', '测试项目', mockSucceededVideos);
-    });
-
-    act(() => {
-      void hookResult.startImport();
-    });
-
-    expect(hookResult.batchState.status).toBe('running');
-
-    // Switch video to video B
-    act(() => {
-      renderer.update(
-        <Harness
-          options={{ isOpen: true, videoKey: 'bilibili:BV2yy' }}
-          onReady={(val) => {
-            hookResult = val;
-          }}
-        />,
-      );
-    });
-
-    // Active operation cancellation was requested
-    expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'CANCEL_PROJECT_SOURCE_IMPORT' }),
-    );
-
-    // State is synchronously reset to initial
-    expect(hookResult.importTarget).toBeNull();
-    expect(hookResult.batchState.status).toBe('idle');
-
-    // Resolving P1 late does nothing
-    await act(async () => {
-      resolveP1({ ok: true, status: 'indexed' });
       await Promise.resolve();
     });
+    expect(view.hook.batchState).toMatchObject({ status: 'cancelled', successCount: 1, retryableCount: 1 });
 
-    expect(hookResult.batchState.status).toBe('idle');
-    renderer.unmount();
+    await act(async () => {
+      await view.hook.retryImport();
+    });
+    expect(send).toHaveBeenCalledWith({ type: 'RETRY_PROJECT_SOURCE_IMPORT_JOB', jobId: 'job-1' });
+    expect(view.hook.job?.items.map((item) => item.status)).toEqual(['indexed', 'pending']);
+    expect(view.hook.batchState.status).toBe('running');
+    view.renderer.unmount();
   });
 
-  it('synchronously invalidates batch and requests cancellation when isOpen becomes false', async () => {
-    let resolveP1!: (val: any) => void;
-    const p1Promise = new Promise((resolve) => {
-      resolveP1 = resolve;
+  it('surfaces a rejected start as an error without throwing', async () => {
+    installWorker();
+    const base = vi.mocked(send).getMockImplementation()!;
+    vi.mocked(send).mockImplementation(async (msg: any) => {
+      if (msg.type === 'START_PROJECT_SOURCE_IMPORT_JOB') throw new Error('worker unavailable');
+      return base(msg);
     });
-
-    vi.mocked(send).mockImplementation(async (msg: any): Promise<any> => {
-      if (msg.type === 'GET_PROJECT_SOURCES') return mockProjectSources;
-      if (msg.type === 'IMPORT_PROJECT_SOURCE') return p1Promise;
-      if (msg.type === 'CANCEL_PROJECT_SOURCE_IMPORT') return { ok: true };
-      return null;
-    });
-
-    let hookResult!: UseProjectSourceImportResult;
-    let renderer!: ReactTestRenderer;
-
-    act(() => {
-      renderer = create(
-        <Harness
-          options={{ isOpen: true, videoKey: 'bilibili:BV1xx_1' }}
-          onReady={(val) => {
-            hookResult = val;
-          }}
-        />,
-      );
-    });
-
+    const view = mount({ isOpen: true, videoKey: 'bilibili:BV1xx_1' });
     await act(async () => {
-      await hookResult.prepareImportTarget('p-1', '测试项目', mockSucceededVideos);
+      await view.hook.prepareImportTarget('p-1', '测试项目', mockSucceededVideos);
     });
-
-    act(() => {
-      void hookResult.startImport();
+    await act(async () => {
+      await view.hook.startImport();
     });
-
-    expect(hookResult.batchState.status).toBe('running');
-
-    // Close drawer
-    act(() => {
-      renderer.update(
-        <Harness
-          options={{ isOpen: false, videoKey: 'bilibili:BV1xx_1' }}
-          onReady={(val) => {
-            hookResult = val;
-          }}
-        />,
-      );
-    });
-
-    expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'CANCEL_PROJECT_SOURCE_IMPORT' }),
-    );
-
-    expect(hookResult.importTarget).toBeNull();
-    expect(hookResult.batchState.status).toBe('idle');
-    renderer.unmount();
+    expect(view.hook.actionError).toBe('worker unavailable');
+    expect(view.hook.batchState.status).toBe('idle');
+    view.renderer.unmount();
   });
 
-  it('handles send rejection defensively without throwing or breaking queue', async () => {
-    vi.mocked(send).mockImplementation(async (msg: any): Promise<any> => {
-      if (msg.type === 'GET_PROJECT_SOURCES') return mockProjectSources;
-      if (msg.type === 'IMPORT_PROJECT_SOURCE') {
-        if (msg.sourceId === 'src-p1') {
-          throw new Error('Connection reset');
-        }
-        return { ok: true, status: 'indexed', operationId: msg.operationId, projectId: msg.projectId, sourceId: msg.sourceId };
-      }
-      return null;
-    });
-
-    let hookResult!: UseProjectSourceImportResult;
-    let renderer!: ReactTestRenderer;
-
-    act(() => {
-      renderer = create(
-        <Harness
-          options={{ isOpen: true, videoKey: 'bilibili:BV1xx_1' }}
-          onReady={(val) => {
-            hookResult = val;
-          }}
-        />,
-      );
-    });
-
+  it('ignores a second start in the same render window', async () => {
+    installWorker();
+    const view = mount({ isOpen: true, videoKey: 'bilibili:BV1xx_1' });
     await act(async () => {
-      await hookResult.prepareImportTarget('p-1', '测试项目', mockSucceededVideos);
+      await view.hook.prepareImportTarget('p-1', '测试项目', mockSucceededVideos);
     });
-
     await act(async () => {
-      await hookResult.startImport();
+      const first = view.hook.startImport();
+      const second = view.hook.startImport();
+      await Promise.all([first, second]);
     });
-
-    expect(hookResult.batchState.status).toBe('completed');
-    expect(hookResult.batchState.failureCount).toBe(1);
-    expect(hookResult.batchState.successCount).toBe(1);
-    expect(hookResult.batchState.results[0]?.ok).toBe(false);
-    expect(hookResult.batchState.results[0]?.reason).toBe('network-error');
-    expect(hookResult.batchState.results[0]?.error).toBe('Connection reset');
-    renderer.unmount();
-  });
-
-  it('guards against double-invocation in same render window: ignores second startImport, preserves active op cancellation, and prevents duplicate sends', async () => {
-    let resolveP1!: (val: any) => void;
-    const p1Promise = new Promise((resolve) => {
-      resolveP1 = resolve;
-    });
-
-    vi.mocked(send).mockImplementation(async (msg: any): Promise<any> => {
-      if (msg.type === 'GET_PROJECT_SOURCES') return mockProjectSources;
-      if (msg.type === 'IMPORT_PROJECT_SOURCE') {
-        if (msg.sourceId === 'src-p1') {
-          return p1Promise;
-        }
-        return { ok: true, status: 'indexed', operationId: msg.operationId, projectId: msg.projectId, sourceId: msg.sourceId };
-      }
-      if (msg.type === 'CANCEL_PROJECT_SOURCE_IMPORT') {
-        return { ok: true };
-      }
-      return null;
-    });
-
-    let hookResult!: UseProjectSourceImportResult;
-    let renderer!: ReactTestRenderer;
-
-    act(() => {
-      renderer = create(
-        <Harness
-          options={{ isOpen: true, videoKey: 'bilibili:BV1xx_1' }}
-          onReady={(val) => {
-            hookResult = val;
-          }}
-        />,
-      );
-    });
-
-    await act(async () => {
-      await hookResult.prepareImportTarget('p-1', '测试项目', mockSucceededVideos);
-    });
-
-    // Call startImport twice synchronously without awaiting or re-rendering between them
-    let p1!: Promise<void>;
-    let p2!: Promise<void>;
-    act(() => {
-      p1 = hookResult.startImport();
-      p2 = hookResult.startImport();
-    });
-
-    // Assert exactly one IMPORT request was sent for the first source (one queue)
-    const importCallsBeforeCancel = vi.mocked(send).mock.calls.filter(([m]: any) => m.type === 'IMPORT_PROJECT_SOURCE');
-    expect(importCallsBeforeCancel).toHaveLength(1);
-    const activeOpId = (importCallsBeforeCancel[0]?.[0] as any).operationId;
-    expect((importCallsBeforeCancel[0]?.[0] as any).sourceId).toBe('src-p1');
-
-    // Cancel import while first source is pending
-    act(() => {
-      hookResult.cancelImport();
-    });
-
-    // Assert CANCEL targets that queue's active operation
-    const cancelCalls = vi.mocked(send).mock.calls.filter(([m]: any) => m.type === 'CANCEL_PROJECT_SOURCE_IMPORT');
-    expect(cancelCalls).toHaveLength(1);
-    expect((cancelCalls[0]?.[0] as any).operationId).toBe(activeOpId);
-
-    // Complete/settle the pending request
-    await act(async () => {
-      resolveP1({ ok: true, status: 'indexed', operationId: activeOpId, projectId: 'p-1', sourceId: 'src-p1' });
-      await p1;
-      await p2;
-    });
-
-    // Prove no second/later duplicate sends occurred
-    const allImportCalls = vi.mocked(send).mock.calls.filter(([m]: any) => m.type === 'IMPORT_PROJECT_SOURCE');
-    expect(allImportCalls).toHaveLength(1);
-    expect(hookResult.batchState.status).toBe('cancelled');
-
-    // Prove later legitimate start works after cancellation and settlement
-    await act(async () => {
-      await hookResult.startImport();
-    });
-    const finalImportCalls = vi.mocked(send).mock.calls.filter(([m]: any) => m.type === 'IMPORT_PROJECT_SOURCE');
-    expect(finalImportCalls).toHaveLength(3); // 1 cancelled + 2 completed
-    expect(hookResult.batchState.status).toBe('completed');
-
-    renderer.unmount();
+    const starts = vi.mocked(send).mock.calls.filter(([m]: any) => m.type === 'START_PROJECT_SOURCE_IMPORT_JOB');
+    expect(starts).toHaveLength(1);
+    view.renderer.unmount();
   });
 });
