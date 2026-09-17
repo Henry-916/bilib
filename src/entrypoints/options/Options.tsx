@@ -11,8 +11,11 @@ import {
 import { siteToMatchPattern } from '@/core/sites';
 import { useTheme } from '@/ui/useTheme';
 import { McpPanel } from './McpPanel';
+import { KnowledgeRetrievalPanel } from './KnowledgeRetrievalPanel';
+import { buttonClass, inputClass, monoInputClass, panelCardClass, primaryButtonClass } from './styles';
 import {
   GeneralIcon,
+  KnowledgeSearchIcon,
   McpIcon,
   MicIcon,
   PromptsIcon,
@@ -29,6 +32,7 @@ export type CategoryId =
   | 'sites'
   | 'prompts'
   | 'sessions'
+  | 'knowledge'
   | 'general'
   | 'storage';
 
@@ -45,6 +49,7 @@ export const CATEGORIES: CategoryDef[] = [
   { id: 'sites', label: '允许的网站', icon: SitesIcon },
   { id: 'prompts', label: '快捷提示词', icon: PromptsIcon },
   { id: 'sessions', label: '会话与字幕及导出', icon: SessionsIcon },
+  { id: 'knowledge', label: '知识库检索', icon: KnowledgeSearchIcon },
   { id: 'general', label: '通用设置', icon: GeneralIcon },
   { id: 'storage', label: '本地数据', icon: StorageIcon },
 ];
@@ -56,16 +61,6 @@ const PRESETS: Array<Pick<Provider, 'name' | 'baseURL' | 'model'>> = [
   { name: 'Groq', baseURL: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
 ];
 
-const inputClass =
-  'w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 transition focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100 dark:focus:border-blue-400';
-const monoInputClass = `${inputClass} font-mono`;
-const buttonClass =
-  'rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium transition hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-700 dark:bg-neutral-800 dark:hover:bg-neutral-700';
-const primaryButtonClass =
-  'rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white shadow-sm transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-40';
-const panelCardClass =
-  'space-y-6 rounded-xl border border-neutral-200 bg-white p-6 shadow-sm dark:border-neutral-800 dark:bg-neutral-900';
-
 type CleanupTarget = 'transcripts' | 'conversations' | 'knowledge' | 'all';
 
 export function Options() {
@@ -74,6 +69,8 @@ export function Options() {
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  /** Bumped after each successful save so status views re-read saved settings. */
+  const [saveCount, setSaveCount] = useState(0);
   const [, applyTheme] = useTheme();
   const [testing, setTesting] = useState<Record<string, boolean>>({});
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message: string }>>({});
@@ -128,6 +125,7 @@ export function Options() {
     try {
       await send({ type: 'SET_SETTINGS', settings });
       setSaved(true);
+      setSaveCount((count) => count + 1);
     } catch (error: unknown) {
       setSaveError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -912,7 +910,23 @@ export function Options() {
             </div>
           </section>
 
-          {/* 7. 通用设置 */}
+          {/* 7. 知识库检索 */}
+          <section
+            role="tabpanel"
+            id="panel-knowledge"
+            aria-labelledby="tab-knowledge"
+            hidden={activeCategory !== 'knowledge'}
+            className={activeCategory === 'knowledge' ? panelCardClass : 'hidden'}
+          >
+            <KnowledgeRetrievalPanel
+              key={saveCount}
+              knowledgeBase={settings.knowledgeBase}
+              active={activeCategory === 'knowledge'}
+              onChange={(knowledgeBase) => update({ knowledgeBase })}
+            />
+          </section>
+
+          {/* 8. 通用设置 */}
           <section
             role="tabpanel"
             id="panel-general"
@@ -956,7 +970,7 @@ export function Options() {
             </div>
           </section>
 
-          {/* 8. 本地数据 */}
+          {/* 9. 本地数据 */}
           <section
             role="tabpanel"
             id="panel-storage"

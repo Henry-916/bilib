@@ -5,6 +5,7 @@ import {
   inspectEffectiveSourceMembershipsInTransaction,
   isUsableMembershipId,
 } from './memberships';
+import { deleteVectorsForSourceInTransaction } from './knowledge-vectors-tx';
 import { normalizeConversationProjectIds } from './conversations';
 
 export type ProjectInput = { name: string; description?: string };
@@ -83,6 +84,7 @@ export function deleteProject(id: string): Promise<void> {
       STORES.sources,
       STORES.knowledgeDocuments,
       STORES.knowledgeChunks,
+      STORES.knowledgeVectors,
       STORES.conversations,
     ],
     'readwrite',
@@ -92,6 +94,7 @@ export function deleteProject(id: string): Promise<void> {
       const sources = transaction.objectStore(STORES.sources);
       const documents = transaction.objectStore(STORES.knowledgeDocuments);
       const chunks = transaction.objectStore(STORES.knowledgeChunks);
+      const vectors = transaction.objectStore(STORES.knowledgeVectors);
       const conversations = transaction.objectStore(STORES.conversations);
       removeProjectFromConversationsInTransaction(conversations, id, () => {
         deleteProjectMembershipsInTransaction(memberships, id, (sourceIds) => {
@@ -111,7 +114,7 @@ export function deleteProject(id: string): Promise<void> {
                   return;
                 }
                 sources.delete(sourceId);
-                deleteKnowledgeForSourceInTransaction(documents, chunks, sourceId, removeOrphans, fail);
+                deleteKnowledgeForSourceInTransaction(documents, chunks, vectors, sourceId, removeOrphans, fail);
               },
               fail,
             );
@@ -166,10 +169,12 @@ function removeProjectFromConversationsInTransaction(
 function deleteKnowledgeForSourceInTransaction(
   documents: IDBObjectStore,
   chunks: IDBObjectStore,
+  vectors: IDBObjectStore,
   sourceId: string,
-  complete: () => void,
+  done: () => void,
   fail: (error: unknown) => void,
 ): void {
+  const complete = (): void => deleteVectorsForSourceInTransaction(vectors, sourceId, done, fail);
   const deleteChunks = chunks.index('by_sourceId').openCursor(sourceId);
   deleteChunks.onsuccess = () => {
     try {

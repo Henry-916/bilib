@@ -13,8 +13,15 @@ import type { BilibiliPartsInfo } from '@/capture/adapters/bilibili';
 import type { ProjectKnowledgeSummary, SourceKnowledgeStatus } from './knowledge-readiness';
 import type { ProjectSourceImportJob } from './import-jobs';
 import type { WorkspaceSearchResults } from './repositories/workspace-search';
+import { DEFAULT_EMBEDDING_SETTINGS } from './retrieval/embedding-profile';
+import type {
+  SemanticIndexCounts,
+  SemanticIndexJobState,
+  SemanticIndexReadiness,
+} from './retrieval/semantic-index';
 
 export type { AsrMediaEventMessage, AsrMediaEventType, AsrMediaSnapshot };
+export { DEFAULT_EMBEDDING_SETTINGS };
 export type { Project, ProjectSource, Source, SourceType } from './domain';
 export type { BilibiliPartsInfo };
 export type {
@@ -30,6 +37,13 @@ export type {
   WorkspaceSearchResults,
   WorkspaceSearchSourceHit,
 } from './repositories/workspace-search';
+export type {
+  SemanticIndexCounts,
+  SemanticIndexJobState,
+  SemanticIndexProgress,
+  SemanticIndexReadiness,
+  SemanticIndexRunResult,
+} from './retrieval/semantic-index';
 export type {
   ImportJobItemStatus,
   ImportJobStatus,
@@ -56,6 +70,13 @@ export type Request =
   | { type: 'SET_SETTINGS'; settings: Settings }
   | { type: 'UPDATE_SETTINGS'; patch: SettingsPatch }
   | { type: 'TEST_PROVIDER'; provider: Provider }
+  /** Embeds one fixed probe sentence with the given (possibly unsaved) endpoint; never sends Knowledge. */
+  | { type: 'TEST_EMBEDDING'; embedding: EmbeddingSettings }
+  /** Semantic index health for the saved settings; independent of Knowledge readiness. */
+  | { type: 'GET_SEMANTIC_INDEX_STATUS' }
+  /** Embeds missing/stale Knowledge chunks with the saved endpoint. Requires Hybrid to be enabled. */
+  | { type: 'REBUILD_SEMANTIC_INDEX' }
+  | { type: 'CANCEL_SEMANTIC_INDEX_REBUILD' }
   | { type: 'GET_CONVERSATIONS'; videoKey?: string }
   | { type: 'GET_CONVERSATION'; conversationId: string }
   | { type: 'GET_CONVERSATION_MESSAGES'; conversationId: string }
@@ -200,6 +221,23 @@ export type ImportJobListResult =
   | { ok: true; jobs: ProjectSourceImportJob[] }
   | { ok: false; error: string };
 
+export type EmbeddingTestResult = { ok: true; dimensions: number } | { ok: false; error: string };
+
+export interface SemanticIndexStatus {
+  mode: KnowledgeRetrievalMode;
+  configured: boolean;
+  readiness: SemanticIndexReadiness;
+  /** Present when the saved embedding endpoint is complete. */
+  counts: SemanticIndexCounts | null;
+  job: SemanticIndexJobState;
+}
+
+export type SemanticIndexStatusResult = { ok: true; status: SemanticIndexStatus } | { ok: false; error: string };
+
+export type SemanticIndexRebuildResult =
+  | { ok: true; status: SemanticIndexStatus }
+  | { ok: false; reason: 'hybrid-disabled' | 'not-configured' | 'network-error'; error: string };
+
 export interface ProjectRequestFailure {
   ok: false;
   reason: 'network-error';
@@ -296,6 +334,10 @@ export type Response<R extends Request['type']> = R extends 'GET_VIDEO_STATE'
                                                     | 'RETRY_PROJECT_SOURCE_IMPORT_JOB'
                                                   ? ImportJobMutationResult
                                                 : R extends 'GET_PROJECT_SOURCE_IMPORT_JOBS' ? ImportJobListResult
+                                                : R extends 'TEST_EMBEDDING' ? EmbeddingTestResult
+                                                : R extends 'GET_SEMANTIC_INDEX_STATUS' ? SemanticIndexStatusResult
+                                                : R extends 'REBUILD_SEMANTIC_INDEX' ? SemanticIndexRebuildResult
+                                                : R extends 'CANCEL_SEMANTIC_INDEX_REBUILD' ? SemanticIndexStatusResult
                                                 : R extends 'CANCEL_PROJECT_SOURCE_IMPORT' | 'CANCEL_OPERATION' ? { ok: boolean }
                                                 : { ok: boolean };
 
@@ -507,8 +549,38 @@ export interface ExportSettings {
   includeTimestamps: boolean;
 }
 
+export type KnowledgeRetrievalMode = 'lexical' | 'hybrid';
+
+/**
+ * OpenAI-compatible `/embeddings` endpoint used only by Hybrid retrieval.
+ * Independent from the chat providers: a user can keep chatting through one
+ * gateway while embeddings go somewhere else (or nowhere).
+ */
+export interface EmbeddingSettings {
+  /** OpenAI-compatible root, e.g. `https://api.openai.com/v1`. */
+  baseURL: string;
+  apiKey: string;
+  model: string;
+  /** Requested output dimensions; 0 lets the provider use its default. */
+  dimensions: number;
+  /** Texts per `/embeddings` request. */
+  batchSize: number;
+  /**
+   * Cosine similarity a chunk must reach to count as semantically relevant.
+   * Similarity scales differ between models, so this is user-tunable.
+   */
+  minSimilarity: number;
+}
+
 export interface KnowledgeBaseSettings {
   autoIndex: boolean;
+  /**
+   * `lexical` (default) never contacts an embedding service. Optional so
+   * settings written before Hybrid existed still type-check; read through
+   * `resolveKnowledgeRetrievalSettings`.
+   */
+  retrievalMode?: KnowledgeRetrievalMode;
+  embedding?: EmbeddingSettings;
 }
 
 export interface AsrSettings {
@@ -626,7 +698,11 @@ export const DEFAULT_SETTINGS: Settings = {
   chat: { saveHistory: true, autoTitle: true },
   subtitle: { bilingual: false, targetLang: 'zh-CN', fontSize: 'sm' },
   export: { defaultFormat: 'markdown', includeTimestamps: true },
-  knowledgeBase: { autoIndex: false },
+  knowledgeBase: {
+    autoIndex: false,
+    retrievalMode: 'lexical',
+    embedding: { ...DEFAULT_EMBEDDING_SETTINGS },
+  },
   quickPrompts: DEFAULT_QUICK_PROMPTS,
 };
 

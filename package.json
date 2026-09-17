@@ -12,6 +12,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "eval:retrieval": "vite-node --config vitest.config.ts src/eval/retrieval/cli.ts",
+    "eval:retrieval:hybrid": "vite-node --config vitest.config.ts src/eval/retrieval/cli-hybrid.ts",
     "postinstall": "wxt prepare"
   },
   "dependencies": {

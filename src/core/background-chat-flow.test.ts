@@ -2360,6 +2360,67 @@ describe('background chat Port flow with real Agent and ReadableStream', () => {
     expect(advertisedTools(fetchMock, 1)).toContain('search_knowledge');
   });
 
+  it('Hybrid retrieval serves search_knowledge in the chat turn and falls back to lexical when embedding fails', async () => {
+    durableProjectIds.set('session-1', ['project-a']);
+    getSettings.mockResolvedValue({
+      ...settings(true, true),
+      knowledgeBase: {
+        autoIndex: false,
+        retrievalMode: 'hybrid',
+        embedding: { baseURL: 'https://embed.example.test/v1', apiKey: 'ek', model: 'embed-model', dimensions: 0, batchSize: 8, minSimilarity: 0.4 },
+      },
+    });
+    searchKnowledgeMock.mockResolvedValueOnce([
+      {
+        chunk: { id: 'chunk-h', documentId: 'doc-h', sourceId: 'src-h', videoTitle: '视频', fromMs: 0, toMs: 1000, content: '回退的关键词结果' },
+        score: 3,
+        source: {},
+        projectIds: ['project-a'],
+        reference: trustedRef({ id: 'knowledge:chunk-h', chunkId: 'chunk-h' }),
+      },
+    ]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    let chatCalls = 0;
+    const embeddingRequests: Array<{ input: string[] }> = [];
+    const fetchMock = stubFetch(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/embeddings')) {
+        embeddingRequests.push(JSON.parse(String(init?.body)) as { input: string[] });
+        return new Response('down', { status: 500 });
+      }
+      chatCalls++;
+      if (chatCalls === 1) {
+        return sseResponse([
+          data({
+            choices: [
+              {
+                delta: { tool_calls: [{ index: 0, id: 'call_h', function: { name: 'search_knowledge', arguments: '{"query":"同义词问题"}' } }] },
+                finish_reason: 'tool_calls',
+              },
+            ],
+          }),
+          'data: [DONE]\n\n',
+        ]);
+      }
+      return sseResponse([data({ choices: [{ delta: { content: '回答' }, finish_reason: 'stop' }] })]);
+    });
+
+    const chat = connectChatPort();
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', turnId: 'turn-hybrid', text: '问题' });
+    await vi.waitFor(() => {
+      expect(chat.events.some((e) => e.type === 'done')).toBe(true);
+    });
+
+    // The query (and only the query) went to the embedding service …
+    expect(embeddingRequests).toEqual([expect.objectContaining({ input: ['同义词问题'] })]);
+    // … which failed, so the lexical candidates became the result.
+    expect(searchKnowledgeMock).toHaveBeenCalledOnce();
+    expect(searchKnowledgeMock.mock.calls[0]).toEqual(['同义词问题', { projectIds: ['project-a'] }, 50]);
+    const toolMessage = requestBody(fetchMock, fetchMock.mock.calls.length - 1).messages?.find((m) => m.role === 'tool');
+    expect(toolMessage?.content).toContain('回退的关键词结果');
+    expect(warn).toHaveBeenCalled();
+  });
+
   it('model-driven knowledge search executes against the durable project scope only', async () => {
     durableProjectIds.set('session-1', ['project-a', 'project-b']);
     searchKnowledgeMock.mockResolvedValueOnce([

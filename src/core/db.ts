@@ -4,8 +4,15 @@ export const DB_NAME = 'vsub-agent';
 /**
  * Schema version 3 adds the Project/Source domain stores and indexes. Data
  * migration is intentionally separate and recorded in the meta store.
+ * Version 4 adds `knowledgeVectors`, the optional semantic index: purely
+ * additive, so upgrading never touches existing rows.
+ * Version 5 adds `knowledgeVectors.by_identity`, so index status can be read
+ * from index keys without deserializing any vector.
+ * Version 6 changes no schema: it re-runs the idempotent `createSchema` so
+ * development profiles already at an intermediate v5 (missing
+ * `knowledgeVectors` or `by_identity`) get repaired. Existing rows are kept.
  */
-export const DB_VERSION = 3;
+export const DB_VERSION = 6;
 
 export const STORES = {
   conversations: 'conversations',
@@ -16,6 +23,7 @@ export const STORES = {
   projects: 'projects',
   sources: 'sources',
   projectSources: 'projectSources',
+  knowledgeVectors: 'knowledgeVectors',
   meta: 'meta',
 } as const;
 
@@ -78,6 +86,22 @@ export const STORE_DEFINITIONS: readonly StoreDefinition[] = [
       { name: 'by_sourceId', keyPath: 'sourceId', options: { unique: false } },
     ],
   },
+  {
+    // One row per KnowledgeChunk, keyed by chunk id. A vector is only an
+    // attachment of its chunk: it never grants scope on its own.
+    name: STORES.knowledgeVectors,
+    indexes: [
+      { name: 'by_documentId', keyPath: 'documentId', options: { unique: false } },
+      { name: 'by_sourceId', keyPath: 'sourceId', options: { unique: false } },
+      // Everything freshness depends on except the vector itself; rows with a
+      // malformed field are simply absent from this index.
+      {
+        name: 'by_identity',
+        keyPath: ['profileKey', 'contentHash', 'documentId', 'sourceId', 'dimensions'],
+        options: { unique: false },
+      },
+    ],
+  },
   { name: STORES.meta, indexes: [] },
 ];
 
@@ -126,7 +150,7 @@ function openDatabase(): Promise<IDBDatabase> {
           // connection usable when a migration aborts; the marker remains
           // old because migration transactions are atomic, so a later fresh
           // open can retry without a tight retry loop here.
-          console.error('Data migration failed; opening the v3 database without marking it complete', error);
+          console.error('Data migration failed; opening the database without marking it complete', error);
           database = db;
           opening = null;
           resolve(db);

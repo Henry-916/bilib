@@ -7,6 +7,7 @@ import {
   isEffectiveMembership,
   inspectEffectiveSourceMembershipsInTransaction,
 } from './memberships';
+import { deleteVectorsForSourceInTransaction } from './knowledge-vectors-tx';
 
 export type VideoSourceInput = { video: VideoRef; title?: string; url?: string };
 type VideoSourceVideoInfo = Pick<VideoInfo, 'tid' | 'vid' | 'title' | 'url'>;
@@ -390,6 +391,7 @@ export function removeSourceFromProject(projectId: string, sourceId: string): Pr
       STORES.sources,
       STORES.knowledgeDocuments,
       STORES.knowledgeChunks,
+      STORES.knowledgeVectors,
     ],
     'readwrite',
     (transaction, complete, fail) => {
@@ -398,6 +400,7 @@ export function removeSourceFromProject(projectId: string, sourceId: string): Pr
     const sources = transaction.objectStore(STORES.sources);
     const documents = transaction.objectStore(STORES.knowledgeDocuments);
     const chunks = transaction.objectStore(STORES.knowledgeChunks);
+    const vectors = transaction.objectStore(STORES.knowledgeVectors);
     if (!isUsableMembershipId(sourceId)) {
       complete(undefined);
       return;
@@ -415,7 +418,7 @@ export function removeSourceFromProject(projectId: string, sourceId: string): Pr
           return;
         }
         sources.delete(sourceId);
-        deleteKnowledgeForSourceInTransaction(documents, chunks, sourceId, complete, fail);
+        deleteKnowledgeForSourceInTransaction(documents, chunks, vectors, sourceId, () => complete(undefined), fail);
       },
       fail,
     );
@@ -500,10 +503,12 @@ export async function listSourceProjectsByVideo(video: VideoRef): Promise<Projec
 function deleteKnowledgeForSourceInTransaction(
   documents: IDBObjectStore,
   chunks: IDBObjectStore,
+  vectors: IDBObjectStore,
   sourceId: string,
-  complete: () => void,
+  done: () => void,
   fail: (error: unknown) => void,
 ): void {
+  const complete = (): void => deleteVectorsForSourceInTransaction(vectors, sourceId, done, fail);
   const deleteChunks = chunks.index('by_sourceId').openCursor(sourceId);
   deleteChunks.onsuccess = () => {
     try {

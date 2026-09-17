@@ -360,6 +360,34 @@ describe('storage settings migration and update', () => {
     expect(patch5.knowledgeBase.autoIndex).toBe(true);
   });
 
+  it('upgraded settings keep Knowledge retrieval lexical until the user opts in to Hybrid', async () => {
+    const legacy = migrateSettings({ schemaVersion: SETTINGS_SCHEMA_VERSION, knowledgeBase: { autoIndex: true } } as Partial<SettingsRecord>);
+    expect(legacy.knowledgeBase).toEqual({
+      autoIndex: true,
+      retrievalMode: 'lexical',
+      embedding: DEFAULT_SETTINGS.knowledgeBase.embedding,
+    });
+    expect(migrateSettings(undefined).knowledgeBase.retrievalMode).toBe('lexical');
+
+    const malformed = migrateSettings({
+      schemaVersion: SETTINGS_SCHEMA_VERSION,
+      knowledgeBase: { autoIndex: false, retrievalMode: 'vector', embedding: { baseURL: ' https://e.test/v1/ ', model: 'm', batchSize: -1 } },
+    } as unknown as Partial<SettingsRecord>);
+    expect(malformed.knowledgeBase.retrievalMode).toBe('lexical');
+    expect(malformed.knowledgeBase.embedding).toMatchObject({ baseURL: 'https://e.test/v1', model: 'm', batchSize: 10, apiKey: '', dimensions: 0 });
+
+    await setSettings({ ...DEFAULT_SETTINGS, knowledgeBase: { autoIndex: true } });
+    const hybrid = await updateSettings({
+      knowledgeBase: {
+        retrievalMode: 'hybrid',
+        embedding: { ...DEFAULT_SETTINGS.knowledgeBase.embedding!, baseURL: 'https://e.test/v1', model: 'text-embedding-3-small', minSimilarity: 0.5 },
+      },
+    });
+    expect(hybrid.knowledgeBase).toMatchObject({ autoIndex: true, retrievalMode: 'hybrid', embedding: { model: 'text-embedding-3-small', minSimilarity: 0.5 } });
+    const unrelated = await updateSettings({ asr: { language: 'zh' } });
+    expect(unrelated.knowledgeBase).toEqual(hybrid.knowledgeBase);
+  });
+
   it('getSettings auto-migrates and writes back if unversioned', async () => {
     mockStore['settings'] = {
       providers: [],

@@ -50,7 +50,7 @@ sidepanel / options
 - `chrome.storage.local`
   - 保存 Settings。
   - 保存带 30 条 LRU 上限的字幕缓存。
-- IndexedDB `vsub-agent` 当前版本为 `DB_VERSION = 2`。
+- IndexedDB `vsub-agent` 当前版本为 `DB_VERSION = 6`。
 - IndexedDB 已有 stores：
   - `conversations`
   - `messages`
@@ -455,6 +455,29 @@ searchKnowledge(query, scope, limit): Promise<KnowledgeHit[]>
 实现上优先通过 `projectSources.by_projectId` 得到允许的 `sourceId`，再通过 `knowledgeChunks.by_sourceId` 获取候选集合。
 
 这样 Project scope 在 repository 层即被执行，Agent 无法通过 prompt 或模型参数绕过 scope。
+
+### 8.1 Hybrid RAG（P10）
+
+`search_knowledge` 可选混合检索；默认仍为词法检索，完全本地。
+
+```text
+query + conversation.projectIds
+   ├─ searchKnowledge（词法，原样不变）──────────────┐
+   └─ query embedding → searchKnowledgeSemantic ─────┤  同一 scoped read：membership/Source/Document/Chunk 校验后才看向量
+                                                     ↓
+                     relevance gate（相似度下限 / 词法覆盖率）
+                                                     ↓
+                     RRF（k=60，确定性 tie-break，按 chunk id 去重）
+                                                     ↓
+                     getKnowledgeHitsInScope：逐 id 走 get_knowledge_chunk 同一校验，重建 MessageReference
+```
+
+- **向量只是 chunk 的附属索引**：`knowledgeVectors`（IndexedDB v4 新增，v5 增加 `by_identity` 索引，v6 复跑幂等 schema 创建以修复开发期残缺的 v5 库，key = chunkId）记录 `profileKey`（endpoint + model + dimensions，不含 API key）与 `contentHash`（标题 + chunk 文本）。查询时两者任一不匹配即视为 stale，不参与排序。
+- **失效**：Knowledge 重建保留文本未变 chunk 的向量、删除变化/消失者；删除文档、Source 最后一个 membership、Project 删除导致的孤儿 Source、清空知识库都在同一事务删向量。membership 变化不删共享 Source 的向量，scope 在查询时判定。
+- **退化**：未配置 / embedding 失败或超时 / scope 内无 fresh 向量 → 结果与 `searchKnowledge(query, scope, limit)` 完全一致。部分缺失时仍跑 hybrid，无向量 chunk 只能经词法通道进入，且不受词法覆盖率门槛过滤（与纯词法结果一致）。
+- **语义索引构建**：幂等、可恢复——每次读取缺失/过期 chunk，分批 embedding，逐批提交；失败或取消保留已提交部分。Knowledge 写入后（仅 Hybrid 开启且已配置）防抖触发增量构建。每批 embedding 前重新读取已保存设置，设置变更时立即取消不再允许的任务（关闭 Hybrid、服务地址或模型变更），排队的补跑同样受此约束。状态统计只读索引键，不反序列化向量。语义索引状态与 Knowledge readiness 相互独立。
+- **范围**：Workspace 的 Project Knowledge Explorer 与统一搜索保持词法。
+- **评估**：`npm run eval:retrieval:hybrid` 用确定性概念 embedding fixture 在 `retrieval-eval-v1` 上对比词法与混合检索（`src/eval/retrieval/retrieval-eval-v1-hybrid-fixture.json`）；真实 Provider 的阈值与效果需实机验收。
 
 ## 9. Agent Context Model
 

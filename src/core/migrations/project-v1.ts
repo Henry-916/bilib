@@ -15,6 +15,8 @@ const STORES = {
   projects: 'projects',
   sources: 'sources',
   projectSources: 'projectSources',
+  // v4 store; listed so the migration transaction spans the whole schema.
+  knowledgeVectors: 'knowledgeVectors',
   meta: 'meta',
 } as const;
 
@@ -57,6 +59,7 @@ const REQUIRED_INDEXES: Readonly<Record<StoreName, readonly string[]>> = {
   [STORES.projects]: ['by_updatedAt'],
   [STORES.sources]: ['by_canonicalKey', 'by_updatedAt'],
   [STORES.projectSources]: ['by_projectId', 'by_sourceId'],
+  [STORES.knowledgeVectors]: ['by_documentId', 'by_sourceId'],
   [STORES.meta]: [],
 };
 

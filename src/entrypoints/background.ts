@@ -58,6 +58,9 @@ import {
   type SourceKnowledgeStatus,
 } from '@/core/knowledge-readiness';
 import { createImportJobRunner } from '@/core/import-job-runner';
+import { onKnowledgeIndexed } from '@/core/knowledge-events';
+import { createConfiguredKnowledgeSearch } from '@/core/retrieval/knowledge-search';
+import { createSemanticIndexService } from '@/core/retrieval/semantic-index-service';
 import { batchTranslate } from '@/core/translation';
 import { capture, clearSniffedPayloads, recordSniffedPayload } from '@/capture';
 import {
@@ -110,6 +113,10 @@ export default defineBackground(() => {
     void registerInjectedScript();
   });
 
+  // The semantic index follows Knowledge writes; this is a no-op unless the
+  // user enabled Hybrid retrieval with a complete embedding endpoint.
+  onKnowledgeIndexed(() => semanticIndex.scheduleRefresh());
+
   // A fresh worker owns no import runner, so any job persisted as queued or
   // running belongs to a worker that is gone: settle it as interrupted now.
   void importJobs.listJobs().catch((error: unknown) => {
@@ -118,6 +125,10 @@ export default defineBackground(() => {
 
   chrome.storage?.local?.onChanged?.addListener?.((changes) => {
     if (!changes.settings) return;
+    // Covers every save path (SET_SETTINGS, UPDATE_SETTINGS, migrations).
+    void semanticIndex
+      .reconcileWithSettings()
+      .catch((error: unknown) => console.warn('[vsub/knowledge] semantic index reconcile failed', error));
     const before =
       (changes.settings.oldValue as { extraSites?: string[] } | undefined)?.extraSites ?? [];
     const after =
@@ -246,6 +257,10 @@ const RESULT_SHAPED_REQUESTS = new Set<string>([
   'RETRY_PROJECT_SOURCE_IMPORT_JOB',
   'CANCEL_PROJECT_SOURCE_IMPORT',
   'CANCEL_OPERATION',
+  'TEST_EMBEDDING',
+  'GET_SEMANTIC_INDEX_STATUS',
+  'REBUILD_SEMANTIC_INDEX',
+  'CANCEL_SEMANTIC_INDEX_REBUILD',
 ]);
 
 export type RouterMessage =
@@ -370,6 +385,12 @@ function cancelImportOperation(operationId: string): void {
  * single-Source import path as IMPORT_PROJECT_SOURCE; the runner only
  * sequences items and persists their results.
  */
+/**
+ * Optional semantic index for Hybrid Knowledge retrieval. Its state never
+ * feeds Knowledge readiness; see `createSemanticIndexService`.
+ */
+export const semanticIndex = createSemanticIndexService({ getSettings });
+
 export const importJobs = createImportJobRunner({
   importSource: ({ operationId, projectId, sourceId, force }) =>
     handleImportProjectSource({
@@ -1144,6 +1165,36 @@ export async function handleMessage(
       }
     }
 
+    case 'TEST_EMBEDDING': {
+      // Sends a fixed probe sentence to a user-typed endpoint: settings pages only.
+      if (!isExtensionPageSender(sender)) {
+        throw new Error('Unauthorized sender: embedding test is restricted to extension pages');
+      }
+      return semanticIndex.test(message.embedding);
+    }
+
+    case 'GET_SEMANTIC_INDEX_STATUS': {
+      if (!isExtensionPageSender(sender)) {
+        throw new Error('Unauthorized sender: semantic index status is restricted to extension pages');
+      }
+      return { ok: true, status: await semanticIndex.status() };
+    }
+
+    case 'REBUILD_SEMANTIC_INDEX': {
+      // Starting a build sends Knowledge text to the configured embedding service.
+      if (!isExtensionPageSender(sender)) {
+        throw new Error('Unauthorized sender: semantic index rebuild is restricted to extension pages');
+      }
+      return semanticIndex.rebuild();
+    }
+
+    case 'CANCEL_SEMANTIC_INDEX_REBUILD': {
+      if (!isExtensionPageSender(sender)) {
+        throw new Error('Unauthorized sender: semantic index control is restricted to extension pages');
+      }
+      return { ok: true, status: await semanticIndex.cancel() };
+    }
+
     case 'GET_CONVERSATIONS':
       return conversationRepository.listConversations(message.videoKey);
 
@@ -1601,6 +1652,8 @@ export async function clearStorageData(
     }
 
     if (target === 'knowledge' || target === 'all') {
+      // A build in flight would otherwise keep embedding chunks being cleared.
+      semanticIndex.stop();
       operations.push(clearKnowledgeBase());
       resetAutoIndexStateForTesting();
     }
@@ -3409,6 +3462,10 @@ async function runCommand(
     // conversation id it merely named is not carried either.
     const tools: ToolContext = { projectIds };
     if (conversation && command.sessionId) tools.conversationId = command.sessionId;
+    // Hybrid retrieval only when the user enabled it; otherwise the tool keeps
+    // the production lexical search. Scope still comes solely from projectIds.
+    const knowledgeSearch = projectIds.length > 0 ? createConfiguredKnowledgeSearch(settings.knowledgeBase) : null;
+    if (knowledgeSearch) tools.knowledgeSearch = knowledgeSearch;
     if (activeVideo) tools.activeVideo = activeVideo;
 
     working = [...history];

@@ -1,4 +1,11 @@
-import { DEFAULT_SETTINGS, type AsrSettings, type Settings, type SettingsPatch } from './messaging';
+import {
+  DEFAULT_SETTINGS,
+  type AsrSettings,
+  type KnowledgeBaseSettings,
+  type Settings,
+  type SettingsPatch,
+} from './messaging';
+import { resolveKnowledgeRetrievalSettings } from './retrieval/embedding-profile';
 import {
   videoKey,
   type Cue,
@@ -84,6 +91,21 @@ function cleanDefined<T extends object>(obj?: T): Partial<T> {
 }
 
 /**
+ * Hybrid retrieval fields added after settings v2: absent or malformed values
+ * resolve to lexical mode with a normalized (empty) embedding endpoint, so
+ * upgrading never turns remote embedding on.
+ */
+function normalizeKnowledgeBase(value: KnowledgeBaseSettings): KnowledgeBaseSettings {
+  const resolved = resolveKnowledgeRetrievalSettings(value);
+  return {
+    ...value,
+    autoIndex: value.autoIndex === true,
+    retrievalMode: resolved.mode,
+    embedding: resolved.embedding,
+  };
+}
+
+/**
  * Merge a stored settings record with every current default. This is kept as
  * a pure function so migrations can be tested without a browser.
  */
@@ -125,7 +147,7 @@ export function migrateSettings(stored: Partial<SettingsRecord> | undefined): Se
     chat: { ...DEFAULT_SETTINGS.chat, ...cleanDefined(stored?.chat) },
     subtitle: { ...DEFAULT_SETTINGS.subtitle, ...cleanDefined(stored?.subtitle) },
     export: { ...DEFAULT_SETTINGS.export, ...cleanDefined(stored?.export) },
-    knowledgeBase: { ...DEFAULT_SETTINGS.knowledgeBase, ...cleanDefined(stored?.knowledgeBase) },
+    knowledgeBase: normalizeKnowledgeBase({ ...DEFAULT_SETTINGS.knowledgeBase, ...cleanDefined(stored?.knowledgeBase) }),
     providers: stored?.providers ?? DEFAULT_SETTINGS.providers,
     extraSites: stored?.extraSites ?? DEFAULT_SETTINGS.extraSites,
     mcpServers: stored?.mcpServers ?? DEFAULT_SETTINGS.mcpServers,
@@ -163,7 +185,9 @@ function applySettingsPatch(current: SettingsRecord, patch: SettingsPatch): Sett
   if (patch.chat) next.chat = { ...current.chat, ...cleanDefined(patch.chat) };
   if (patch.subtitle) next.subtitle = { ...current.subtitle, ...cleanDefined(patch.subtitle) };
   if (patch.export) next.export = { ...current.export, ...cleanDefined(patch.export) };
-  if (patch.knowledgeBase) next.knowledgeBase = { ...current.knowledgeBase, ...cleanDefined(patch.knowledgeBase) };
+  if (patch.knowledgeBase) {
+    next.knowledgeBase = normalizeKnowledgeBase({ ...current.knowledgeBase, ...cleanDefined(patch.knowledgeBase) });
+  }
 
   return next;
 }

@@ -9,6 +9,7 @@ import {
 import { sendToTab } from '@/core/messaging';
 import { searchKnowledge, getKnowledgeChunkWithReferenceInScope } from '@/core/repositories/knowledge';
 import type { MessageReference } from '@/core/references';
+import type { KnowledgeSearchFn } from '@/core/retrieval/knowledge-search';
 import type { ToolSchema } from './openai-compat';
 
 /**
@@ -56,6 +57,13 @@ export interface ToolContext {
   projectIds?: string[];
   /** Accepted for AgentExecutionContext compatibility; unused by tool execution. */
   conversationId?: string;
+  /**
+   * Retrieval behind `search_knowledge`, chosen by the worker from settings
+   * (Hybrid). Absent means the production lexical `searchKnowledge`. It only
+   * ever receives the trusted `projectIds` above, and the tool output and
+   * references it produces keep the exact lexical shape.
+   */
+  knowledgeSearch?: KnowledgeSearchFn;
 
   /**
    * @deprecated Flat single-video fields kept only so pre-migration callers
@@ -375,7 +383,7 @@ export async function runToolWithReferences(
       if (projectIds.length === 0) return { output: NO_KNOWLEDGE_SCOPE_ERROR, references: [] };
       const asked = Math.floor(Number(args['limit']));
       const limit = Number.isFinite(asked) && asked > 0 ? Math.min(asked, 15) : 5;
-      const hits = await searchKnowledge(query, { projectIds }, limit);
+      const hits = await (ctx.knowledgeSearch ?? searchKnowledge)(query, { projectIds }, limit);
       if (hits.length === 0) {
         return { output: `No knowledge base chunks matched "${query}".`, references: [] };
       }

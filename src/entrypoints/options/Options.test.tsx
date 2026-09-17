@@ -120,7 +120,7 @@ describe("Options component navigation and behaviors", () => {
     vi.unstubAllGlobals();
   });
 
-  it("mounts all 8 categories simultaneously and switches active tab correctly", async () => {
+  it("mounts all 9 categories simultaneously and switches active tab correctly", async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<Options />);
@@ -129,13 +129,13 @@ describe("Options component navigation and behaviors", () => {
       await Promise.resolve();
     });
 
-    // Verify all 8 categories exist in nav
+    // Verify all 9 categories exist in nav
     const tabButtons = renderer.root.findAll((node) => node.props.role === "tab");
-    expect(tabButtons).toHaveLength(8);
+    expect(tabButtons).toHaveLength(9);
 
-    // Verify all 8 panels are mounted in DOM
+    // Verify all 9 panels are mounted in DOM
     const panels = renderer.root.findAll((node) => node.props.role === "tabpanel");
-    expect(panels).toHaveLength(8);
+    expect(panels).toHaveLength(9);
 
     // Initially, providers is active and not hidden; all other panels are hidden
     const providersPanel = panels.find((p) => p.props.id === "panel-providers");

@@ -5,6 +5,7 @@ import {
   dbGetAll,
   dbTransaction,
   STORES,
+  type StoreName,
 } from '../db';
 import {
   formatTimestamp,
@@ -15,6 +16,8 @@ import {
 } from '../transcript';
 import type { Source } from '../domain';
 import type { MessageReference } from '../references';
+import { chunkEmbeddingHash } from '../retrieval/embedding-profile';
+import { emitKnowledgeIndexed } from '../knowledge-events';
 import {
   inspectEffectiveSourceMembershipsInTransaction,
   isCanonicalMembership,
@@ -54,6 +57,27 @@ export interface KnowledgeChunk {
   fromMs: number;
   toMs: number;
   cueIndices: number[];
+}
+
+/**
+ * Semantic index row for one KnowledgeChunk (`id === chunkId`). A vector is
+ * an attachment of its chunk and nothing more: it is only ever read for a
+ * chunk that already passed the scoped Source/Document/Chunk checks, and it
+ * is only used while `profileKey` and `contentHash` still match.
+ */
+export interface KnowledgeVector {
+  id: string;
+  chunkId: string;
+  documentId: string;
+  sourceId: string;
+  /** Embedding endpoint/model/dimensions identity the vector was produced with. */
+  profileKey: string;
+  /** `chunkEmbeddingHash` of the chunk text that was embedded. */
+  contentHash: string;
+  dimensions: number;
+  /** Unit length. */
+  vector: Float32Array;
+  updatedAt: number;
 }
 
 export interface KnowledgeSearchScope {
@@ -243,7 +267,9 @@ export async function indexSourceTranscript(
 ): Promise<KnowledgeDocument> {
   // Validate the caller's identity without trusting its metadata for the write.
   assertSourceMatchesTranscript(source, transcript);
-  return serializeKnowledgeMutation(() => indexSourceTranscriptMutation(source, transcript, options));
+  return serializeKnowledgeMutation(() => indexSourceTranscriptMutation(source, transcript, options)).then(
+    emitKnowledgeIndexed,
+  );
 }
 
 function indexSourceTranscriptMutation(
@@ -255,7 +281,14 @@ function indexSourceTranscriptMutation(
   const now = Date.now();
 
   return dbTransaction<KnowledgeDocument>(
-    [STORES.sources, STORES.projectSources, STORES.projects, STORES.knowledgeDocuments, STORES.knowledgeChunks],
+    [
+      STORES.sources,
+      STORES.projectSources,
+      STORES.projects,
+      STORES.knowledgeDocuments,
+      STORES.knowledgeChunks,
+      STORES.knowledgeVectors,
+    ],
     'readwrite',
     (transaction, complete, fail) => {
       const sources = transaction.objectStore(STORES.sources);
@@ -263,6 +296,7 @@ function indexSourceTranscriptMutation(
       const projects = transaction.objectStore(STORES.projects);
       const documents = transaction.objectStore(STORES.knowledgeDocuments);
       const chunksStore = transaction.objectStore(STORES.knowledgeChunks);
+      const vectorsStore = transaction.objectStore(STORES.knowledgeVectors);
       const sourceRequest = sources.get(source.id);
       sourceRequest.onsuccess = () => {
         try {
@@ -279,6 +313,7 @@ function indexSourceTranscriptMutation(
             normalizeSourceDocumentsInTransaction(
               documents,
               chunksStore,
+              vectorsStore,
               persistedSource.id,
               docId,
               () => {
@@ -326,7 +361,11 @@ function indexSourceTranscriptMutation(
                                 try {
                                   documents.put(doc);
                                   for (const chunk of chunks) chunksStore.put(chunk);
-                                  complete(doc);
+                                  // Rebuilt chunks reuse ids, so a vector
+                                  // survives only while its chunk id still
+                                  // exists with the exact text it embedded.
+                                  const keep = new Map(chunks.map((chunk) => [chunk.id, chunkEmbeddingHash(chunk)]));
+                                  pruneDocumentVectorsInTransaction(vectorsStore, docId, keep, () => complete(doc), fail);
                                 } catch (error) {
                                   fail(error);
                                 }
@@ -458,7 +497,7 @@ export async function indexVideoTranscript(
     const source = await getPersistedSourceByVideo(video);
     if (!source) throw new Error(`Source not found for video ${video.tid}:${video.vid}`);
     return indexSourceTranscriptMutation(source, transcript, options);
-  });
+  }).then(emitKnowledgeIndexed);
 }
 
 export async function recordKnowledgeFailure(
@@ -657,13 +696,19 @@ export function deleteKnowledgeDocument(documentId: string): Promise<void> {
   return serializeKnowledgeMutation(
     () =>
       dbTransaction(
-        [STORES.knowledgeDocuments, STORES.knowledgeChunks],
+        [STORES.knowledgeDocuments, STORES.knowledgeChunks, STORES.knowledgeVectors],
         'readwrite',
         (transaction, complete, fail) => {
           const documents = transaction.objectStore(STORES.knowledgeDocuments);
           const chunks = transaction.objectStore(STORES.knowledgeChunks);
+          const vectors = transaction.objectStore(STORES.knowledgeVectors);
           documents.delete(documentId);
-          deleteChunksInTransaction(chunks, documentId, () => complete(undefined), fail);
+          deleteChunksInTransaction(
+            chunks,
+            documentId,
+            () => pruneDocumentVectorsInTransaction(vectors, documentId, new Map(), () => complete(undefined), fail),
+            fail,
+          );
         },
       ),
   );
@@ -805,6 +850,386 @@ export async function getKnowledgeChunkWithReferenceInScope(
   };
 }
 
+/* ------------------------------------------------------ semantic index */
+
+export interface SemanticKnowledgeHit extends KnowledgeHit {
+  /** Cosine similarity between the query and the chunk vector. */
+  similarity: number;
+}
+
+export interface SemanticKnowledgeSearchResult {
+  /** Ranked by similarity, best first. `score` equals `similarity`. */
+  hits: SemanticKnowledgeHit[];
+  /** Retrievable chunks inside the scope. */
+  candidates: number;
+  /** Of those, chunks whose vector is fresh for this profile and query. */
+  freshVectors: number;
+  /** Ids of those chunks, including ones ranked below `limit`. */
+  freshChunkIds: Set<string>;
+}
+
+function vectorValues(value: unknown): ArrayLike<number> | null {
+  if (value instanceof Float32Array || value instanceof Float64Array) return value;
+  if (Array.isArray(value)) return value as number[];
+  return null;
+}
+
+/**
+ * A stored vector is usable for `chunk` only when it is filed under the
+ * same chunk/document/Source, was produced by `profileKey`, embedded the
+ * chunk's current text, and has the expected dimensions with finite values.
+ */
+export function isFreshKnowledgeVector(
+  value: unknown,
+  chunk: KnowledgeChunk,
+  profileKey: string,
+  dimensions?: number,
+): value is KnowledgeVector {
+  if (typeof value !== 'object' || value === null) return false;
+  const vector = value as Partial<KnowledgeVector>;
+  const values = vectorValues(vector.vector);
+  if (!values || values.length === 0) return false;
+  if (dimensions !== undefined && values.length !== dimensions) return false;
+  return (
+    vector.id === chunk.id &&
+    vector.chunkId === chunk.id &&
+    vector.documentId === chunk.documentId &&
+    vector.sourceId === chunk.sourceId &&
+    vector.profileKey === profileKey &&
+    vector.contentHash === chunkEmbeddingHash(chunk) &&
+    vector.dimensions === values.length
+  );
+}
+
+function dot(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) sum += a[i]! * b[i]!;
+  return Number.isFinite(sum) ? sum : Number.NaN;
+}
+
+/**
+ * Semantic retrieval with exactly the scope semantics of `searchKnowledge`:
+ * candidates come from the same scoped read and pass the same
+ * Source/Document/Chunk/membership checks before their vector is looked at.
+ * References are built only for those validated candidates. Vectors that
+ * are missing or stale for `profileKey` simply do not rank.
+ */
+export async function searchKnowledgeSemantic(
+  queryVector: ArrayLike<number>,
+  scope: KnowledgeSearchScope,
+  options: { profileKey: string; limit: number },
+): Promise<SemanticKnowledgeSearchResult> {
+  const empty: SemanticKnowledgeSearchResult = { hits: [], candidates: 0, freshVectors: 0, freshChunkIds: new Set() };
+  if (!isNonEmptyString(options.profileKey) || queryVector.length === 0) return empty;
+  const projectIds = normalizeScopeProjectIds(scope);
+  if (projectIds.length === 0) return empty;
+
+  const records = await readScopedKnowledgeRecords(projectIds, undefined, true);
+  const hits: SemanticKnowledgeHit[] = [];
+  let candidates = 0;
+  let freshVectors = 0;
+  const freshChunkIds = new Set<string>();
+  for (const candidate of records.candidates) {
+    const chunk = candidate.chunk;
+    if (!isWellFormedKnowledgeChunk(chunk)) continue;
+    const sourceValue = records.sourcesById.get(chunk.sourceId);
+    if (!isScopedKnowledgeCandidate(chunk, candidate.document, sourceValue)) continue;
+    const source = sourceValue as Source;
+    const sourceProjectIds = records.sourceProjectIds.get(source.id);
+    if (!sourceProjectIds || sourceProjectIds.length === 0) continue;
+    candidates += 1;
+    const stored = records.vectorsById.get(chunk.id);
+    if (!isFreshKnowledgeVector(stored, chunk, options.profileKey, queryVector.length)) continue;
+    const similarity = dot(queryVector, stored.vector);
+    if (Number.isNaN(similarity)) continue;
+    freshVectors += 1;
+    freshChunkIds.add(chunk.id);
+    hits.push({
+      chunk,
+      score: similarity,
+      similarity,
+      source,
+      projectIds: [...sourceProjectIds],
+      reference: createKnowledgeReference(chunk, source, sourceProjectIds),
+    });
+  }
+  hits.sort((a, b) => b.similarity - a.similarity);
+  return { hits: hits.slice(0, Math.max(1, options.limit)), candidates, freshVectors, freshChunkIds };
+}
+
+/**
+ * Re-reads each chunk id through the scoped single-chunk validation used by
+ * `get_knowledge_chunk`, returning fresh Source/reference data for the ids
+ * that are still retrievable. Ids that are missing, out of scope, or no
+ * longer consistent are absent from the result.
+ */
+export async function getKnowledgeHitsInScope(
+  chunkIds: readonly string[],
+  scope: KnowledgeSearchScope,
+): Promise<Map<string, Omit<KnowledgeHit, 'score'>>> {
+  const unique = [...new Set(chunkIds.filter(isNonEmptyString))];
+  const records = await Promise.all(unique.map((chunkId) => readScopedKnowledgeChunkRecord(chunkId, scope)));
+  const result = new Map<string, Omit<KnowledgeHit, 'score'>>();
+  records.forEach((record, index) => {
+    if (!record || record.chunk.id !== unique[index]) return;
+    result.set(record.chunk.id, {
+      chunk: record.chunk,
+      source: record.source,
+      projectIds: [...record.sourceProjectIds],
+      reference: createKnowledgeReference(record.chunk, record.source, record.sourceProjectIds),
+    });
+  });
+  return result;
+}
+
+export type SemanticVectorState = 'fresh' | 'stale' | 'missing';
+
+export interface SemanticIndexInventoryItem {
+  chunk: KnowledgeChunk;
+  contentHash: string;
+  state: SemanticVectorState;
+}
+
+export interface SemanticIndexInventory {
+  /** Every retrievable chunk of an effective Source, in store order. */
+  items: SemanticIndexInventoryItem[];
+  /** Vector rows whose chunk is gone or no longer retrievable anywhere. */
+  orphanVectorIds: string[];
+  vectorCount: number;
+}
+
+/** A vector row's `by_identity` index key: every freshness input but the vector. */
+interface KnowledgeVectorIdentity {
+  profileKey: unknown;
+  contentHash: unknown;
+  documentId: unknown;
+  sourceId: unknown;
+  dimensions: unknown;
+}
+
+function isFreshVectorIdentity(identity: KnowledgeVectorIdentity | undefined, chunk: KnowledgeChunk, profileKey: string): boolean {
+  return (
+    identity !== undefined &&
+    identity.profileKey === profileKey &&
+    identity.contentHash === chunkEmbeddingHash(chunk) &&
+    identity.documentId === chunk.documentId &&
+    identity.sourceId === chunk.sourceId &&
+    typeof identity.dimensions === 'number' &&
+    identity.dimensions > 0
+  );
+}
+
+/**
+ * The semantic index relative to one profile: which retrievable chunks have
+ * a fresh vector, a stale one (other profile / changed text / malformed), or
+ * none. Retrievable means exactly what scoped retrieval accepts, restricted
+ * to Sources with at least one effective Project membership.
+ *
+ * Vectors are inspected through primary and `by_identity` index keys only, so
+ * this never deserializes a vector: status polling stays cheap at any index
+ * size. The vector values themselves are validated at query time
+ * (`isFreshKnowledgeVector`), where a corrupt one simply does not rank.
+ */
+export function readSemanticIndexInventory(profileKey: string): Promise<SemanticIndexInventory> {
+  return dbTransaction<SemanticIndexInventory>(
+    [
+      STORES.knowledgeChunks,
+      STORES.knowledgeDocuments,
+      STORES.sources,
+      STORES.projectSources,
+      STORES.projects,
+      STORES.knowledgeVectors,
+    ],
+    'readonly',
+    (transaction, complete, fail) => {
+      const names = [
+        STORES.knowledgeChunks,
+        STORES.knowledgeDocuments,
+        STORES.sources,
+        STORES.projectSources,
+        STORES.projects,
+      ] as const;
+      const values: unknown[][] = [];
+      let vectorIds: string[] | undefined;
+      const identities = new Map<string, KnowledgeVectorIdentity>();
+      let identitiesDone = false;
+      let remaining = names.length;
+      let failed = false;
+      const onError = (request: IDBRequest) => () => {
+        if (failed) return;
+        failed = true;
+        fail(request.error ?? new Error('Unable to inspect the semantic index'));
+      };
+
+      const vectorsStore = transaction.objectStore(STORES.knowledgeVectors);
+      const keysRequest = vectorsStore.getAllKeys();
+      keysRequest.onsuccess = () => {
+        vectorIds = (keysRequest.result as IDBValidKey[]).filter(isNonEmptyString);
+        finish();
+      };
+      keysRequest.onerror = onError(keysRequest);
+      const cursorRequest = vectorsStore.index('by_identity').openKeyCursor();
+      cursorRequest.onsuccess = () => {
+        const cursor = cursorRequest.result;
+        if (!cursor) {
+          identitiesDone = true;
+          finish();
+          return;
+        }
+        const [key0, key1, key2, key3, key4] = cursor.key as unknown[];
+        if (isNonEmptyString(cursor.primaryKey)) {
+          identities.set(cursor.primaryKey, {
+            profileKey: key0,
+            contentHash: key1,
+            documentId: key2,
+            sourceId: key3,
+            dimensions: key4,
+          });
+        }
+        cursor.continue();
+      };
+      cursorRequest.onerror = onError(cursorRequest);
+
+      names.forEach((name, position) => {
+        const request = transaction.objectStore(name).getAll();
+        request.onsuccess = () => {
+          values[position] = request.result as unknown[];
+          remaining -= 1;
+          finish();
+        };
+        request.onerror = onError(request);
+      });
+
+      function finish(): void {
+        if (failed || remaining > 0 || !vectorIds || !identitiesDone) return;
+        try {
+          const [chunks = [], documents = [], sources = [], memberships = [], projects = []] = values;
+          const byId = (rows: unknown[]) => {
+            const map = new Map<string, unknown>();
+            for (const row of rows) {
+              const id = typeof row === 'object' && row !== null ? (row as { id?: unknown }).id : undefined;
+              if (isNonEmptyString(id)) map.set(id, row);
+            }
+            return map;
+          };
+          const documentsById = byId(documents);
+          const sourcesById = byId(sources);
+          const projectsById = byId(projects);
+          const storedVectorIds = new Set(vectorIds);
+          const effectiveSourceIds = new Set<string>();
+          for (const membership of memberships) {
+            if (isEffectiveMembership(membership, sourcesById, projectsById)) {
+              effectiveSourceIds.add(membership.sourceId);
+            }
+          }
+          const items: SemanticIndexInventoryItem[] = [];
+          const eligible = new Set<string>();
+          for (const chunk of chunks) {
+            if (!isWellFormedKnowledgeChunk(chunk) || !effectiveSourceIds.has(chunk.sourceId)) continue;
+            if (!isScopedKnowledgeCandidate(chunk, documentsById.get(chunk.documentId), sourcesById.get(chunk.sourceId))) continue;
+            eligible.add(chunk.id);
+            items.push({
+              chunk,
+              contentHash: chunkEmbeddingHash(chunk),
+              state: !storedVectorIds.has(chunk.id)
+                ? 'missing'
+                : isFreshVectorIdentity(identities.get(chunk.id), chunk, profileKey)
+                  ? 'fresh'
+                  : 'stale',
+            });
+          }
+          const orphanVectorIds = vectorIds.filter((id) => !eligible.has(id));
+          complete({ items, orphanVectorIds, vectorCount: vectorIds.length });
+        } catch (error) {
+          failed = true;
+          fail(error);
+        }
+      }
+    },
+  );
+}
+
+export interface KnowledgeVectorInput {
+  chunkId: string;
+  /** Hash of the text that was actually embedded. */
+  contentHash: string;
+  profileKey: string;
+  vector: Float32Array;
+}
+
+/**
+ * Stores vectors for chunks that still exist with the text that was
+ * embedded. A chunk deleted or rewritten while its embedding was in flight is
+ * skipped, so a slow response can never attach an outdated vector. Returns
+ * the number of vectors written.
+ */
+export function putKnowledgeVectors(inputs: readonly KnowledgeVectorInput[]): Promise<number> {
+  if (inputs.length === 0) return Promise.resolve(0);
+  return serializeKnowledgeMutation(() =>
+    dbTransaction<number>(
+      [STORES.knowledgeChunks, STORES.knowledgeVectors],
+      'readwrite',
+      (transaction, complete, fail) => {
+        const chunks = transaction.objectStore(STORES.knowledgeChunks);
+        const vectors = transaction.objectStore(STORES.knowledgeVectors);
+        const now = Date.now();
+        let written = 0;
+        let position = 0;
+        const next = (): void => {
+          const input = inputs[position++];
+          if (!input) {
+            complete(written);
+            return;
+          }
+          const request = chunks.get(input.chunkId);
+          request.onsuccess = () => {
+            try {
+              const chunk = request.result as unknown;
+              if (
+                isWellFormedKnowledgeChunk(chunk) &&
+                chunkEmbeddingHash(chunk) === input.contentHash &&
+                isNonEmptyString(input.profileKey) &&
+                input.vector.length > 0
+              ) {
+                const row: KnowledgeVector = {
+                  id: chunk.id,
+                  chunkId: chunk.id,
+                  documentId: chunk.documentId,
+                  sourceId: chunk.sourceId,
+                  profileKey: input.profileKey,
+                  contentHash: input.contentHash,
+                  dimensions: input.vector.length,
+                  vector: input.vector,
+                  updatedAt: now,
+                };
+                vectors.put(row);
+                written += 1;
+              }
+              next();
+            } catch (error) {
+              fail(error);
+            }
+          };
+          request.onerror = () => fail(request.error ?? new Error('Unable to inspect chunk for vector'));
+        };
+        next();
+      },
+    ),
+  );
+}
+
+export function deleteKnowledgeVectors(ids: readonly string[]): Promise<void> {
+  const unique = [...new Set(ids.filter(isNonEmptyString))];
+  if (unique.length === 0) return Promise.resolve();
+  return serializeKnowledgeMutation(() =>
+    dbTransaction(STORES.knowledgeVectors, 'readwrite', (transaction, complete) => {
+      const store = transaction.objectStore(STORES.knowledgeVectors);
+      for (const id of unique) store.delete(id);
+      complete(undefined);
+    }),
+  );
+}
+
 function readScopedKnowledgeChunkRecord(
   chunkId: string,
   scope: KnowledgeSearchScope,
@@ -937,6 +1362,8 @@ type ScopedKnowledgeRecords = {
   candidates: ScopedKnowledgeCandidate[];
   sourcesById: Map<string, unknown>;
   sourceProjectIds: Map<string, string[]>;
+  /** Only filled when vectors were requested; keyed by the vector row id. */
+  vectorsById: Map<string, unknown>;
 };
 
 function isScopedKnowledgeCandidate(
@@ -980,9 +1407,12 @@ function normalizeScopeProjectIds(scope: KnowledgeSearchScope): string[] {
 function readScopedKnowledgeRecords(
   projectIds: string[],
   onlySourceId?: string,
+  withVectors = false,
 ): Promise<ScopedKnowledgeRecords> {
+  const storeNames: StoreName[] = [STORES.projects, STORES.sources, STORES.projectSources, STORES.knowledgeDocuments, STORES.knowledgeChunks];
+  if (withVectors) storeNames.push(STORES.knowledgeVectors);
   return dbTransaction<ScopedKnowledgeRecords>(
-    [STORES.projects, STORES.sources, STORES.projectSources, STORES.knowledgeDocuments, STORES.knowledgeChunks],
+    storeNames,
     'readonly',
     (transaction, complete, fail) => {
       const projectsStore = transaction.objectStore(STORES.projects);
@@ -990,9 +1420,11 @@ function readScopedKnowledgeRecords(
       const membershipsStore = transaction.objectStore(STORES.projectSources);
       const documentsStore = transaction.objectStore(STORES.knowledgeDocuments);
       const chunksStore = transaction.objectStore(STORES.knowledgeChunks);
+      const vectorsStore = withVectors ? transaction.objectStore(STORES.knowledgeVectors) : null;
       const projectsById = new Map<string, unknown>();
       const sourcesById = new Map<string, unknown>();
       const sourceProjectIds = new Map<string, string[]>();
+      const vectorsById = new Map<string, unknown>();
       const candidates: ScopedKnowledgeCandidate[] = [];
       const membershipsByProject = new Map<string, unknown[]>();
       const projectRequests = projectIds.map((projectId) => projectsStore.get(projectId));
@@ -1000,7 +1432,7 @@ function readScopedKnowledgeRecords(
       const afterProjects = (): void => {
         const existingProjectIds = projectIds.filter((projectId) => projectsById.has(projectId));
         if (existingProjectIds.length === 0) {
-          complete({ candidates, sourcesById, sourceProjectIds });
+          complete({ candidates, sourcesById, sourceProjectIds, vectorsById });
           return;
         }
         let remainingMemberships = existingProjectIds.length;
@@ -1022,7 +1454,7 @@ function readScopedKnowledgeRecords(
               (sourceId) => onlySourceId === undefined || sourceId === onlySourceId,
             );
             if (effectiveSourceIds.length === 0) {
-              complete({ candidates, sourcesById, sourceProjectIds });
+              complete({ candidates, sourcesById, sourceProjectIds, vectorsById });
               return;
             }
             let remainingCandidateSources = effectiveSourceIds.length;
@@ -1031,8 +1463,21 @@ function readScopedKnowledgeRecords(
               const chunksRequest = chunksStore.index('by_sourceId').getAll(sourceId);
               let documents: unknown[] | undefined;
               let chunks: unknown[] | undefined;
+              let vectors: unknown[] | undefined = vectorsStore ? undefined : [];
+              if (vectorsStore) {
+                // Vectors are read by the Source that already resolved as an
+                // effective member; they are joined to chunks by id only after
+                // those chunks pass the same integrity checks as lexical.
+                const vectorsRequest = vectorsStore.index('by_sourceId').getAll(sourceId);
+                vectorsRequest.onsuccess = () => { vectors = vectorsRequest.result as unknown[]; finishSource(); };
+                vectorsRequest.onerror = () => fail(vectorsRequest.error ?? new Error('Unable to inspect scoped vectors'));
+              }
               const finishSource = (): void => {
-                if (!documents || !chunks) return;
+                if (!documents || !chunks || !vectors) return;
+                for (const vector of vectors) {
+                  const id = typeof vector === 'object' && vector !== null ? (vector as { id?: unknown }).id : undefined;
+                  if (isNonEmptyString(id)) vectorsById.set(id, vector);
+                }
                 for (const document of documents) {
                   if (!isWellFormedKnowledgeDocument(document)) continue;
                   for (const chunk of chunks) {
@@ -1042,7 +1487,7 @@ function readScopedKnowledgeRecords(
                   }
                 }
                 remainingCandidateSources -= 1;
-                if (remainingCandidateSources === 0) complete({ candidates, sourcesById, sourceProjectIds });
+                if (remainingCandidateSources === 0) complete({ candidates, sourcesById, sourceProjectIds, vectorsById });
               };
               documentsRequest.onsuccess = () => { documents = documentsRequest.result as unknown[]; finishSource(); };
               chunksRequest.onsuccess = () => { chunks = chunksRequest.result as unknown[]; finishSource(); };
@@ -1189,11 +1634,12 @@ export async function getKnowledgeStats(): Promise<{
 export function clearKnowledgeBase(): Promise<void> {
   return serializeKnowledgeMutation(() =>
     dbTransaction(
-      [STORES.knowledgeDocuments, STORES.knowledgeChunks],
+      [STORES.knowledgeDocuments, STORES.knowledgeChunks, STORES.knowledgeVectors],
       'readwrite',
       (transaction, complete) => {
         transaction.objectStore(STORES.knowledgeDocuments).clear();
         transaction.objectStore(STORES.knowledgeChunks).clear();
+        transaction.objectStore(STORES.knowledgeVectors).clear();
         complete(undefined);
       },
     ),
@@ -1222,6 +1668,36 @@ function deleteChunksInTransaction(
   };
 }
 
+/**
+ * Deletes every vector filed under `documentId` except those whose chunk id
+ * is in `keep` with the same content hash. An empty `keep` removes them all.
+ */
+function pruneDocumentVectorsInTransaction(
+  store: IDBObjectStore,
+  documentId: string,
+  keep: ReadonlyMap<string, string>,
+  complete: () => void,
+  fail: (error: unknown) => void,
+): void {
+  const request = store.index('by_documentId').openCursor(documentId);
+  request.onsuccess = () => {
+    try {
+      const cursor = request.result;
+      if (!cursor) {
+        complete();
+        return;
+      }
+      const vector = cursor.value as Partial<KnowledgeVector> | undefined;
+      const keptHash = typeof vector?.id === 'string' ? keep.get(vector.id) : undefined;
+      if (keptHash === undefined || keptHash !== vector?.contentHash) cursor.delete();
+      cursor.continue();
+    } catch (error) {
+      fail(error);
+    }
+  };
+  request.onerror = () => fail(request.error ?? new Error('Unable to prune knowledge vectors'));
+}
+
 function readChunksByDocumentIdInTransaction(
   store: IDBObjectStore,
   documentId: string,
@@ -1247,6 +1723,7 @@ function readDocumentsBySourceIdInTransaction(
 function normalizeSourceDocumentsInTransaction(
   documents: IDBObjectStore,
   chunksStore: IDBObjectStore,
+  vectorsStore: IDBObjectStore,
   sourceId: string,
   canonicalDocumentId: string,
   complete: () => void,
@@ -1273,14 +1750,21 @@ function normalizeSourceDocumentsInTransaction(
       deleteChunksInTransaction(
         chunksStore,
         documentId,
-        () => {
-          try {
-            cursor.delete();
-            cursor.continue();
-          } catch (error) {
-            fail(error);
-          }
-        },
+        () =>
+          pruneDocumentVectorsInTransaction(
+            vectorsStore,
+            documentId,
+            new Map(),
+            () => {
+              try {
+                cursor.delete();
+                cursor.continue();
+              } catch (error) {
+                fail(error);
+              }
+            },
+            fail,
+          ),
         fail,
       );
     } catch (error) {
