@@ -299,7 +299,7 @@ chrome.tabs.query({ url: chrome.runtime.getURL('workspace.html') + '*' })
 
 ### 7.1 测试契约（硬约束）
 
-生产代码中现有 **135 处 `data-testid`，分布在 13 个文件**，被 20+ 个 Vitest 用例依赖。
+生产代码中现有 **147 处 `data-testid`，分布在 14 个文件**，被 20+ 个 Vitest 用例依赖。
 组件拆解是本次重构最大的回归风险来源。
 
 规则：

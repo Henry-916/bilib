@@ -400,19 +400,62 @@ export function ProjectSelectDrawer({
 
       {/* Target Video Strip */}
       {video ? (
-        <div className="flex items-center justify-between border-b border-neutral-100 bg-neutral-50/70 px-3 py-1.5 text-[11px] text-neutral-600 dark:border-neutral-800/60 dark:bg-neutral-800/40 dark:text-neutral-400">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <span className="shrink-0 text-neutral-400">当前视频：</span>
-            <span className="truncate font-medium text-neutral-700 dark:text-neutral-300" title={videoTitle}>
-              {videoTitle}
-            </span>
+        <>
+          <div className="flex items-center justify-between border-b border-neutral-100 bg-neutral-50/70 px-3 py-1.5 text-[11px] text-neutral-600 dark:border-neutral-800/60 dark:bg-neutral-800/40 dark:text-neutral-400">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="shrink-0 text-neutral-400">当前视频：</span>
+              <span className="truncate font-medium text-neutral-700 dark:text-neutral-300" title={videoTitle}>
+                {videoTitle}
+              </span>
+            </div>
+            {memberProjectIds.size > 0 && (
+              <span className="shrink-0 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                已加入 {memberProjectIds.size} 个项目
+              </span>
+            )}
           </div>
-          {memberProjectIds.size > 0 && (
-            <span className="shrink-0 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-              已加入 {memberProjectIds.size} 个项目
-            </span>
-          )}
-        </div>
+
+          <div
+            data-testid="current-video-projects"
+            className="flex flex-wrap items-center gap-1.5 border-b border-neutral-100 bg-neutral-50/50 px-3 py-1.5 text-xs text-neutral-600 dark:border-neutral-800/60 dark:bg-neutral-800/30 dark:text-neutral-400"
+          >
+            <span className="text-[11px] text-neutral-400 dark:text-neutral-500">所属项目:</span>
+            {hook.loadingMemberships ||
+            (hook.loadingProjects &&
+              memberProjectIds.size > 0 &&
+              Array.from(memberProjectIds).some((id) => !projects.some((p) => p.id === id))) ? (
+              <span
+                data-testid="video-projects-loading"
+                className="text-[11px] text-neutral-400 dark:text-neutral-500"
+              >
+                项目加载中…
+              </span>
+            ) : memberProjectIds.size === 0 ? (
+              <span
+                data-testid="video-projects-unjoined"
+                className="text-[11px] text-neutral-400 dark:text-neutral-500"
+              >
+                未加入项目
+              </span>
+            ) : (
+              Array.from(memberProjectIds).map((id) => {
+                const proj = projects.find((p) => p.id === id);
+                const name = proj ? proj.name : '已移除项目';
+                return (
+                  <span
+                    key={id}
+                    data-testid="video-project-chip"
+                    className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-1.5 py-0.5 text-[11px] font-medium text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
+                    title={name}
+                  >
+                    <FolderIcon className="h-2.5 w-2.5 shrink-0 opacity-60" />
+                    <span className="truncate max-w-[120px]">{name}</span>
+                  </span>
+                );
+              })
+            )}
+          </div>
+        </>
       ) : (
         <div className="flex items-center gap-1.5 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
           <AlertCircleIcon className="h-3.5 w-3.5 shrink-0" />

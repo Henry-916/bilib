@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 
 export type Route =
   | { type: 'home' }
@@ -116,9 +116,6 @@ export function useHashRoute(): {
     }
     return parseHash(window.location.hash);
   });
-
-  const routeRef = useRef(route);
-  routeRef.current = route;
 
   const navigate = useCallback((to: Route, opts?: { replace?: boolean }) => {
     const rawHash = routeToHash(to);

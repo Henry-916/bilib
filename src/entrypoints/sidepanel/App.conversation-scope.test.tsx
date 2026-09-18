@@ -279,7 +279,11 @@ describe('App conversation-scope integration in sidepanel', () => {
       renderers.push(renderer);
     });
 
-    // 1. Video membership in current video area shows p2 ('项目二')
+    // 1. Video membership in current video area shows p2 ('项目二') when project drawer is opened
+    const joinBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    await act(async () => {
+      joinBtn.props.onClick();
+    });
     const videoChips = renderer.root.findAllByProps({ 'data-testid': 'video-project-chip' });
     expect(videoChips.length).toBe(1);
     expect(videoChips[0]!.props.title).toBe('项目二');

@@ -1,15 +1,22 @@
 import { useState } from 'react';
+import type { Conversation } from '@/core/messaging';
 import type { useConversations } from './useConversations';
-import { EditIcon, HistoryIcon, PlusIcon, TrashIcon, XIcon } from './icons';
+import { DownloadIcon, EditIcon, HistoryIcon, PlusIcon, TrashIcon, XIcon } from './icons';
 
 export function ConversationDrawer({
   isOpen,
   onClose,
   convs,
+  canExportActive,
+  onExportActive,
+  onExportConversation,
 }: {
   isOpen: boolean;
   onClose: () => void;
   convs: ReturnType<typeof useConversations>;
+  canExportActive?: boolean;
+  onExportActive?: () => void;
+  onExportConversation?: (conv: Conversation) => void;
 }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
@@ -28,6 +35,17 @@ export function ConversationDrawer({
           </span>
         </div>
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={!canExportActive}
+            onClick={onExportActive}
+            className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-neutral-600 transition hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-30 dark:text-neutral-300 dark:hover:bg-neutral-800"
+            title="导出会话记录 (Markdown)"
+            aria-label="导出会话记录 (Markdown)"
+          >
+            <DownloadIcon className="w-3.5 h-3.5" />
+            <span>导出</span>
+          </button>
           <button
             type="button"
             onClick={async () => {
@@ -130,7 +148,20 @@ export function ConversationDrawer({
                         {new Date(c.updatedAt).toLocaleString()}
                       </div>
                     </button>
-                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e?.stopPropagation?.();
+                          void onExportConversation?.(c);
+                        }}
+                        className="rounded p-1 text-neutral-400 hover:text-neutral-700 focus:text-neutral-700 focus:opacity-100 focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500 dark:hover:text-neutral-200 dark:focus:text-neutral-200"
+                        title={`导出会话「${c.title}」`}
+                        aria-label={`导出会话「${c.title}」`}
+                        data-testid={`export-conversation-${c.id}`}
+                      >
+                        <DownloadIcon className="w-3.5 h-3.5" />
+                      </button>
                       <button
                         onClick={(e) => {
                           e.stopPropagation();

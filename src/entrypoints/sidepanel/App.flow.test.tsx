@@ -132,7 +132,11 @@ describe('App executable chat message flow', () => {
       setTimeout, clearTimeout, innerHeight: 800, innerWidth: 500,
       getSelection: () => null,
     });
-    vi.stubGlobal('document', { documentElement: { classList: { toggle: vi.fn() }, setAttribute: vi.fn() } });
+    vi.stubGlobal('document', {
+      documentElement: { classList: { toggle: vi.fn() }, setAttribute: vi.fn() },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
     vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn() } });
     vi.doMock('./useVideoState', () => ({
       useVideoState: () => ({
@@ -569,10 +573,12 @@ describe('App executable chat message flow', () => {
     expect(titleSpans).toHaveLength(0);
 
     // Empty state without video prompts to open video
-    const emptyNotice = renderer.root.findAllByType('p').find((p) => p.props.children === '未检测到视频');
-    expect(emptyNotice).toBeDefined();
-    const emptyGuidance = renderer.root.findAllByType('p').find((p) => p.props.children === '请在当前标签页打开支持的视频');
-    expect(emptyGuidance).toBeDefined();
+    const emptyCard = renderer.root.findByProps({ 'data-testid': 'empty-state-no-video' });
+    expect(emptyCard).toBeDefined();
+    const emptyNotice = renderer.root.findByProps({ 'data-testid': 'empty-state-no-video-title' });
+    expect(getNodeText(emptyNotice)).toBe('未检测到视频');
+    const emptyGuidance = renderer.root.findByProps({ 'data-testid': 'empty-state-no-video-description' });
+    expect(getNodeText(emptyGuidance)).toContain('请在当前标签页打开支持的视频');
   });
 
   it('enables and emits tabless chat.send without tabId when durable active conversation has project scope on no-video page', async () => {
@@ -957,8 +963,8 @@ describe('App executable chat message flow', () => {
     });
 
     // Empty state guidance indicates no video detected
-    const emptyNotice = renderer.root.findAllByType('p').find((p) => p.props.children === '未检测到视频');
-    expect(emptyNotice).toBeDefined();
+    const emptyNotice = renderer.root.findByProps({ 'data-testid': 'empty-state-no-video-title' });
+    expect(getNodeText(emptyNotice)).toBe('未检测到视频');
 
     // All presets and capture are disabled: tab presence must not fake video context
     const summaryBtn = renderer.root.findAllByType('button').find((b) => b.props.children === '章节总结');
@@ -1194,7 +1200,11 @@ describe('App executable chat message flow', () => {
       }
     });
 
-    // 1. Button label should be "取消等待"
+    // 1. Button label should be "取消等待" in overflow menu
+    const overflowTrigger = renderer.root.findByProps({ 'data-testid': 'sidepanel-overflow-menu-trigger' });
+    await act(async () => {
+      overflowTrigger.props.onClick();
+    });
     const asrButton = renderer.root.findAllByType('button').find((b) => getNodeText(b).includes('取消等待'));
     expect(asrButton).toBeDefined();
 
@@ -1227,6 +1237,10 @@ describe('App executable chat message flow', () => {
       }
     });
 
+    const overflowTrigger = renderer.root.findByProps({ 'data-testid': 'sidepanel-overflow-menu-trigger' });
+    await act(async () => {
+      overflowTrigger.props.onClick();
+    });
     const stopButton = renderer.root.findAllByType('button').find((b) => getNodeText(b).includes('停止识别'));
     expect(stopButton).toBeDefined();
     await act(async () => {
@@ -1250,6 +1264,10 @@ describe('App executable chat message flow', () => {
       }
     });
 
+    const idleOverflowTrigger = idleRenderer.root.findByProps({ 'data-testid': 'sidepanel-overflow-menu-trigger' });
+    await act(async () => {
+      idleOverflowTrigger.props.onClick();
+    });
     const idleButton = idleRenderer.root.findAllByType('button').find((b) => getNodeText(b).includes('语音识别'));
     expect(idleButton).toBeDefined();
     await act(async () => {

@@ -14,7 +14,7 @@
 | 因素 | 数据 | 结论 |
 | --- | --- | --- |
 | 改动面 | 3 个 surface、10 个工作单元、`Workspace.tsx`(1605 行) 与 `App.tsx`(1880 行) 均需大改 | 一次性改完无法定位回归来源 |
-| 测试风险 | 135 处 `data-testid` / 13 个文件，被 88 个测试文件中的 20+ 个 UI 用例依赖 | 需要逐步收敛，每步可回滚 |
+| 测试风险 | 147 处 `data-testid` / 14 个文件，被 88 个测试文件中的 20+ 个 UI 用例依赖 | 需要逐步收敛，每步可回滚 |
 | 端到端保护 | 仓库无 E2E / 浏览器环境测试（Vitest 跑 Node 环境） | 单元测试兜不住布局回归，必须人工分段验收 |
 | 依赖结构 | 原子组件与路由被后续 4 个阶段复用 | 地基必须先独立验证 |
 
@@ -26,9 +26,24 @@
 npm run compile   → 通过，无错误
 npm test          → 88 个测试文件 / 1475 个测试全部通过（11.4s）
 git status        → main 分支干净
+生产 testid       → 147 处 / 14 个文件
 ```
 
 **任何阶段结束时，这两条命令都必须回到同等或更好的状态。**
+
+**阶段基线滚动记录**（每次验收通过后更新）：
+
+| 阶段 | Commit | 测试文件 / 测试数 | 生产 testid | 验收 |
+| --- | --- | --- | --- | --- |
+| 基线 | `9d870a3` | 88 / 1475 | 147 | — |
+| Phase 0 | `c698f74` | 95 / 1545 | 191 | 通过（2026-09-18） |
+| Phase 1 | `c131e6c` | 96 / 1577 | 192 | 通过（2026-09-19） |
+
+> Phase 1 验收备注：5 个 testid 从 `App.tsx` 消失属**语义宿主迁移**，非删除 ——
+> `current-video-projects` / `video-project-chip` / `video-projects-loading` /
+> `video-projects-unjoined` 随「所属项目」chips 迁入 `ProjectSelectDrawer`（⊕ 面板），
+> `chat-context-project-chip` 改为经 `ContextPill` 的 `testId` prop 传递。
+> 用纯文本 `grep 'data-testid="'` 核对会误报为删除；后续阶段核对需同时匹配 `testId=` prop。
 
 ### 1.3 分支与提交
 
@@ -177,6 +192,13 @@ function useHashRoute(): {
    **不并入 `Settings`**。判定优先级：无字幕且未抓取 → 强制「字幕」tab；`autoFetchOnLoad` 开启且抓取成功 → 恢复记忆值；其余 → 恢复记忆值，缺省「对话」。
 4. **对话 tab 的降级态**：无字幕时顶部显示轻量 Alert Bar + 行内「抓取字幕」按钮，
    **不得禁用输入框**（chat 不强依赖 transcript）。
+5. **Phase 0 验收带入的两项修正**：
+   - **`⧉` 不应重置已打开 Workspace 的位置。** Phase 0 的 `activateTab` 用
+     `tab.url !== workspaceUrl` 判断是否赋值 `url`，而停在 `#/p/xyz` 的标签页 URL 含 fragment、
+     必然不等，于是被重置回无 hash 的首页。**改为：命中任意 `workspace.html*` 标签页时纯聚焦，
+     完全不赋值 `url`**，保住用户原来的位置。（待 Phase 2 之后 `⧉` 需要深链到「当前视频」时，
+     再改为「仅当调用方传入目标 hash 才赋值」。）
+   - **删除 `src/ui/useHashRoute.ts` 中的死代码**：`routeRef` 被赋值但从未读取。
 
 **自验收清单**
 
