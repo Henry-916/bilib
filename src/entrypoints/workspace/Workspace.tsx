@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Source } from '@/core/domain';
 import { send, type Conversation, type Theme } from '@/core/messaging';
 import { downloadFile, exportConversationMarkdown } from '@/core/export';
@@ -7,6 +7,7 @@ import { useConversations } from '@/entrypoints/sidepanel/useConversations';
 import { useProjects, type Project } from '@/entrypoints/sidepanel/useProjects';
 import { DownloadIcon, EditIcon, TrashIcon } from '@/entrypoints/sidepanel/icons';
 import { useTheme } from '@/ui/useTheme';
+import { useHashRoute, type Route } from '@/ui/useHashRoute';
 import { ConfirmAction } from './ConfirmAction';
 import { ProjectKnowledgeSummaryLine, SourceKnowledgeStatusView } from './SourceKnowledge';
 import { ProjectKnowledgeExplorer } from './ProjectKnowledgeExplorer';
@@ -95,7 +96,27 @@ export function Workspace() {
   const projects = useProjects(null);
   const conversations = useConversations(null, { saveHistory: true });
 
-  const [navSelection, setNavSelection] = useState<NavSelection>(null);
+  const { route, navigate } = useHashRoute();
+
+  const routeRef = useRef(route);
+  routeRef.current = route;
+
+  const navSelection = useMemo<NavSelection>(() => {
+    if (route.type === 'project') {
+      return { type: 'project', id: route.id };
+    }
+    if (route.type === 'conversation') {
+      return { type: 'conversation', id: route.id };
+    }
+    return null;
+  }, [route]);
+
+  // Sync selectedConversation with conversations.select
+  useEffect(() => {
+    if (route.type === 'conversation') {
+      conversations.select(route.id);
+    }
+  }, [route, conversations.select]);
 
   // Selected project sources state guarded with generation tracking
   const [sources, setSources] = useState<Source[]>([]);
@@ -205,7 +226,7 @@ export function Workspace() {
         return;
       }
       conversations.select(created.id);
-      setNavSelection({ type: 'conversation', id: created.id });
+      navigate({ type: 'conversation', id: created.id });
     } catch (err) {
       setCreateConvError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -216,25 +237,29 @@ export function Workspace() {
   // A selection can only point at a record that is still in the durable list.
   // Deletion here, or a refresh that no longer contains the record, drops the
   // selection instead of leaving a detail pane bound to a removed id.
+  // Gated on hasLoadedProjects / hasLoadedConversations from the hooks so that
+  // in-flight initial requests or rejected reads never cause premature fallback.
   useEffect(() => {
     if (
-      navSelection?.type === 'project' &&
+      route.type === 'project' &&
       !projects.loading &&
-      !projects.projects.some((p) => p.id === navSelection.id)
+      projects.hasLoadedProjects &&
+      !projects.projects.some((p) => p.id === route.id)
     ) {
-      setNavSelection(null);
+      navigate({ type: 'home' }, { replace: true });
     }
-  }, [navSelection, projects.loading, projects.projects]);
+  }, [route, projects.loading, projects.hasLoadedProjects, projects.projects, navigate]);
 
   useEffect(() => {
     if (
-      navSelection?.type === 'conversation' &&
+      route.type === 'conversation' &&
       !conversations.loading &&
-      !conversations.conversations.some((c) => c.id === navSelection.id)
+      conversations.hasLoadedConversations &&
+      !conversations.conversations.some((c) => c.id === route.id)
     ) {
-      setNavSelection(null);
+      navigate({ type: 'home' }, { replace: true });
     }
-  }, [navSelection, conversations.loading, conversations.conversations]);
+  }, [route, conversations.loading, conversations.hasLoadedConversations, conversations.conversations, navigate]);
 
   const [projectFormOpen, setProjectFormOpen] = useState(false);
   const [projectFormError, setProjectFormError] = useState<string | null>(null);
@@ -268,7 +293,7 @@ export function Workspace() {
       if (!isMountedRef.current) return true;
       setProjectFormOpen(false);
       closeSearch();
-      setNavSelection({ type: 'project', id: created.id });
+      navigate({ type: 'project', id: created.id });
       return true;
     } catch (err) {
       if (isMountedRef.current) setProjectFormError(errorText(err));
@@ -316,9 +341,9 @@ export function Workspace() {
     if (!isMountedRef.current) return;
     // Only clear the selection if it still points at the deleted project; the
     // user may have navigated elsewhere while the delete was in flight.
-    setNavSelection((current) =>
-      current?.type === 'project' && current.id === projectId ? null : current,
-    );
+    if (routeRef.current.type === 'project' && routeRef.current.id === projectId) {
+      navigate({ type: 'home' }, { replace: true });
+    }
     // Deleting a project also strips it from every conversation scope.
     await Promise.all([projects.refresh(), conversations.refresh()]);
     workspaceSearch.rerun();
@@ -368,9 +393,9 @@ export function Workspace() {
       return;
     }
     if (!isMountedRef.current) return;
-    setNavSelection((current) =>
-      current?.type === 'conversation' && current.id === conversationId ? null : current,
-    );
+    if (routeRef.current.type === 'conversation' && routeRef.current.id === conversationId) {
+      navigate({ type: 'home' }, { replace: true });
+    }
     workspaceSearch.rerun();
   };
 
@@ -436,7 +461,7 @@ export function Workspace() {
     if (!isCurrent()) return;
     closeSearch();
     setPendingBrowse({ projectId, sourceId, title, nonce: Date.now() });
-    setNavSelection({ type: 'project', id: projectId });
+    navigate({ type: 'project', id: projectId });
   };
 
   const openSearchProject = async (projectId: string) => {
@@ -451,7 +476,7 @@ export function Workspace() {
       if (!projects.projects.some((p) => p.id === projectId)) await projects.refresh();
       if (!isCurrent()) return;
       closeSearch();
-      setNavSelection({ type: 'project', id: projectId });
+      navigate({ type: 'project', id: projectId });
     } catch (err) {
       if (isCurrent()) {
         setSearchNotice(errorText(err));
@@ -473,7 +498,7 @@ export function Workspace() {
       if (!isCurrent()) return;
       closeSearch();
       conversations.select(conversationId);
-      setNavSelection({ type: 'conversation', id: conversationId });
+      navigate({ type: 'conversation', id: conversationId });
     } catch (err) {
       if (isCurrent()) {
         setSearchNotice(errorText(err));
@@ -735,7 +760,7 @@ export function Workspace() {
                         data-testid={`project-nav-item-${project.id}`}
                         onClick={() => {
                           closeSearch();
-                          setNavSelection({ type: 'project', id: project.id });
+                          navigate({ type: 'project', id: project.id });
                         }}
                         className={`group flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-all ${
                           isSelected
@@ -814,7 +839,7 @@ export function Workspace() {
                         onClick={() => {
                           closeSearch();
                           conversations.select(conv.id);
-                          setNavSelection({ type: 'conversation', id: conv.id });
+                          navigate({ type: 'conversation', id: conv.id });
                         }}
                         className={`group flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-all ${
                           isSelected

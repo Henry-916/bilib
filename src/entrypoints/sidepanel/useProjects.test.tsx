@@ -1513,5 +1513,71 @@ describe('useProjects hook', () => {
 
       expect(sendMessageMock).not.toHaveBeenCalled();
     });
+
+    it('manages hasLoadedProjects lifecycle flag accurately across states and video changes', async () => {
+      let resolveProjects!: (val: Project[]) => void;
+      let rejectProjects!: (err: unknown) => void;
+      sendMessageMock.mockImplementation(async (msg: unknown) => {
+        const type = (msg as { type: string }).type;
+        if (type === 'GET_PROJECTS') {
+          return new Promise<Project[]>((resolve, reject) => {
+            resolveProjects = resolve;
+            rejectProjects = reject;
+          });
+        }
+        if (type === 'GET_SOURCE_PROJECTS') {
+          return [];
+        }
+        return null;
+      });
+
+      // 1. Initial state: false while pending
+      const hook = renderHook(mockVideoA, { enabled: true, isOpen: true });
+      expect(hook.current.hasLoadedProjects).toBe(false);
+
+      // 2. Successful response (even empty array): becomes true
+      await act(async () => {
+        resolveProjects([]);
+        await Promise.resolve();
+      });
+      expect(hook.current.hasLoadedProjects).toBe(true);
+
+      // 3. Disabled / closed: synchronously resets to false
+      hook.rerender(mockVideoA, { enabled: false, isOpen: false });
+      expect(hook.current.hasLoadedProjects).toBe(false);
+
+      // 4. Re-enabled: pending request is false until new response arrives
+      hook.rerender(mockVideoA, { enabled: true, isOpen: true });
+      expect(hook.current.hasLoadedProjects).toBe(false);
+
+      // Rejecting request: remains false
+      await act(async () => {
+        rejectProjects(new Error('Network failure'));
+        await Promise.resolve();
+      });
+      expect(hook.current.hasLoadedProjects).toBe(false);
+
+      // Re-trigger via refresh: becomes true on success
+      let refreshPromise!: Promise<void>;
+      act(() => {
+        refreshPromise = hook.current.refresh();
+      });
+      expect(hook.current.hasLoadedProjects).toBe(false);
+      await act(async () => {
+        resolveProjects([{ id: 'p1', name: '项目1', createdAt: 1, updatedAt: 1 }]);
+        await refreshPromise;
+      });
+      expect(hook.current.hasLoadedProjects).toBe(true);
+
+      // 5. Video identity change while enabled/open does NOT reset hasLoadedProjects or trigger unnecessary GET_PROJECTS
+      sendMessageMock.mockClear();
+      hook.rerender(mockVideoB, { enabled: true, isOpen: true });
+      expect(hook.current.hasLoadedProjects).toBe(true);
+
+      const getProjectsCalls = sendMessageMock.mock.calls.filter(
+        (args: unknown[]) => (args[0] as { type: string }).type === 'GET_PROJECTS',
+      );
+      expect(getProjectsCalls).toHaveLength(0);
+    });
   });
 });

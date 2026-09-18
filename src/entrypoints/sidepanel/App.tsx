@@ -482,6 +482,92 @@ export function App() {
     [seek, state.video],
   );
 
+  const openWorkspaceInFlightRef = useRef<Promise<void> | null>(null);
+
+  const handleOpenWorkspace = useCallback(() => {
+    if (openWorkspaceInFlightRef.current) {
+      return;
+    }
+
+    const activateTab = async (tab: chrome.tabs.Tab, workspaceUrl: string) => {
+      if (typeof tab.id !== 'number') return;
+      const updateProps: chrome.tabs.UpdateProperties = { active: true };
+      if (tab.url !== workspaceUrl) {
+        updateProps.url = workspaceUrl;
+      }
+      await chrome.tabs.update(tab.id, updateProps);
+      if (typeof tab.windowId === 'number') {
+        try {
+          await chrome.windows.update(tab.windowId, { focused: true });
+        } catch {
+          // Focus failure across windows is non-fatal once tab is activated
+        }
+      }
+    };
+
+    const runOpenWorkspace = async () => {
+      const workspaceUrl = chrome.runtime.getURL('workspace.html');
+      let tabs: chrome.tabs.Tab[] = [];
+      try {
+        tabs = await chrome.tabs.query({ url: workspaceUrl + '*' });
+      } catch {
+        return;
+      }
+
+      const firstTab = tabs[0];
+      if (firstTab && typeof firstTab.id === 'number') {
+        try {
+          await activateTab(firstTab, workspaceUrl);
+          return;
+        } catch {
+          // Tab may have been closed or invalid right before update.
+          // Bounded recovery: query again to see if another workspace tab exists or create a new one.
+          let retryTabs: chrome.tabs.Tab[] = [];
+          try {
+            retryTabs = await chrome.tabs.query({ url: workspaceUrl + '*' });
+          } catch {
+            return;
+          }
+
+          const retryFirstTab = retryTabs[0];
+          if (retryFirstTab && typeof retryFirstTab.id === 'number') {
+            try {
+              await activateTab(retryFirstTab, workspaceUrl);
+              return;
+            } catch {
+              // Bounded: do not loop infinitely
+            }
+          }
+
+          try {
+            await chrome.tabs.create({ url: workspaceUrl });
+          } catch {
+            // Defense against rejection
+          }
+          return;
+        }
+      }
+
+      try {
+        await chrome.tabs.create({ url: workspaceUrl });
+      } catch {
+        // Defense against rejection
+      }
+    };
+
+    const promise = runOpenWorkspace()
+      .catch(() => {
+        // Suppress unexpected rejections
+      })
+      .finally(() => {
+        if (openWorkspaceInFlightRef.current === promise) {
+          openWorkspaceInFlightRef.current = null;
+        }
+      });
+
+    openWorkspaceInFlightRef.current = promise;
+  }, []);
+
   return (
     <div className="relative flex h-screen flex-col bg-white text-sm text-neutral-900 dark:bg-neutral-900 dark:text-neutral-100">
       <header className="border-b border-neutral-200/80 px-3 py-2 dark:border-neutral-800">
@@ -500,7 +586,7 @@ export function App() {
               title="打开 Workspace"
               aria-label="打开 Workspace"
               data-testid="open-workspace-btn"
-              onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL('workspace.html') })}
+              onClick={handleOpenWorkspace}
             >
               <WorkspaceIcon className="h-4 w-4" />
             </button>

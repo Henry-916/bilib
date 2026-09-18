@@ -113,11 +113,15 @@ describe('App project integration in sidepanel', () => {
         },
       },
       tabs: {
-        query: vi.fn(async () => [{ id: 1 }]),
-        create: vi.fn(),
+        query: vi.fn(async () => [{ id: 1 }] as chrome.tabs.Tab[]),
+        create: vi.fn(async () => ({ id: 100 }) as chrome.tabs.Tab),
+        update: vi.fn(async () => ({ id: 1 }) as chrome.tabs.Tab),
         onActivated: { addListener: vi.fn(), removeListener: vi.fn() },
         onUpdated: { addListener: vi.fn(), removeListener: vi.fn() },
         sendMessage: vi.fn(),
+      },
+      windows: {
+        update: vi.fn(async () => ({ id: 1 })),
       },
     });
 
@@ -365,7 +369,9 @@ describe('App project integration in sidepanel', () => {
     expect(unjoined[0]!.children).toContain('未加入项目');
   });
 
-  it('invokes chrome.runtime.getURL and chrome.tabs.create with workspace.html on Workspace button click', async () => {
+  it('creates workspace tab when no existing tab matches on Workspace button click', async () => {
+    vi.mocked(chrome.tabs.query).mockResolvedValueOnce([]);
+
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<App />);
@@ -382,9 +388,248 @@ describe('App project integration in sidepanel', () => {
     });
 
     expect(chrome.runtime.getURL).toHaveBeenCalledWith('workspace.html');
+    expect(chrome.tabs.query).toHaveBeenCalledWith({
+      url: 'chrome-extension://mock-id/workspace.html*',
+    });
     expect(chrome.tabs.create).toHaveBeenCalledWith({
       url: 'chrome-extension://mock-id/workspace.html',
     });
+    expect(chrome.tabs.update).not.toHaveBeenCalled();
+    expect(chrome.windows.update).not.toHaveBeenCalled();
+  });
+
+  it('activates and focuses existing workspace tab without url when tab already has identical target URL', async () => {
+    const existingTab: Partial<chrome.tabs.Tab> = {
+      id: 42,
+      url: 'chrome-extension://mock-id/workspace.html',
+      windowId: 99,
+    };
+    vi.mocked(chrome.tabs.query).mockResolvedValueOnce([existingTab as chrome.tabs.Tab]);
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+    });
+
+    const wsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    await act(async () => {
+      wsBtn.props.onClick();
+    });
+
+    expect(chrome.tabs.query).toHaveBeenCalledWith({
+      url: 'chrome-extension://mock-id/workspace.html*',
+    });
+    expect(chrome.tabs.update).toHaveBeenCalledWith(42, {
+      active: true,
+    });
+    expect(chrome.windows.update).toHaveBeenCalledWith(99, {
+      focused: true,
+    });
+    expect(chrome.tabs.create).not.toHaveBeenCalled();
+  });
+
+  it('updates url, activates, and focuses tab across windows when tab has different hash/url', async () => {
+    const existingTab: Partial<chrome.tabs.Tab> = {
+      id: 42,
+      url: 'chrome-extension://mock-id/workspace.html#/p/some-project',
+      windowId: 88,
+    };
+    vi.mocked(chrome.tabs.query).mockResolvedValueOnce([existingTab as chrome.tabs.Tab]);
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+    });
+
+    const wsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    await act(async () => {
+      wsBtn.props.onClick();
+    });
+
+    expect(chrome.tabs.update).toHaveBeenCalledWith(42, {
+      active: true,
+      url: 'chrome-extension://mock-id/workspace.html',
+    });
+    expect(chrome.windows.update).toHaveBeenCalledWith(88, {
+      focused: true,
+    });
+    expect(chrome.tabs.create).not.toHaveBeenCalled();
+  });
+
+  it('only targets the first matching tab when multiple workspace tabs match', async () => {
+    const tab1: Partial<chrome.tabs.Tab> = {
+      id: 101,
+      url: 'chrome-extension://mock-id/workspace.html',
+      windowId: 5,
+    };
+    const tab2: Partial<chrome.tabs.Tab> = {
+      id: 102,
+      url: 'chrome-extension://mock-id/workspace.html#/p/other',
+      windowId: 6,
+    };
+    vi.mocked(chrome.tabs.query).mockResolvedValueOnce([tab1 as chrome.tabs.Tab, tab2 as chrome.tabs.Tab]);
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+    });
+
+    const wsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    await act(async () => {
+      wsBtn.props.onClick();
+    });
+
+    expect(chrome.tabs.update).toHaveBeenCalledTimes(1);
+    expect(chrome.tabs.update).toHaveBeenCalledWith(101, { active: true });
+    expect(chrome.windows.update).toHaveBeenCalledTimes(1);
+    expect(chrome.windows.update).toHaveBeenCalledWith(5, { focused: true });
+  });
+
+  it('swallows promise rejections defensively during tab operations without throwing unhandled error', async () => {
+    vi.mocked(chrome.tabs.query).mockRejectedValueOnce(new Error('Extension context invalidated'));
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+    });
+
+    const wsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    await expect(
+      act(async () => {
+        wsBtn.props.onClick();
+      }),
+    ).resolves.not.toThrow();
+
+    // Also test tabs.update / windows.update rejection swallow
+    const existingTab: Partial<chrome.tabs.Tab> = {
+      id: 42,
+      url: 'chrome-extension://mock-id/workspace.html',
+      windowId: 99,
+    };
+    vi.mocked(chrome.tabs.query).mockResolvedValueOnce([existingTab as chrome.tabs.Tab]);
+    vi.mocked(chrome.tabs.update).mockRejectedValueOnce(new Error('Tab closed'));
+    vi.mocked(chrome.windows.update).mockRejectedValueOnce(new Error('Window closed'));
+
+    await expect(
+      act(async () => {
+        wsBtn.props.onClick();
+      }),
+    ).resolves.not.toThrow();
+
+    // Also test tabs.create rejection swallow
+    vi.mocked(chrome.tabs.query).mockResolvedValueOnce([]);
+    vi.mocked(chrome.tabs.create).mockRejectedValueOnce(new Error('Create tab blocked'));
+
+    await expect(
+      act(async () => {
+        wsBtn.props.onClick();
+      }),
+    ).resolves.not.toThrow();
+  });
+
+  it('reuses in-flight promise and only creates one workspace tab on rapid consecutive clicks', async () => {
+    let resolveQuery!: (tabs: chrome.tabs.Tab[]) => void;
+    const pendingQuery = new Promise<chrome.tabs.Tab[]>((res) => {
+      resolveQuery = res;
+    });
+    vi.mocked(chrome.tabs.query).mockImplementationOnce(() => pendingQuery);
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+    });
+
+    const wsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+
+    // Trigger two immediate clicks in parallel
+    await act(async () => {
+      wsBtn.props.onClick();
+      wsBtn.props.onClick();
+    });
+
+    // Query should only be called once while in-flight
+    expect(chrome.tabs.query).toHaveBeenCalledTimes(1);
+
+    // Resolve deferred query with no matching tabs
+    await act(async () => {
+      resolveQuery([]);
+    });
+
+    // Should create tab exactly once
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(1);
+    expect(chrome.tabs.create).toHaveBeenCalledWith({
+      url: 'chrome-extension://mock-id/workspace.html',
+    });
+  });
+
+  it('recovers boundedly when stale matching tab update rejects, querying again and creating tab', async () => {
+    const staleTab: Partial<chrome.tabs.Tab> = {
+      id: 999,
+      url: 'chrome-extension://mock-id/workspace.html',
+      windowId: 10,
+    };
+    // First query returns stale tab
+    vi.mocked(chrome.tabs.query).mockResolvedValueOnce([staleTab as chrome.tabs.Tab]);
+    // update rejects because tab disappeared
+    vi.mocked(chrome.tabs.update).mockRejectedValueOnce(new Error('No tab with id: 999'));
+    // Retry query returns empty
+    vi.mocked(chrome.tabs.query).mockResolvedValueOnce([]);
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+    });
+
+    const wsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    await act(async () => {
+      wsBtn.props.onClick();
+    });
+
+    // Both queries occurred
+    expect(chrome.tabs.query).toHaveBeenCalledTimes(2);
+    // Update was attempted on stale tab
+    expect(chrome.tabs.update).toHaveBeenCalledWith(999, { active: true });
+    // Tab was recreated via create
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(1);
+    expect(chrome.tabs.create).toHaveBeenCalledWith({
+      url: 'chrome-extension://mock-id/workspace.html',
+    });
+  });
+
+  it('does not recreate tab when windows.update focus rejects after successful tabs.update', async () => {
+    const existingTab: Partial<chrome.tabs.Tab> = {
+      id: 42,
+      url: 'chrome-extension://mock-id/workspace.html',
+      windowId: 123,
+    };
+    vi.mocked(chrome.tabs.query).mockResolvedValueOnce([existingTab as chrome.tabs.Tab]);
+    vi.mocked<(...args: [number, chrome.tabs.UpdateProperties]) => Promise<chrome.tabs.Tab>>(
+      chrome.tabs.update,
+    ).mockResolvedValueOnce({ id: 42 } as chrome.tabs.Tab);
+    vi.mocked(chrome.windows.update).mockRejectedValueOnce(new Error('Window minimized or unfocusable'));
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+    });
+
+    const wsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    await act(async () => {
+      wsBtn.props.onClick();
+    });
+
+    expect(chrome.tabs.update).toHaveBeenCalledTimes(1);
+    expect(chrome.tabs.update).toHaveBeenCalledWith(42, { active: true });
+    expect(chrome.windows.update).toHaveBeenCalledTimes(1);
+    // Create should NOT be called because activate was successful
+    expect(chrome.tabs.create).not.toHaveBeenCalled();
   });
 
   it('does not display raw project IDs when membership arrives before delayed GET_PROJECTS, shows loading/pending, then renders named chips upon resolution', async () => {

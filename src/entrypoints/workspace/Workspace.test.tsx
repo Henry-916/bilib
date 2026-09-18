@@ -161,10 +161,28 @@ describe('Workspace Entrypoint Component', () => {
   let ports: FakePort[] = [];
   let deterministicUuidCounter = 0;
 
-  beforeEach(() => {
+    beforeEach(() => {
     nextCreatedConvId = 100;
     ports = [];
     deterministicUuidCounter = 0;
+
+    mockProjects.length = 0;
+    mockProjects.push(
+      {
+        id: 'p-1',
+        name: '全栈架构演进',
+        description: '微服务与分布式系统设计',
+        createdAt: 10000,
+        updatedAt: 10000,
+      },
+      {
+        id: 'p-2',
+        name: '大语言模型实战',
+        description: 'Agent 与知识库开发',
+        createdAt: 20000,
+        updatedAt: 20000,
+      },
+    );
 
     mockConversations = [
       {
@@ -207,7 +225,19 @@ describe('Workspace Entrypoint Component', () => {
         case 'GET_SETTINGS':
           return { theme: 'light' };
         case 'GET_PROJECTS':
-          return mockProjects;
+          return [...mockProjects];
+        case 'CREATE_PROJECT': {
+          const id = `p-created-${++deterministicUuidCounter}`;
+          const newProj: Project = {
+            id,
+            name: typeof message.name === 'string' ? message.name : '新项目',
+            description: typeof message.description === 'string' ? message.description : '',
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          };
+          mockProjects.push(newProj);
+          return newProj;
+        }
         case 'GET_CONVERSATIONS':
           return mockConversations;
         case 'GET_CONVERSATION_MESSAGES':
@@ -259,15 +289,81 @@ describe('Workspace Entrypoint Component', () => {
           mockConversations = mockConversations.map((c) => (c.id === targetId ? updated : c));
           return updated;
         }
+        case 'DELETE_PROJECT':
+          return { ok: true };
+        case 'DELETE_CONVERSATION':
+          mockConversations = mockConversations.filter((c) => c.id !== message.conversationId);
+          return { ok: true };
         default:
           return null;
       }
     });
 
+    let currentHash = '#/';
+    let hashChangeListeners: (() => void)[] = [];
+    let popStateListeners: (() => void)[] = [];
+    const fakeLocation = {
+      get hash() {
+        return currentHash;
+      },
+      set hash(val: string) {
+        currentHash = val.startsWith('#') ? val : '#' + val;
+        for (const l of [...hashChangeListeners]) l();
+      },
+      get href() {
+        return `http://localhost/workspace.html${currentHash}`;
+      },
+      set href(val: string) {
+        try {
+          const u = new URL(val);
+          currentHash = u.hash;
+        } catch {
+          currentHash = val;
+        }
+        for (const l of [...hashChangeListeners]) l();
+      },
+      replace: vi.fn((val: string) => {
+        currentHash = val.startsWith('#') ? val : '#' + val;
+      }),
+    };
+
     vi.stubGlobal('crypto', {
       randomUUID: vi.fn(() => `test-uuid-${++deterministicUuidCounter}`),
     });
     vi.stubGlobal('window', {
+      location: fakeLocation,
+      history: {
+        replaceState: vi.fn((_state: unknown, _title: string, url: string) => {
+          try {
+            const u = new URL(url);
+            currentHash = u.hash;
+          } catch {
+            currentHash = url;
+          }
+        }),
+        pushState: vi.fn((_state: unknown, _title: string, url: string) => {
+          try {
+            const u = new URL(url);
+            currentHash = u.hash;
+          } catch {
+            currentHash = url;
+          }
+        }),
+      },
+      addEventListener: vi.fn((event: string, listener: () => void) => {
+        if (event === 'hashchange') {
+          hashChangeListeners.push(listener);
+        } else if (event === 'popstate') {
+          popStateListeners.push(listener);
+        }
+      }),
+      removeEventListener: vi.fn((event: string, listener: () => void) => {
+        if (event === 'hashchange') {
+          hashChangeListeners = hashChangeListeners.filter((l) => l !== listener);
+        } else if (event === 'popstate') {
+          popStateListeners = popStateListeners.filter((l) => l !== listener);
+        }
+      }),
       matchMedia: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
       setTimeout,
       clearTimeout,
@@ -1696,5 +1792,365 @@ describe('Workspace Entrypoint Component', () => {
     const port = ports[ports.length - 1]!;
     const postCalls = port.postMessage.mock.calls.map(([c]) => (c as any)?.type);
     expect(postCalls.includes('seek')).toBe(false);
+  });
+
+  describe('useHashRoute integration in Workspace', () => {
+    it('parses initial location.hash into project or conversation route and sets detail view', async () => {
+      // 1. Project initial hash
+      window.location.hash = '#/p/p-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      // Allow async initial effects / fetch to settle
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
+      const p1Item = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' });
+      expect(p1Item.props.className).toContain('bg-blue-50');
+
+      // 2. Conversation initial hash
+      window.location.hash = '#/c/c-1';
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(1);
+      const c1Item = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+      expect(c1Item.props.className).toContain('bg-purple-50');
+    });
+
+    it('falls back to empty detail placeholder for home, source, and search routes without crashing', async () => {
+      // Home route
+      window.location.hash = '#/';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
+
+      // Source route (Phase 0 falls back to empty detail placeholder safely)
+      window.location.hash = '#/p/p-1/s/s-1';
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
+
+      // Search route
+      window.location.hash = '#/search?q=test';
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
+    });
+
+    it('clicking nav items updates location.hash to #/p/{id} and #/c/{id}', async () => {
+      window.location.hash = '#/';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      // Click project p-2
+      const p2Item = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-2' });
+      await act(async () => {
+        p2Item.props.onClick();
+      });
+      expect(window.location.hash).toBe('#/p/p-2');
+      expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
+
+      // Click conversation c-1
+      const c1Item = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+      await act(async () => {
+        c1Item.props.onClick();
+      });
+      expect(window.location.hash).toBe('#/c/c-1');
+      expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(1);
+    });
+
+    it('responds to external hashchange (e.g. browser back/forward) by restoring view', async () => {
+      window.location.hash = '#/p/p-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
+
+      // Simulate browser back: hash changes to #/c/c-1
+      await act(async () => {
+        window.location.hash = '#/c/c-1';
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(1);
+
+      // Simulate browser back to root #/
+      await act(async () => {
+        window.location.hash = '#/';
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
+    });
+
+    it('replaces hash with #/ when active project is deleted or stale', async () => {
+      window.location.hash = '#/p/p-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
+
+      // Delete project p-1
+      const deleteBtn = renderer.root.findByProps({ 'data-testid': 'delete-project-btn' });
+      await act(async () => {
+        deleteBtn.props.onClick();
+      });
+      const confirmBtn = renderer.root.findByProps({ 'data-testid': 'delete-project-btn-confirm-btn' });
+      await act(async () => {
+        await confirmBtn.props.onClick();
+      });
+
+      expect(window.location.hash).toBe('#/');
+      expect(renderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
+    });
+
+    it('replaces hash with #/ when active conversation is deleted or stale', async () => {
+      window.location.hash = '#/c/c-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(1);
+
+      // Delete conversation c-1
+      const deleteBtn = renderer.root.findByProps({ 'data-testid': 'delete-conversation-btn' });
+      await act(async () => {
+        deleteBtn.props.onClick();
+      });
+      const confirmBtn = renderer.root.findByProps({ 'data-testid': 'delete-conversation-btn-confirm-btn' });
+      await act(async () => {
+        await confirmBtn.props.onClick();
+      });
+
+      expect(window.location.hash).toBe('#/');
+      expect(renderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
+    });
+
+    it('navigating to conversation automatically invokes conversations.select to keep activeId in sync', async () => {
+      window.location.hash = '#/c/c-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      // Switch hash to c-2 via hashchange
+      await act(async () => {
+        window.location.hash = '#/c/c-2';
+      });
+
+      expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(1);
+      const c2Detail = renderer.root.findByProps({ 'data-testid': 'conversation-detail' });
+      expect(c2Detail.findByType('h2').children).toContain('视频字幕分析');
+    });
+
+    it('creating project updates location.hash to #/p/{id}', async () => {
+      window.location.hash = '#/';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      const openCreateBtn = renderer.root.findByProps({ 'data-testid': 'open-create-project-btn' });
+      await act(async () => {
+        openCreateBtn.props.onClick();
+      });
+
+      const nameInput = renderer.root.findByProps({ 'data-testid': 'create-project-form-name' });
+      const form = renderer.root.findByProps({ 'data-testid': 'create-project-form' });
+      await act(async () => {
+        nameInput.props.onChange({ target: { value: '新建路由项目' } });
+      });
+      await act(async () => {
+        await form.props.onSubmit({ preventDefault: () => {} });
+      });
+
+      expect(window.location.hash).toMatch(/^#\/p\/p-created-/);
+      expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
+    });
+
+    it('preserves project and conversation hash when initial GET_* rejects, and avoids premature fallback while pending', async () => {
+      let rejectProjects!: (err: unknown) => void;
+      const projectsPromise = new Promise<Project[]>((_, rej) => {
+        rejectProjects = rej;
+      });
+
+      let rejectConversations!: (err: unknown) => void;
+      const convsPromise = new Promise<Conversation[]>((_, rej) => {
+        rejectConversations = rej;
+      });
+
+      sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
+        switch (message.type) {
+          case 'GET_SETTINGS':
+            return { theme: 'light' };
+          case 'GET_PROJECTS':
+            return projectsPromise;
+          case 'GET_CONVERSATIONS':
+            return convsPromise;
+          default:
+            return null;
+        }
+      });
+
+      // 1. Initial project hash
+      window.location.hash = '#/p/p-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      // Pending state: hash unchanged
+      expect(window.location.hash).toBe('#/p/p-1');
+
+      // Rejection: hash MUST still be preserved (NOT replaced to #/)
+      await act(async () => {
+        rejectProjects(new Error('Network error loading projects'));
+      });
+      expect(window.location.hash).toBe('#/p/p-1');
+
+      // 2. Initial conversation hash
+      window.location.hash = '#/c/c-1';
+      let convRenderer!: ReactTestRenderer;
+      await act(async () => {
+        convRenderer = create(<Workspace />);
+      });
+
+      expect(window.location.hash).toBe('#/c/c-1');
+
+      await act(async () => {
+        rejectConversations(new Error('Network error loading conversations'));
+      });
+      expect(window.location.hash).toBe('#/c/c-1');
+    });
+
+    it('recovers project/conversation detail when subsequent retry succeeds with target in same mount cycle', async () => {
+      let failProjects = true;
+      let failConversations = true;
+
+      sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
+        switch (message.type) {
+          case 'GET_SETTINGS':
+            return { theme: 'light' };
+          case 'GET_PROJECTS':
+            if (failProjects) throw new Error('Initial project fetch failed');
+            return [{ id: 'p-1', name: '恢复的项目', createdAt: 1, updatedAt: 1 }];
+          case 'GET_CONVERSATIONS':
+            if (failConversations) throw new Error('Initial conv fetch failed');
+            return [{
+              id: 'c-1',
+              title: '恢复的会话',
+              scope: 'global',
+              video: null,
+              videoKey: null,
+              projectIds: [],
+              status: 'active',
+              createdAt: 1,
+              updatedAt: 1,
+            }];
+          case 'GET_PROJECT_SOURCES':
+            return [];
+          case 'GET_CONVERSATION_MESSAGES':
+            return [];
+          default:
+            return null;
+        }
+      });
+
+      // Project flow: initial failure retains hash
+      window.location.hash = '#/p/p-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(window.location.hash).toBe('#/p/p-1');
+      expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(0);
+
+      // Subsequent successful refresh in same mount restores detail
+      failProjects = false;
+      const refreshProjectBtn = renderer.root.findByProps({ 'aria-label': '刷新项目列表' });
+      await act(async () => {
+        refreshProjectBtn.props.onClick();
+      });
+      expect(window.location.hash).toBe('#/p/p-1');
+      expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
+
+      // Conversation flow: initial failure retains hash
+      window.location.hash = '#/c/c-1';
+      let convRenderer!: ReactTestRenderer;
+      await act(async () => {
+        convRenderer = create(<Workspace />);
+      });
+      expect(window.location.hash).toBe('#/c/c-1');
+      expect(convRenderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(0);
+
+      // Subsequent successful refresh in same mount restores detail
+      failConversations = false;
+      const refreshConvBtn = convRenderer.root.findByProps({ 'aria-label': '刷新会话列表' });
+      await act(async () => {
+        refreshConvBtn.props.onClick();
+      });
+      expect(window.location.hash).toBe('#/c/c-1');
+      expect(convRenderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(1);
+    });
+
+    it('falls back to #/ when initial or subsequent successful load returns an empty list or missing target', async () => {
+      sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
+        switch (message.type) {
+          case 'GET_SETTINGS':
+            return { theme: 'light' };
+          case 'GET_PROJECTS':
+            return [];
+          case 'GET_CONVERSATIONS':
+            return [];
+          default:
+            return null;
+        }
+      });
+
+      // Project: successful empty list falls back to #/
+      window.location.hash = '#/p/non-existent-p';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(window.location.hash).toBe('#/');
+      expect(renderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
+
+      // Conversation: successful empty list falls back to #/
+      window.location.hash = '#/c/non-existent-c';
+      let convRenderer!: ReactTestRenderer;
+      await act(async () => {
+        convRenderer = create(<Workspace />);
+      });
+      expect(window.location.hash).toBe('#/');
+      expect(convRenderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
+    });
+
+    it('verifies no duplicate initial GET_PROJECTS or GET_CONVERSATIONS IPC on Workspace mount', async () => {
+      window.location.hash = '#/';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      const getProjectsCalls = sendMock.mock.calls.filter(([msg]) => msg.type === 'GET_PROJECTS');
+      const getConvsCalls = sendMock.mock.calls.filter(([msg]) => msg.type === 'GET_CONVERSATIONS');
+
+      // Exactly one initial fetch for projects and conversations on mount
+      expect(getProjectsCalls.length).toBe(1);
+      expect(getConvsCalls.length).toBe(1);
+    });
   });
 });

@@ -70,11 +70,11 @@ function ToggleHarness({
   video: currentVideo,
   onReady,
 }: {
-  saveHistory: boolean;
+  saveHistory: boolean | null;
   video: VideoRef | null;
   onReady: (value: ReturnType<typeof useConversations>) => void;
 }) {
-  const value = useConversations(currentVideo, { saveHistory });
+  const value = useConversations(currentVideo, saveHistory == null ? undefined : { saveHistory });
   onReady(value);
   return null;
 }
@@ -607,7 +607,7 @@ describe('useConversations.setProjectIds durable scope replacement', () => {
 });
 
 describe('useConversations.refresh result contract', () => {
-  function renderWith(send: ReturnType<typeof vi.fn>, saveHistory: boolean) {
+  function renderWith(send: ReturnType<typeof vi.fn>, saveHistory: boolean | null, initialVideo: VideoRef | null = video) {
     vi.stubGlobal('chrome', {
       storage: { local: { onChanged: { addListener: vi.fn(), removeListener: vi.fn() } } },
       runtime: { sendMessage: send },
@@ -615,7 +615,7 @@ describe('useConversations.refresh result contract', () => {
     let current!: ReturnType<typeof useConversations>;
     let renderer!: ReactTestRenderer;
     let nextSaveHistory = saveHistory;
-    let nextVideo: VideoRef | null = video;
+    let nextVideo: VideoRef | null = initialVideo;
     const element = () => (
       <ToggleHarness
         saveHistory={nextSaveHistory}
@@ -628,8 +628,11 @@ describe('useConversations.refresh result contract', () => {
     });
     return {
       get current() { return current; },
-      update(nextSaveHistoryValue: boolean) {
+      update(nextSaveHistoryValue: boolean | null, nextVideoValue?: VideoRef | null) {
         nextSaveHistory = nextSaveHistoryValue;
+        if (nextVideoValue !== undefined) {
+          nextVideo = nextVideoValue;
+        }
         act(() => { renderer.update(element()); });
       },
       updateVideo(nextVideoValue: VideoRef | null) {
@@ -769,5 +772,108 @@ describe('useConversations.refresh result contract', () => {
     expect(hook.current.conversations[0]?.title).toBe('新会话');
     expect(hook.current.conversations.some((c) => c.id === 'c-late')).toBe(false);
     hook.unmount();
+  });
+
+  describe('hasLoadedConversations lifecycle flag contract', () => {
+    it('manages flag across durable, temporary, pending, video switch, and errors', async () => {
+      let resolveConversations!: (val: Conversation[]) => void;
+      let rejectConversations!: (err: unknown) => void;
+
+      const send = vi.fn(async (message: SendMsg) => {
+        if (message.type === 'GET_CONVERSATIONS') {
+          return new Promise<Conversation[]>((resolve, reject) => {
+            resolveConversations = resolve;
+            rejectConversations = reject;
+          });
+        }
+        throw new Error(`unexpected message ${message.type}`);
+      });
+
+      // 1. Initial durable mount: pending -> false
+      const hook = renderWith(send, true, { tid: 'youtube', vid: 'v-1' });
+      expect(hook.current.hasLoadedConversations).toBe(false);
+
+      // 2. Settle with empty array: becomes true
+      await act(async () => {
+        resolveConversations([]);
+        await Promise.resolve();
+      });
+      expect(hook.current.hasLoadedConversations).toBe(true);
+
+      // 3. Switch video v-1 -> v-2: synchronously resets to false
+      hook.update(true, { tid: 'youtube', vid: 'v-2' });
+      expect(hook.current.hasLoadedConversations).toBe(false);
+
+      // 4. If v-2 fetch rejects: remains false
+      await act(async () => {
+        rejectConversations(new Error('Fetch failed'));
+        await Promise.resolve();
+      });
+      expect(hook.current.hasLoadedConversations).toBe(false);
+
+      // 5. Subsequent refresh resolves for v-2: becomes true
+      let refreshPromise!: Promise<Conversation[] | null>;
+      act(() => {
+        refreshPromise = hook.current.refresh();
+      });
+      expect(hook.current.hasLoadedConversations).toBe(false);
+      await act(async () => {
+        resolveConversations([durableConversation('c-v2', [])]);
+        await refreshPromise;
+      });
+      expect(hook.current.hasLoadedConversations).toBe(true);
+
+      // 6. durable -> temporary (saveHistory: false): synchronously false
+      hook.update(false, { tid: 'youtube', vid: 'v-2' });
+      expect(hook.current.hasLoadedConversations).toBe(false);
+
+      // 7. durable -> pending (saveHistory: null): false
+      hook.update(null, { tid: 'youtube', vid: 'v-2' });
+      expect(hook.current.hasLoadedConversations).toBe(false);
+
+      hook.unmount();
+    });
+
+    it('does not set hasLoadedConversations if response arrives after lifecycle became stale', async () => {
+      const gate1 = deferred<Conversation[]>();
+      const gate2 = deferred<Conversation[]>();
+      let callCount = 0;
+
+      const send = vi.fn(async (message: SendMsg) => {
+        if (message.type === 'GET_CONVERSATIONS') {
+          callCount++;
+          if (callCount === 1) return gate1.promise;
+          return gate2.promise;
+        }
+        throw new Error(`unexpected message ${message.type}`);
+      });
+
+      const hook = renderWith(send, true, { tid: 'youtube', vid: 'v-1' });
+      expect(hook.current.hasLoadedConversations).toBe(false);
+
+      // Video switches while v-1 fetch is still in flight (triggers call 2 for v-2)
+      hook.update(true, { tid: 'youtube', vid: 'v-2' });
+      expect(hook.current.hasLoadedConversations).toBe(false);
+
+      // v-1 fetch resolves late
+      await act(async () => {
+        gate1.resolve([durableConversation('c-stale', [])]);
+        await Promise.resolve();
+      });
+
+      // Late response from v-1 must NOT set flag to true for v-2 lifecycle
+      expect(hook.current.hasLoadedConversations).toBe(false);
+
+      // Now v-2 fetch resolves
+      await act(async () => {
+        gate2.resolve([durableConversation('c-v2', [])]);
+        await Promise.resolve();
+      });
+
+      // Now v-2 lifecycle has loaded
+      expect(hook.current.hasLoadedConversations).toBe(true);
+
+      hook.unmount();
+    });
   });
 });

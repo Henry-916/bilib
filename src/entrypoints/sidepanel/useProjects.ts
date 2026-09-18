@@ -45,6 +45,7 @@ export interface UseProjectsResult {
   loadingProjects: boolean;
   loadingMemberships: boolean;
   loading: boolean;
+  hasLoadedProjects: boolean;
   actionLoadingProjectId: string | null;
   isCreating: boolean;
   error: string | null;
@@ -104,6 +105,7 @@ export function useProjects(
   );
   const currentVideoKey = stableVideo ? makeVideoKey(stableVideo) : null;
   const readSessionKey = `${isOpen ? 'open' : 'closed'}:${enabled ? 'enabled' : 'disabled'}:${currentVideoKey ?? ''}`;
+  const projectsListSessionKey = `${isOpen ? 'open' : 'closed'}:${enabled ? 'enabled' : 'disabled'}`;
   const mutationSessionKey = `${mutationActive ? 'active' : 'inactive'}:${currentVideoKey ?? ''}`;
   const shouldLoadMemberships = Boolean(enabled && isOpen && currentVideoKey);
 
@@ -111,6 +113,7 @@ export function useProjects(
   const [memberProjectIds, setMemberProjectIds] = useState<Set<string>>(() => new Set());
   const [loadingProjects, setLoadingProjects] = useState(false);
   const [loadingMemberships, setLoadingMemberships] = useState(shouldLoadMemberships);
+  const [hasLoadedProjects, setHasLoadedProjects] = useState(false);
   const [actionLoadingProjectId, setActionLoadingProjectId] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -123,6 +126,15 @@ export function useProjects(
     setMemberProjectIds(new Set());
     setLoadingProjects(false);
     setLoadingMemberships(shouldLoadMemberships);
+  }
+
+  // Synchronous projects list lifecycle invalidation:
+  // Project list is NOT scoped by video. When enabled or isOpen changes (e.g. drawer closed or disabled),
+  // reset hasLoadedProjects so that stale lists or closed state do not report true.
+  const [prevProjectsListSessionKey, setPrevProjectsListSessionKey] = useState(projectsListSessionKey);
+  if (prevProjectsListSessionKey !== projectsListSessionKey) {
+    setPrevProjectsListSessionKey(projectsListSessionKey);
+    setHasLoadedProjects(false);
   }
 
   // In-hook mutation concurrency busy guard ref
@@ -147,6 +159,7 @@ export function useProjects(
   const isOpenRef = useRef(isOpen);
   const mutationActiveRef = useRef(mutationActive);
   const readSessionKeyRef = useRef(readSessionKey);
+  const projectsListSessionKeyRef = useRef(projectsListSessionKey);
   const mutationSessionKeyRef = useRef(mutationSessionKey);
   const mutationGenRef = useRef(0);
   const projectsGenRef = useRef(0);
@@ -155,8 +168,13 @@ export function useProjects(
   // Invalidate in-flight read generations when readSessionKey changes
   if (readSessionKeyRef.current !== readSessionKey) {
     readSessionKeyRef.current = readSessionKey;
-    projectsGenRef.current += 1;
     membershipsGenRef.current += 1;
+  }
+
+  // Invalidate in-flight projects list generation only when enabled/isOpen changes
+  if (projectsListSessionKeyRef.current !== projectsListSessionKey) {
+    projectsListSessionKeyRef.current = projectsListSessionKey;
+    projectsGenRef.current += 1;
   }
 
   // Invalidate in-flight mutation generations when mutationSessionKey changes
@@ -173,18 +191,19 @@ export function useProjects(
 
   const fetchProjects = useCallback(async () => {
     const gen = ++projectsGenRef.current;
-    const opSessionKey = readSessionKeyRef.current;
+    const opSessionKey = projectsListSessionKeyRef.current;
     setLoadingProjects(true);
     try {
       const list = await send({ type: 'GET_PROJECTS' });
-      if (gen !== projectsGenRef.current || opSessionKey !== readSessionKeyRef.current) return;
+      if (gen !== projectsGenRef.current || opSessionKey !== projectsListSessionKeyRef.current) return;
       const sorted = [...list].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
       setProjects(sorted);
+      setHasLoadedProjects(true);
     } catch (err) {
-      if (gen !== projectsGenRef.current || opSessionKey !== readSessionKeyRef.current) return;
+      if (gen !== projectsGenRef.current || opSessionKey !== projectsListSessionKeyRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (gen === projectsGenRef.current && opSessionKey === readSessionKeyRef.current) {
+      if (gen === projectsGenRef.current && opSessionKey === projectsListSessionKeyRef.current) {
         setLoadingProjects(false);
       }
     }
@@ -626,6 +645,7 @@ export function useProjects(
     loadingProjects,
     loadingMemberships,
     loading: loadingProjects || loadingMemberships,
+    hasLoadedProjects,
     actionLoadingProjectId,
     isCreating,
     error,
