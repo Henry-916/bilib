@@ -1,7 +1,7 @@
 # vSub Agent Product Spec
 
 > Status: Draft 0.2  
-> Last updated: 2026-09-13  
+> Last updated: 2026-09-19  
 > Scope: 下一阶段 MVP  
 > Purpose: 作为 vSub Agent 当前最高层产品规范，统一产品目标、核心对象、主要用户流程、功能需求与验收标准。
 
@@ -408,10 +408,19 @@ Project、Source、Knowledge 和 Conversation 由 vSub 自身管理；Notion、O
 以下问题需要在 architecture 或后续产品设计中确定：
 
 1. 同一个 Source 是否允许同时属于多个 Project，以及这种情况下采用引用还是复制。
-2. Workspace 中 Project、Conversation 与全局入口的最终导航结构。
+2. ~~Workspace 中 Project、Conversation 与全局入口的最终导航结构。~~
+   **已解决（2026-09-19）** → 见 `docs/ia-redesign.md` §5。Workspace 采用 Chat-first
+   三栏（导航 / Chat / 上下文栏），中栏恒为 Chat；Conversation 以投影方式挂在每个关联
+   Project 节点下，物理上仍是单一记录并统一路由 `#/c/{id}`；根部「全部会话」为不过滤的
+   总览；全局入口为首页 `#/`（继续学习 + 项目网格）。
 3. Bilibili 多 P 批量加入时，字幕抓取与索引采用何种交互反馈。
 4. Project 内手工笔记是否作为独立 Source 类型进入第一版 Workspace。
-5. Conversation 在 Sidepanel 与 Workspace 之间如何共享或切换。
+5. ~~Conversation 在 Sidepanel 与 Workspace 之间如何共享或切换。~~
+   **已解决（2026-09-19）** → 见 `docs/ia-redesign.md` §4.1、§5.2。两处共享同一份
+   Conversation 记录与同一个 `useChat`，差别只在承载的上下文：Sidepanel 是「现场」，
+   其范围行同时表达当前视频与 Project scope；Workspace 是「长期」，scope 由常驻右栏的
+   Project 级勾选表达。Sidepanel 的 `⧉` 聚焦已打开的 Workspace 标签页而非新开，
+   两个 surface 通过 hash 路由互相深链。
 6. Project scope 改变后，历史消息引用的旧 scope 如何展示。
 
 ## 14. Document Relationship
@@ -425,6 +434,12 @@ docs/architecture.md
 
 docs/implementation-roadmap.md
     ↓  实施顺序、阶段依赖与交付计划
+
+docs/ia-redesign.md
+    ↓  信息架构与 UI 布局设计（回答本文 §13 的 #2 与 #5）
+
+docs/ia-refactor-plan.md
+    ↓  上述设计的分阶段执行计划与验收标准
 ```
 
 后续技术设计与实施计划均以本 Product Spec 为产品层依据。
