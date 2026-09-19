@@ -38,7 +38,8 @@ git status        → main 分支干净
 | 基线 | `9d870a3` | 88 / 1475 | 147 | — |
 | Phase 0 | `c698f74` | 95 / 1545 | 191 | 通过（2026-09-18） |
 | Phase 1 | `ea2d45c` | 96 / 1577 | 192 | 通过（2026-09-19） |
-| Phase 2 | `37f2e51` | 96 / 1579 | — | 通过（2026-09-19） |
+| Phase 2 | `fe90a5c` | 96 / 1579 | — | 通过（2026-09-19） |
+| Phase 3 | `b769339` | 97 / 1604 | 零删除 / +26 | 通过（2026-09-19），带 2 项待修 |
 
 > testid 计数方法说明：早期用 `grep -c 'data-testid'`（含模板字符串、含注释行），
 > Phase 2 起改用「`data-testid="…"` 字面量 + `testId="…"` prop」的集合比对。
@@ -279,7 +280,9 @@ durable turn（发一条 terminal stop notice 且不持久化）。交互从「D
 
 1. **投影导航树**（D3）：Project 节点可展开显示其会话；多 Project 会话在**每个关联
    Project 下都出现**，但物理上是同一条记录，全部路由到 `#/c/{id}`。根部保留
-   「全部会话」兜底，装无项目 / 跨项目会话。
+   「全部会话」总览，**不做过滤、显示全部会话**（2026-09-19 订正，见
+   `ia-redesign.md` §5.2 规则 8 的修订说明；初版误写为「装无项目 / 跨项目会话」，
+   导致标签说谎，已在 Phase 4 工作项 2 修正）。
 2. **「全部会话」时间分组**（F1）：`今天 / 昨天 / 7 天内 / 更早`，组内按 `updatedAt` 倒序，分组标题 sticky。
 3. **Reading 模式**（F2）：点右栏 Source → 中栏左右劈开为 `[阅读区 | Chat]`；
    **阅读区内部用 Tab 切换 `[逐字稿] / [知识切片]`，不做上下并置**（避免双层长列表滚动冲突）。
@@ -324,7 +327,23 @@ durable turn（发一条 terminal stop notice 且不持久化）。交互从「D
      Context Pills；来源卡显示视频标题 + 所属 Project + 就绪状态。分别路由到
      `#/c/{id}` 与 `#/p/{pid}/s/{sid}`。**不足 4 张时收缩而非占位补齐；一张都没有时整段隐藏。**
    - 底部「我的项目」卡片网格（名称 / 来源数 / 就绪状态）+ 末位「+」新建卡。
-2. **Options 重组**（D5），`src/entrypoints/options/Options.tsx` 的 `CATEGORIES`（第 45 行）
+2. **Phase 3 验收带入的两项修正**：
+
+   - **设计订正：「全部会话」改为真正显示全部。** 原设计（本文 Phase 3 工作项 1、
+     `ia-redesign.md` §5.2 规则 8）写的是「装无项目 / 跨项目会话」，实现照做了
+     （`Workspace.tsx:536` 过滤 `projectIds.length !== 1`）。**但这让标签说谎** ——
+     叫「全部会话」却只显示子集，且用户失去了「想不起在哪个项目里」时的可靠兜底入口。
+     **改为不过滤，`rootConversations` 直接用 `conversations.conversations`。**
+     单 Project 会话同时出现在其 Project 节点与此处，与 D3 的投影语义一致，不矛盾。
+     时间分组已存在，长列表可控。
+   - **Bug：折叠态左栏的「全部会话」计数与展开态不一致。** 展开态用
+     `rootConversations.length`（`Workspace.tsx:1442`），折叠态 Icon Rail 的角标与
+     tooltip 用 `conversations.conversations.length`（`Workspace.tsx:1205-1206`、`:1211`），
+     同一个导航项在两种状态下显示两个数字。此外折叠态的 onClick 跳到
+     `conversations.conversations[0]`，可能是一条**不属于该分区**的单 Project 会话。
+     上一条订正后两个计数自然一致；onClick 仍需改为跳该分区的第一条。
+
+3. **Options 重组**（D5），`src/entrypoints/options/Options.tsx` 的 `CATEGORIES`（第 45 行）
    由 9 项平铺改为 3 组 10 项，**加分组标题**：
 
    ```text

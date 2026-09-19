@@ -75,14 +75,20 @@ function StatusMessage({ testId, tone, children }: { testId: string; tone: 'mute
   );
 }
 
-export function ProjectKnowledgeExplorer({ explorer }: { explorer: Explorer }) {
+export function ProjectKnowledgeExplorer({
+  explorer,
+  embedded = false,
+}: {
+  explorer: Explorer;
+  embedded?: boolean;
+}) {
   const [draft, setDraft] = useState('');
   const { search, browse } = explorer;
 
   return (
     <div
       data-testid="project-knowledge-explorer"
-      className="space-y-3 rounded-xl border border-neutral-200/80 p-4 dark:border-neutral-800"
+      className={`space-y-3 ${embedded ? '' : 'rounded-xl border border-neutral-200/80 p-4 dark:border-neutral-800'}`}
     >
       <form
         data-testid="knowledge-search-form"
@@ -148,7 +154,10 @@ export function ProjectKnowledgeExplorer({ explorer }: { explorer: Explorer }) {
           <p data-testid="knowledge-search-count" className="text-[11px] text-neutral-500">
             {`「${search.query}」共 ${search.hits.length} 条结果`}
           </p>
-          <ul data-testid="knowledge-search-results" className="max-h-96 space-y-1.5 overflow-y-auto">
+          <ul
+            data-testid="knowledge-search-results"
+            className={`space-y-1.5 ${embedded ? '' : 'max-h-96 overflow-y-auto'}`}
+          >
             {search.hits.map((hit) => (
               <KnowledgeItemRow key={hit.chunkId} item={hit} testIdPrefix="knowledge-hit" showTitle />
             ))}
@@ -189,7 +198,10 @@ export function ProjectKnowledgeExplorer({ explorer }: { explorer: Explorer }) {
             </StatusMessage>
           )}
           {browse.status === 'results' && (
-            <ul data-testid="source-knowledge-chunks" className="max-h-96 space-y-1.5 overflow-y-auto">
+            <ul
+              data-testid="source-knowledge-chunks"
+              className={`space-y-1.5 ${embedded ? '' : 'max-h-96 overflow-y-auto'}`}
+            >
               {browse.chunks.map((chunk) => (
                 <KnowledgeItemRow key={chunk.chunkId} item={chunk} testIdPrefix="source-chunk" showTitle={false} />
               ))}

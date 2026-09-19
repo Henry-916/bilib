@@ -187,16 +187,19 @@ describe('Workspace Project Knowledge & Sources in ContextRail (Phase 2)', () =>
     expect(checkboxes).toHaveLength(0);
   });
 
-  it('clicking a source row highlights it and provides link to open original video', async () => {
+  it('clicking a source row enters Reading mode and preserves both source links', async () => {
     const renderer = await mount();
     await selectProject(renderer, 'p-a');
 
     const srcRow = byTestId(renderer.root, `source-item-${srcA.id}`);
+    const contextRailLink = byTestId(renderer.root, `open-source-${srcA.id}`);
+    expect(contextRailLink.props.href).toBe(srcA.url);
+
     await act(async () => {
       srcRow.props.onClick();
     });
 
-    const openLink = byTestId(renderer.root, `open-source-${srcA.id}`);
+    const openLink = byTestId(renderer.root, `reading-open-source-${srcA.id}`);
     expect(openLink.props.href).toBe(srcA.url);
   });
 

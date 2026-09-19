@@ -10,6 +10,8 @@ import type { useProjectKnowledgeStatus } from './useProjectKnowledgeStatus';
 import type { useProjectImportJob } from './useProjectImportJob';
 import {
   AlertCircleIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   ClockIcon,
   ExternalLinkIcon,
   FolderIcon,
@@ -41,6 +43,8 @@ export interface ContextRailProps {
   onSelectSource?: (sourceId: string) => void;
   onCreateProject?: () => void;
   projectActionError?: string | null;
+  collapsed?: boolean;
+  onToggleCollapse?: (collapsed: boolean) => void;
 }
 
 export function ContextRail({
@@ -65,6 +69,8 @@ export function ContextRail({
   onSelectSource,
   onCreateProject,
   projectActionError,
+  collapsed = false,
+  onToggleCollapse,
 }: ContextRailProps) {
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
@@ -122,6 +128,71 @@ export function ContextRail({
     }
   };
 
+  if (collapsed) {
+    return (
+      <aside
+        className="flex w-12 shrink-0 flex-col items-center border-l border-neutral-200/80 bg-neutral-50/50 py-3 dark:border-neutral-800 dark:bg-neutral-900/50"
+        data-testid="context-rail"
+        data-collapsed="true"
+      >
+        <div data-testid="context-rail-collapsed" className="flex flex-col items-center w-full space-y-3">
+          {/* Toggle/Expand button */}
+          <button
+            type="button"
+            data-testid="expand-context-rail-btn"
+            onClick={() => onToggleCollapse?.(false)}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800"
+            title="展开右栏"
+            aria-label="展开右栏"
+          >
+            <ChevronLeftIcon className="h-4 w-4" />
+          </button>
+
+          {/* 来源数角标 */}
+          <button
+            type="button"
+            data-testid="rail-collapsed-sources-btn"
+            onClick={() => onToggleCollapse?.(false)}
+            className="relative flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800"
+            title={`来源列表 (${safeSources.length})`}
+            aria-label={`来源列表 (${safeSources.length})`}
+          >
+            <VideoIcon className="h-4 w-4" />
+            <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-neutral-200 px-1 text-[9px] font-bold text-neutral-700 dark:bg-neutral-700 dark:text-neutral-200">
+              {safeSources.length}
+            </span>
+          </button>
+
+          {/* 导入任务进行中指示 */}
+          {importJob && (importJob.active || importJob.job) && (
+            <button
+              type="button"
+              data-testid="rail-collapsed-import-btn"
+              onClick={() => onToggleCollapse?.(false)}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40"
+              title={importJob.active ? '导入任务进行中' : '导入任务详情'}
+              aria-label={importJob.active ? '导入任务进行中' : '导入任务详情'}
+            >
+              <RefreshIcon className={`h-4 w-4 ${importJob.active ? 'animate-spin' : ''}`} />
+            </button>
+          )}
+
+          {/* 项目设置入口 */}
+          <button
+            type="button"
+            data-testid="rail-collapsed-settings-btn"
+            onClick={() => onToggleCollapse?.(false)}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800"
+            title="项目设置"
+            aria-label="项目设置"
+          >
+            <SettingsIcon className="h-4 w-4" />
+          </button>
+        </div>
+      </aside>
+    );
+  }
+
   return (
     <aside
       className="flex w-80 shrink-0 flex-col overflow-hidden border-l border-neutral-200/80 bg-neutral-50/50 dark:border-neutral-800 dark:bg-neutral-900/50"
@@ -134,19 +205,33 @@ export function ContextRail({
           count={selectedConversation ? activeProjectIds.length : safeProjects.length}
           testId="context-rail-header"
         />
-        {onCreateProject && (
-          <button
-            type="button"
-            data-testid="rail-create-project-btn"
-            onClick={onCreateProject}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-neutral-600 transition hover:bg-neutral-200/60 dark:text-neutral-400 dark:hover:bg-neutral-800"
-            title="新建知识库项目"
-            aria-label="新建知识库项目"
-          >
-            <PlusIcon className="h-3.5 w-3.5" />
-            <span>新建项目</span>
-          </button>
-        )}
+        <div className="flex items-center gap-1">
+          {onCreateProject && (
+            <button
+              type="button"
+              data-testid="rail-create-project-btn"
+              onClick={onCreateProject}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-neutral-600 transition hover:bg-neutral-200/60 dark:text-neutral-400 dark:hover:bg-neutral-800"
+              title="新建知识库项目"
+              aria-label="新建知识库项目"
+            >
+              <PlusIcon className="h-3.5 w-3.5" />
+              <span>新建项目</span>
+            </button>
+          )}
+          {onToggleCollapse && (
+            <button
+              type="button"
+              data-testid="collapse-context-rail-btn"
+              onClick={() => onToggleCollapse(true)}
+              className="inline-flex items-center justify-center rounded-md p-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+              title="折叠右栏"
+              aria-label="折叠右栏"
+            >
+              <ChevronRightIcon className="h-4 w-4" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Scope Action Error */}

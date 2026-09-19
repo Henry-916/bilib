@@ -368,7 +368,7 @@ describe('Workspace Entrypoint Component', () => {
       setTimeout,
       clearTimeout,
       innerHeight: 900,
-      innerWidth: 1200,
+      innerWidth: 1440,
     });
     vi.stubGlobal('document', {
       documentElement: { classList: { toggle: vi.fn() }, setAttribute: vi.fn() },
@@ -1212,11 +1212,12 @@ describe('Workspace Entrypoint Component', () => {
       renderer = create(<Workspace />);
     });
 
+    const rootFallbackConvs = mockConversations.filter((c) => c.projectIds.length !== 1);
     const initialConvButtons = renderer.root
       .findByProps({ 'data-testid': 'nav-conversations-section' })
       .findAllByType('button')
       .filter((btn) => btn.props['data-testid']?.startsWith('conversation-nav-item-'));
-    expect(initialConvButtons).toHaveLength(mockConversations.length);
+    expect(initialConvButtons).toHaveLength(rootFallbackConvs.length);
 
     // Select Project 1
     const p1Btn = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' });
@@ -1244,7 +1245,7 @@ describe('Workspace Entrypoint Component', () => {
       .findByProps({ 'data-testid': 'nav-conversations-section' })
       .findAllByType('button')
       .filter((btn) => btn.props['data-testid']?.startsWith('conversation-nav-item-'));
-    expect(finalConvButtons).toHaveLength(mockConversations.length);
+    expect(finalConvButtons).toHaveLength(rootFallbackConvs.length);
   });
 
   it('source loader: deterministic out-of-order responses across P1 -> P2 prevents P1 from overwriting P2', async () => {
@@ -1899,12 +1900,19 @@ describe('Workspace Entrypoint Component', () => {
       });
       expect(renderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
 
-      // Source route (Phase 0 falls back to empty detail placeholder safely)
-      window.location.hash = '#/p/p-1/s/s-1';
+      // Source route (Phase 3 renders Reading mode when valid, or project draft when stale)
+      window.location.hash = `#/p/p-1/s/${encodeURIComponent('source:video:youtube:vid-1')}`;
       await act(async () => {
         renderer = create(<Workspace />);
       });
-      expect(renderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
+      expect(renderer.root.findAllByProps({ 'data-testid': 'reading-mode-root' }).length).toBe(1);
+
+      // Stale source route falls back safely to project draft #/p/p-1
+      window.location.hash = '#/p/p-1/s/s-nonexistent';
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
 
       // Search route
       window.location.hash = '#/search?q=test';
@@ -2335,12 +2343,17 @@ describe('Workspace Entrypoint Component', () => {
         renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' }).props.onClick();
       });
 
-      // Click on source in P1
+      // Click on source in P1 to enter reading mode
       const s1 = renderer.root.findByProps({ 'data-testid': 'source-item-source:video:youtube:vid-1' });
       await act(async () => {
         s1.props.onClick();
       });
-      expect(s1.props.className).toContain('border-blue-400');
+      // In reading mode, right rail auto-collapses; manually expand to inspect the source list in rail
+      await act(async () => {
+        renderer.root.findByProps({ 'data-testid': 'expand-context-rail-btn' }).props.onClick();
+      });
+      const s1Expanded = renderer.root.findByProps({ 'data-testid': 'source-item-source:video:youtube:vid-1' });
+      expect(s1Expanded.props.className).toContain('border-blue-400');
 
       // Switch to P2
       await act(async () => {
