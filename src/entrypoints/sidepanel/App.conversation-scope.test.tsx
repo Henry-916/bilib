@@ -14,6 +14,13 @@ const mockVideo: VideoInfo = {
 describe('App conversation-scope integration in sidepanel', () => {
   let App: typeof import('./App').App;
   let send: ReturnType<typeof vi.fn>;
+  let connectPort: {
+    name: string;
+    onMessage: { addListener: ReturnType<typeof vi.fn>; removeListener: ReturnType<typeof vi.fn> };
+    onDisconnect: { addListener: ReturnType<typeof vi.fn>; removeListener: ReturnType<typeof vi.fn> };
+    postMessage: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+  };
   let currentVideo: VideoInfo | null = mockVideo;
   let settings: Settings;
   let conversationsList: Conversation[];
@@ -80,6 +87,14 @@ describe('App conversation-scope integration in sidepanel', () => {
       return null;
     });
 
+    connectPort = {
+      name: 'chat-agent',
+      onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+      onDisconnect: { addListener: vi.fn(), removeListener: vi.fn() },
+      postMessage: vi.fn(),
+      disconnect: vi.fn(),
+    };
+
     vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'test-uuid') });
     vi.stubGlobal('window', {
       matchMedia: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
@@ -97,12 +112,7 @@ describe('App conversation-scope integration in sidepanel', () => {
     vi.stubGlobal('chrome', {
       runtime: {
         sendMessage: send,
-        connect: vi.fn(() => ({
-          onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
-          onDisconnect: { addListener: vi.fn(), removeListener: vi.fn() },
-          postMessage: vi.fn(),
-          disconnect: vi.fn(),
-        })),
+        connect: vi.fn(() => connectPort),
         openOptionsPage: vi.fn(),
         getURL: vi.fn((path: string) => `chrome-extension://mock-id/${path}`),
       },
@@ -152,23 +162,33 @@ describe('App conversation-scope integration in sidepanel', () => {
     vi.unstubAllGlobals();
   });
 
-  it('renders neutral "知识范围" affordance in chat header without claiming raw effective count', async () => {
+  // (b) no Drawer / "知识范围" scope editor opener remains
+  it('verifies no Drawer or "知识范围" scope editor opener remains in chat header or component tree', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<App />);
       renderers.push(renderer);
     });
 
-    const scopeBtn = renderer.root.findByProps({ 'aria-label': '知识范围' });
-    expect(scopeBtn).toBeDefined();
-    expect(scopeBtn.props.disabled).toBe(false);
-    expect(scopeBtn.props.title).toBe('知识范围');
+    // No button or control has aria-label="知识范围"
+    expect(renderer.root.findAllByProps({ 'aria-label': '知识范围' })).toHaveLength(0);
 
-    // No raw count chip making false claims about effective count
-    expect(renderer.root.findAllByProps({ 'data-testid': 'scope-chip' }).length).toBe(0);
+    // No scope drawer is present in the hierarchy
+    expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-project-scope-drawer' })).toHaveLength(0);
+
+    // No button with text "知识范围" exists anywhere in the UI
+    const buttons = renderer.root.findAllByType('button');
+    const legacyScopeButtons = buttons.filter(
+      (b) =>
+        b.props['aria-label'] === '知识范围' ||
+        b.props.title === '知识范围' ||
+        b.findAll((n) => typeof n.children?.[0] === 'string' && n.children[0] === '知识范围').length > 0,
+    );
+    expect(legacyScopeButtons).toHaveLength(0);
   });
 
-  it('disables "知识范围" affordance when conversations are loading with clear title', async () => {
+  it('verifies no "知识范围" opener exists during conversation loading or disabled history saving', async () => {
+    // 1. Loading state
     let resolveConvs!: (convs: Conversation[]) => void;
     const pendingConvs = new Promise<Conversation[]>((resolve) => {
       resolveConvs = resolve;
@@ -193,67 +213,111 @@ describe('App conversation-scope integration in sidepanel', () => {
       renderers.push(renderer);
     });
 
-    const scopeBtn = renderer.root.findByProps({ 'aria-label': '知识范围' });
-    expect(scopeBtn.props.disabled).toBe(true);
-    expect(scopeBtn.props.title).toBe('会话加载中…');
+    expect(renderer.root.findAllByProps({ 'aria-label': '知识范围' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-project-scope-drawer' })).toHaveLength(0);
 
-    // Resolve conversations
     await act(async () => {
       resolveConvs(conversationsList);
     });
 
-    // Enabled after load
-    expect(scopeBtn.props.disabled).toBe(false);
-    expect(scopeBtn.props.title).toBe('知识范围');
-  });
+    expect(renderer.root.findAllByProps({ 'aria-label': '知识范围' })).toHaveLength(0);
 
-  it('disables "知识范围" affordance when saveHistory is false (temporary session)', async () => {
+    // 2. Disabled saveHistory (temporary session)
     settings.chat.saveHistory = false;
-    let renderer!: ReactTestRenderer;
+    let rendererTemp!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<App />);
-      renderers.push(renderer);
+      rendererTemp = create(<App />);
+      renderers.push(rendererTemp);
     });
 
-    const scopeBtn = renderer.root.findByProps({ 'aria-label': '知识范围' });
-    expect(scopeBtn).toBeDefined();
-    expect(scopeBtn.props.disabled).toBe(true);
-    expect(scopeBtn.props.title).toContain('临时会话不保存知识范围');
+    expect(rendererTemp.root.findAllByProps({ 'aria-label': '知识范围' })).toHaveLength(0);
+    expect(rendererTemp.root.findAllByProps({ 'data-testid': 'conversation-project-scope-drawer' })).toHaveLength(0);
   });
 
-  it('opens ConversationProjectScopeDrawer when "知识范围" button is clicked and closes on close', async () => {
+  // (a) Context Pills still truthfully render authoritative active conversation scope
+  it('truthfully renders authoritative active conversation scope Context Pills and updates on conversation switch', async () => {
+    conversationsList = [
+      {
+        id: 'conv-single',
+        title: '单项目会话',
+        scope: 'video',
+        video: mockVideo,
+        videoKey: makeVideoKey(mockVideo),
+        createdAt: 10,
+        updatedAt: 10,
+        status: 'active',
+        projectIds: ['p1'],
+      },
+      {
+        id: 'conv-multi',
+        title: '多项目会话',
+        scope: 'video',
+        video: mockVideo,
+        videoKey: makeVideoKey(mockVideo),
+        createdAt: 20,
+        updatedAt: 20,
+        status: 'active',
+        projectIds: ['p1', 'p2'],
+      },
+      {
+        id: 'conv-none',
+        title: '无项目会话',
+        scope: 'video',
+        video: mockVideo,
+        videoKey: makeVideoKey(mockVideo),
+        createdAt: 30,
+        updatedAt: 30,
+        status: 'active',
+        projectIds: [],
+      },
+    ];
+
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<App />);
       renderers.push(renderer);
     });
 
-    // Drawer should not be rendered initially
-    expect(
-      renderer.root.findAllByProps({ 'data-testid': 'conversation-project-scope-drawer' }).length,
-    ).toBe(0);
+    // 1. Initial active conversation is conv-single: exactly '项目一'
+    let scopeChips = renderer.root.findAllByProps({ 'data-testid': 'chat-context-project-chip' });
+    expect(scopeChips.length).toBe(1);
+    expect(scopeChips[0]!.props.title).toBe('项目一');
 
-    // Click "知识范围" button
-    const scopeBtn = renderer.root.findByProps({ 'aria-label': '知识范围' });
+    // 2. Switch to conv-multi via History Drawer
+    const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
     await act(async () => {
-      scopeBtn.props.onClick();
+      historyBtn.props.onClick();
     });
 
-    // Drawer is now open
-    expect(
-      renderer.root.findAllByProps({ 'data-testid': 'conversation-project-scope-drawer' }).length,
-    ).toBe(1);
-
-    // Close button clicked
-    const closeBtn = renderer.root.findByProps({ 'aria-label': '关闭' });
+    // Find conv-multi button in drawer and click it
+    const convMultiBtn = renderer.root.findAllByType('button').find(
+      (b) => b.props.className?.includes('truncate') && b.findAll((n) => n.children?.includes('多项目会话')).length > 0,
+    );
+    expect(convMultiBtn).toBeDefined();
     await act(async () => {
-      closeBtn.props.onClick();
+      convMultiBtn!.props.onClick();
     });
 
-    // Drawer is closed
-    expect(
-      renderer.root.findAllByProps({ 'data-testid': 'conversation-project-scope-drawer' }).length,
-    ).toBe(0);
+    // Verify Context Pills now immediately reflect both ['p1', 'p2']
+    scopeChips = renderer.root.findAllByProps({ 'data-testid': 'chat-context-project-chip' });
+    expect(scopeChips.length).toBe(2);
+    expect(scopeChips.map((c) => c.props.title)).toEqual(['项目一', '项目二']);
+
+    // 3. Switch to conv-none via History Drawer
+    await act(async () => {
+      historyBtn.props.onClick();
+    });
+    const convNoneBtn = renderer.root.findAllByType('button').find(
+      (b) => b.props.className?.includes('truncate') && b.findAll((n) => n.children?.includes('无项目会话')).length > 0,
+    );
+    expect(convNoneBtn).toBeDefined();
+    await act(async () => {
+      convNoneBtn!.props.onClick();
+    });
+
+    // Verify Context Pills now reflect empty project scope (0 chips)
+    scopeChips = renderer.root.findAllByProps({ 'data-testid': 'chat-context-project-chip' });
+    expect(scopeChips.length).toBe(0);
   });
 
   it('chat context independently shows current video and active conversation projectIds, and video membership does not add to scope', async () => {
@@ -279,7 +343,11 @@ describe('App conversation-scope integration in sidepanel', () => {
       renderers.push(renderer);
     });
 
-    // 1. Video membership in current video area shows p2 ('项目二')
+    // 1. Video membership in current video area shows p2 ('项目二') when project drawer is opened
+    const joinBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    await act(async () => {
+      joinBtn.props.onClick();
+    });
     const videoChips = renderer.root.findAllByProps({ 'data-testid': 'video-project-chip' });
     expect(videoChips.length).toBe(1);
     expect(videoChips[0]!.props.title).toBe('项目二');
@@ -296,36 +364,6 @@ describe('App conversation-scope integration in sidepanel', () => {
 
     // 4. Specifically prove video membership ('p2') is NOT added to conversation scope
     expect(scopeChips.some((chip) => chip.props.title === '项目二')).toBe(false);
-  });
-
-  it('updates chat context scope chips immediately when scope is modified via ConversationProjectScopeDrawer', async () => {
-    let renderer!: ReactTestRenderer;
-    await act(async () => {
-      renderer = create(<App />);
-      renderers.push(renderer);
-    });
-
-    // Initially activeConversation.projectIds is ['p1']
-    let scopeChips = renderer.root.findAllByProps({ 'data-testid': 'chat-context-project-chip' });
-    expect(scopeChips.length).toBe(1);
-    expect(scopeChips[0]!.props.title).toBe('项目一');
-
-    // Open ConversationProjectScopeDrawer
-    const scopeBtn = renderer.root.findByProps({ 'aria-label': '知识范围' });
-    await act(async () => {
-      scopeBtn.props.onClick();
-    });
-
-    // Find the button in drawer to add '项目二'
-    const addP2Btn = renderer.root.findByProps({ title: '加入知识范围「项目二」' });
-    await act(async () => {
-      addP2Btn.props.onClick();
-    });
-
-    // Verify scope chips now immediately reflect both ['p1', 'p2']
-    scopeChips = renderer.root.findAllByProps({ 'data-testid': 'chat-context-project-chip' });
-    expect(scopeChips.length).toBe(2);
-    expect(scopeChips.map((c) => c.props.title)).toEqual(['项目一', '项目二']);
   });
 
   it('omits "当前视频" from chat context when no video is present while preserving project scope chips', async () => {
@@ -370,5 +408,113 @@ describe('App conversation-scope integration in sidepanel', () => {
     expect(scopeChips.length).toBe(1);
     expect(scopeChips[0]!.props.title).toBe('已移除项目');
     expect(scopeChips[0]!.findAll((n) => n.children?.includes('p-deleted-id')).length).toBe(0);
+  });
+
+  // (c) project scope chat behavior remains intact
+  it('project scope chat behavior remains intact: sends chat message with active conversation scope and session ID', async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+    });
+
+    // Switch to chat tab
+    const chatTab = renderer.root.findAllByProps({ role: 'tab' })[0];
+    await act(async () => {
+      chatTab!.props.onClick();
+    });
+
+    // Type query in textarea
+    const input = renderer.root.findByType('textarea');
+    await act(async () => {
+      input.props.onChange({ target: { value: '关于项目范围的深度问题' } });
+    });
+
+    // Submit message
+    const sendButton = renderer.root.findAllByProps({ 'aria-label': '发送' })[0];
+    expect(sendButton).toBeDefined();
+    expect(sendButton!.props.disabled).toBe(false);
+
+    await act(async () => {
+      sendButton!.props.onClick();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const sendCalls = connectPort.postMessage.mock.calls
+      .map((args: unknown[]) => args[0] as { type?: string; sessionId?: string; text?: string; tabId?: number } | undefined)
+      .filter((msg) => msg?.type === 'send');
+    expect(sendCalls.length).toBeGreaterThan(0);
+    expect(sendCalls[0]!.sessionId).toBe('conv-main');
+    expect(sendCalls[0]!.text).toBe('关于项目范围的深度问题');
+    expect(sendCalls[0]!.tabId).toBe(1);
+  });
+
+  it('project scope chat behavior remains intact tabless on no-video page with project-scoped conversation', async () => {
+    currentVideo = null;
+    const scopedConv: Conversation = {
+      id: 'conv-project-only',
+      title: '仅项目范围会话',
+      scope: 'global',
+      video: null,
+      videoKey: null,
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'active',
+      projectIds: ['p1'],
+    };
+
+    send.mockImplementation(async (message: { type: string }) => {
+      if (message.type === 'GET_SETTINGS') return settings;
+      if (message.type === 'GET_VIDEO_STATE') return { video: null, transcript: null, currentMs: 0 };
+      if (message.type === 'GET_CONVERSATIONS') return [scopedConv];
+      if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
+      if (message.type === 'GET_TRANSLATION') return null;
+      if (message.type === 'GET_PROJECTS') return projectsList;
+      if (message.type === 'GET_SOURCE_PROJECTS') return [];
+      return null;
+    });
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Context area truthfully shows project chip without video pill
+    expect(renderer.root.findAllByProps({ 'data-testid': 'chat-context-video' })).toHaveLength(0);
+    const scopeChips = renderer.root.findAllByProps({ 'data-testid': 'chat-context-project-chip' });
+    expect(scopeChips).toHaveLength(1);
+    expect(scopeChips[0]!.props.title).toBe('项目一');
+
+    // Empty state recognizes project scope guidance
+    const emptyNotice = renderer.root.findAllByType('p').find((p) => p.props.children === '关于已关联项目，问点什么。');
+    expect(emptyNotice).toBeDefined();
+
+    // Type and submit message tabless
+    const input = renderer.root.findByType('textarea');
+    await act(async () => {
+      input.props.onChange({ target: { value: '无视频页面的项目提问' } });
+    });
+
+    const sendButton = renderer.root.findAllByProps({ 'aria-label': '发送' })[0];
+    expect(sendButton).toBeDefined();
+    expect(sendButton!.props.disabled).toBe(false);
+
+    await act(async () => {
+      sendButton!.props.onClick();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const sendCalls = connectPort.postMessage.mock.calls
+      .map((args: unknown[]) => args[0] as { type?: string; sessionId?: string; text?: string; tabId?: number } | undefined)
+      .filter((msg) => msg?.type === 'send');
+    expect(sendCalls.length).toBeGreaterThan(0);
+    expect(sendCalls[0]!.sessionId).toBe('conv-project-only');
+    expect(sendCalls[0]!.text).toBe('无视频页面的项目提问');
+    expect(sendCalls[0]!.tabId).toBeUndefined();
   });
 });

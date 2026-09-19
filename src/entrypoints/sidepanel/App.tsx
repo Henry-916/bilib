@@ -37,10 +37,16 @@ import {
 } from '@/core/export';
 import { useTheme } from '@/ui/useTheme';
 import { ConversationDrawer } from './ConversationDrawer';
-import { ConversationProjectScopeDrawer } from './ConversationProjectScopeDrawer';
 import { ChatMessageBubble } from '@/entrypoints/shared/ChatMessageBubble';
 import { ProjectSelectDrawer } from './ProjectSelectDrawer';
-import { handleReferenceTimeAction, isCurrentVideoReference, openExternalUrl } from './ReferenceList';
+import { handleReferenceTimeAction, isCurrentVideoReference, openExternalUrl, ExternalLinkIcon } from './ReferenceList';
+import {
+  ContextPill,
+  EmptyStateCard,
+  IconButton,
+  OverflowMenu,
+  type OverflowMenuItem,
+} from '@/ui/components';
 import { useAsr } from './useAsr';
 import { useChat, type ChatEntry, type ToolRun } from './useChat';
 import { useConversations } from './useConversations';
@@ -72,6 +78,7 @@ import {
   XIcon,
 } from './icons';
 
+const LAST_TAB_STORAGE_KEY = 'ui.sidepanel.lastTab';
 type Tab = 'chat' | 'transcript';
 const TAB_LABEL: Record<Tab, string> = { chat: '对话', transcript: '字幕' };
 type ChatAction = (chat: ReturnType<typeof useChat>) => void;
@@ -95,6 +102,22 @@ export function App() {
   const asr = useAsr(refresh);
   const [theme, setTheme] = useTheme();
   const [tab, setTab] = useState<Tab>('chat');
+  const savedTabRef = useRef<Tab | null>(null);
+  const userInteractedTabRef = useRef(false);
+  const tabWriteCountRef = useRef(0);
+  const prevTranscriptRef = useRef<Transcript | null | undefined>(undefined);
+  const prevVideoIdentityRef = useRef<string | null | undefined>(undefined);
+  const videoLifecycleGenRef = useRef(0);
+  const chatSessionIdRef = useRef<string | null>(null);
+  const chatReadyRef = useRef(false);
+  const chatRestoringRef = useRef(false);
+  const latestStateRef = useRef({
+    video: state.video,
+    transcript: state.transcript,
+    autoFetch: false,
+    saveHistory: null as boolean | null,
+    chatEntriesLength: 0,
+  });
   const [autoFetch, setAutoFetch] = useState(false);
   const [asrEnabled, setAsrEnabled] = useState(false);
   const [saveHistory, setSaveHistory] = useState<boolean | null>(null);
@@ -103,7 +126,6 @@ export function App() {
   const [exportSettings, setExportSettings] = useState<ExportSettings>(DEFAULT_SETTINGS.export);
   const [showHistory, setShowHistory] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
-  const [showScopeDrawer, setShowScopeDrawer] = useState(false);
   const projects = useProjects(state.video, { mutationActive: showProjects });
   const prevShowProjectsRef = useRef(showProjects);
   useEffect(() => {
@@ -246,9 +268,22 @@ export function App() {
   chatRef.current = chat;
   const activeConversationIdRef = useRef(conversations.activeId);
   activeConversationIdRef.current = conversations.activeId;
+  chatSessionIdRef.current = conversations.activeId;
+  chatReadyRef.current = chat.ready;
+  chatRestoringRef.current = chat.restoring;
+  const chatEntriesRef = useRef(chat.entries);
+  chatEntriesRef.current = chat.entries;
   const videoKey = state.video ? makeVideoKey(state.video) : null;
+  const currentVideoIdentity = videoKey;
   const videoKeyRef = useRef<string | null>(videoKey);
   videoKeyRef.current = videoKey;
+  latestStateRef.current = {
+    video: state.video,
+    transcript: state.transcript,
+    autoFetch,
+    saveHistory,
+    chatEntriesLength: chat.entries.length,
+  };
   const previousVideoKeyRef = useRef(videoKey);
   if (previousVideoKeyRef.current !== videoKey) {
     previousVideoKeyRef.current = videoKey;
@@ -469,9 +504,118 @@ export function App() {
     void fetchTranscript();
   }, [autoFetch, failure, fetchTranscript, loading, state.transcript, tabId, videoKey]);
 
+  useEffect(() => {
+    let isMounted = true;
+    const readGen = tabWriteCountRef.current;
+    const mountLifecycleGen = videoLifecycleGenRef.current;
+
+    void (async () => {
+      try {
+        if (typeof chrome !== 'undefined' && chrome.storage?.local?.get) {
+          const res = await chrome.storage.local.get(LAST_TAB_STORAGE_KEY);
+          if (!isMounted) return;
+          // Race-safety guard 1: if user switched tab or a write was initiated while GET was in flight, discard!
+          if (tabWriteCountRef.current > readGen || userInteractedTabRef.current) {
+            return;
+          }
+          const val = res?.[LAST_TAB_STORAGE_KEY];
+          if (val === 'chat' || val === 'transcript') {
+            savedTabRef.current = val;
+            // Race-safety guard 2: Check current live state at resolution time!
+            const { video, transcript, autoFetch: currentAutoFetch, chatEntriesLength } = latestStateRef.current;
+            const settingsLoaded = saveHistoryRef.current !== null;
+            const isCurrentForcedToTranscript = Boolean(
+              settingsLoaded && video && !transcript && !currentAutoFetch && chatEntriesLength === 0,
+            );
+            // Stale GET must NEVER override forced transcript on the current video!
+            if (isCurrentForcedToTranscript) {
+              return;
+            }
+            // If video changed while GET was in flight, the new video lifecycle already set the tab
+            if (videoLifecycleGenRef.current !== mountLifecycleGen) {
+              return;
+            }
+            setTab(val);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const prevTranscript = prevTranscriptRef.current;
+    prevTranscriptRef.current = state.transcript;
+
+    const prevIdentity = prevVideoIdentityRef.current;
+    const isFirstMount = prevIdentity === undefined;
+    const isIdentityTransition = !isFirstMount && currentVideoIdentity !== prevIdentity;
+    prevVideoIdentityRef.current = currentVideoIdentity;
+
+    // Every video identity transition (including null -> videoKey, videoA -> videoB, video -> null)
+    // is a new video lifecycle!
+    if (isIdentityTransition) {
+      videoLifecycleGenRef.current += 1;
+      // Reset interaction lock: choice on no-video or previous video does NOT lock the new video
+      userInteractedTabRef.current = false;
+
+      // If transition lands on an unfetched video, force subtitle tab
+      if (state.video && !state.transcript && !autoFetch) {
+        setTab('transcript');
+        return;
+      }
+      // Otherwise restore remembered tab (defaults to chat)
+      setTab(savedTabRef.current ?? 'chat');
+      return;
+    }
+
+    if (userInteractedTabRef.current) {
+      return;
+    }
+
+    const settingsLoaded = saveHistory !== null;
+
+    // 1. 无字幕且未抓取（有视频、无字幕、已加载配置且未开启自动抓取、当前会话无消息） -> 强制落「字幕」tab
+    if (settingsLoaded && hasVideo && !state.transcript && !autoFetch && chat.entries.length === 0) {
+      setTab('transcript');
+      return;
+    }
+
+    // 2. autoFetchOnLoad 开启且抓取成功（从无字幕变为有字幕） -> 恢复 ui.sidepanel.lastTab
+    if (autoFetch && prevTranscript === null && state.transcript != null) {
+      setTab(savedTabRef.current ?? 'chat');
+      return;
+    }
+
+    // 3. 其余情况 -> 恢复 ui.sidepanel.lastTab，缺省为「对话」
+    if (prevTranscript === undefined) {
+      if (!hasVideo || state.transcript || chat.entries.length > 0) {
+        setTab(savedTabRef.current ?? 'chat');
+      }
+    }
+  }, [autoFetch, chat.entries.length, currentVideoIdentity, hasVideo, saveHistory, state.transcript, state.video]);
+
+  const handleSelectTab = useCallback((nextTab: Tab) => {
+    tabWriteCountRef.current += 1;
+    userInteractedTabRef.current = true;
+    savedTabRef.current = nextTab;
+    setTab(nextTab);
+    try {
+      if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
+        void chrome.storage.local.set({ [LAST_TAB_STORAGE_KEY]: nextTab }).catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const handleAskSelection = (text: string) => {
     if (!hasVideo || tabId == null) return;
-    setTab('chat');
+    handleSelectTab('chat');
     sendChat(`请结合视频上下文，解释这段字幕内容：\n"${text}"`);
   };
 
@@ -482,231 +626,486 @@ export function App() {
     [seek, state.video],
   );
 
+  const openWorkspaceInFlightRef = useRef<Promise<void> | null>(null);
+
+  const handleOpenWorkspace = useCallback(() => {
+    if (openWorkspaceInFlightRef.current) {
+      return;
+    }
+
+    const activateTab = async (tab: chrome.tabs.Tab) => {
+      if (typeof tab.id !== 'number') return;
+      await chrome.tabs.update(tab.id, { active: true });
+      if (typeof tab.windowId === 'number') {
+        try {
+          await chrome.windows.update(tab.windowId, { focused: true });
+        } catch {
+          // Focus failure across windows is non-fatal once tab is activated
+        }
+      }
+    };
+
+    const runOpenWorkspace = async () => {
+      const workspaceUrl = chrome.runtime.getURL('workspace.html');
+      let tabs: chrome.tabs.Tab[] = [];
+      try {
+        tabs = await chrome.tabs.query({ url: workspaceUrl + '*' });
+      } catch {
+        return;
+      }
+
+      const firstTab = tabs[0];
+      if (firstTab && typeof firstTab.id === 'number') {
+        try {
+          await activateTab(firstTab);
+          return;
+        } catch {
+          // Tab may have been closed or invalid right before update.
+          // Bounded recovery: query again to see if another workspace tab exists or create a new one.
+          let retryTabs: chrome.tabs.Tab[] = [];
+          try {
+            retryTabs = await chrome.tabs.query({ url: workspaceUrl + '*' });
+          } catch {
+            return;
+          }
+
+          const retryFirstTab = retryTabs[0];
+          if (retryFirstTab && typeof retryFirstTab.id === 'number') {
+            try {
+              await activateTab(retryFirstTab);
+              return;
+            } catch {
+              // Bounded: do not loop infinitely
+            }
+          }
+
+          try {
+            await chrome.tabs.create({ url: workspaceUrl });
+          } catch {
+            // Defense against rejection
+          }
+          return;
+        }
+      }
+
+      try {
+        await chrome.tabs.create({ url: workspaceUrl });
+      } catch {
+        // Defense against rejection
+      }
+    };
+
+    const promise = runOpenWorkspace()
+      .catch(() => {
+        // Suppress unexpected rejections
+      })
+      .finally(() => {
+        if (openWorkspaceInFlightRef.current === promise) {
+          openWorkspaceInFlightRef.current = null;
+        }
+      });
+
+    openWorkspaceInFlightRef.current = promise;
+  }, []);
+
+  const overflowMenuItems: OverflowMenuItem[] = useMemo(() => {
+    const items: OverflowMenuItem[] = [
+      {
+        id: 'refetch-transcript',
+        label: loading ? '加载中…' : state.transcript ? '重新抓取' : '抓取字幕',
+        icon: <RefreshIcon className={`h-3.5 w-3.5 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} />,
+        disabled: !hasVideo || loading,
+        onClick: () => void fetchTranscript(state.transcript != null),
+        'data-testid': 'overflow-menu-refetch',
+      },
+    ];
+
+    if (asrEnabled) {
+      items.push({
+        id: 'toggle-asr',
+        label: asr.armed ? '取消等待' : asr.running ? '停止识别' : '语音识别',
+        icon: <AudioWaveIcon className={`h-3.5 w-3.5 ${asr.running ? 'animate-pulse text-red-500 motion-reduce:animate-none' : ''}`} />,
+        disabled: !hasVideo || tabId == null,
+        onClick: () => (asr.running ? asr.stop() : tabId != null && asr.start(tabId)),
+        'data-testid': 'overflow-menu-asr',
+      });
+    }
+
+    items.push(
+      {
+        id: 'toggle-theme',
+        label: `主题：${THEME_LABEL[theme]}`,
+        icon:
+          theme === 'light' ? (
+            <SunIcon className="h-3.5 w-3.5" />
+          ) : theme === 'dark' ? (
+            <MoonIcon className="h-3.5 w-3.5" />
+          ) : (
+            <SystemIcon className="h-3.5 w-3.5" />
+          ),
+        onClick: () => setTheme(THEME_CYCLE[theme]),
+        'data-testid': 'overflow-menu-theme',
+      },
+      {
+        id: 'open-settings',
+        label: '设置',
+        icon: <SettingsIcon className="h-3.5 w-3.5" />,
+        onClick: () => void chrome.runtime.openOptionsPage(),
+        'data-testid': 'overflow-menu-settings',
+      },
+    );
+
+    return items;
+  }, [
+    asr,
+    asrEnabled,
+    fetchTranscript,
+    hasVideo,
+    loading,
+    setTheme,
+    state.transcript,
+    tabId,
+    theme,
+  ]);
+
+  const handleExportConversation = useCallback(async (conversation: Conversation) => {
+    const targetSessionId = conversation.id;
+    let messages: unknown;
+    let fetchSucceeded = false;
+    try {
+      messages = await send({
+        type: 'GET_CONVERSATION_MESSAGES',
+        conversationId: targetSessionId,
+      });
+      fetchSucceeded = true;
+    } catch {
+      fetchSucceeded = false;
+    }
+
+    let entries: Array<{ role: 'user' | 'assistant' | 'system'; content: string }> = [];
+    if (fetchSucceeded && Array.isArray(messages) && messages.length > 0) {
+      entries = messages
+        .filter((m): m is { role: 'user' | 'assistant' | 'system'; content: string } =>
+          Boolean(m && typeof m === 'object' && 'role' in m && 'content' in m),
+        )
+        .map((m) => ({ role: m.role, content: String(m.content) }));
+    } else if (
+      activeConversationIdRef.current === targetSessionId &&
+      chatSessionIdRef.current === targetSessionId &&
+      !chatRestoringRef.current
+    ) {
+      // Fallback to CURRENT live chat entries via live ref at resolution time
+      entries = chatEntriesRef.current.map((e) => ({ role: e.role, content: e.text }));
+    }
+
+    if (entries.length === 0) return;
+
+    const title = conversation.title || '会话记录';
+    const safeTitle = title.replace(/[/\\?%*:|"<>]/g, '_');
+    const markdown = exportConversationMarkdown(
+      { title, createdAt: conversation.createdAt },
+      entries,
+    );
+    downloadFile(markdown, `${safeTitle}.md`, 'text/markdown;charset=utf-8');
+  }, []);
+
+  const handleExportActiveConversation = useCallback(async () => {
+    const targetSessionId = activeConversationIdRef.current;
+    if (!targetSessionId) return;
+    const activeConv = conversations.activeConversation;
+    if (!activeConv || activeConv.id !== targetSessionId) return;
+
+    let messages: unknown;
+    let fetchSucceeded = false;
+    try {
+      messages = await send({
+        type: 'GET_CONVERSATION_MESSAGES',
+        conversationId: targetSessionId,
+      });
+      fetchSucceeded = true;
+    } catch {
+      fetchSucceeded = false;
+    }
+
+    // Truly live check via ref: if active conversation switched while GET was in flight, abort!
+    if (activeConversationIdRef.current !== targetSessionId) {
+      return;
+    }
+
+    let entries: Array<{ role: 'user' | 'assistant' | 'system'; content: string }> = [];
+    if (fetchSucceeded && Array.isArray(messages) && messages.length > 0) {
+      entries = messages
+        .filter((m): m is { role: 'user' | 'assistant' | 'system'; content: string } =>
+          Boolean(m && typeof m === 'object' && 'role' in m && 'content' in m),
+        )
+        .map((m) => ({ role: m.role, content: String(m.content) }));
+    } else if (
+      activeConversationIdRef.current === targetSessionId &&
+      chatSessionIdRef.current === targetSessionId &&
+      !chatRestoringRef.current
+    ) {
+      // Fallback to CURRENT live chat entries via live ref at resolution time
+      entries = chatEntriesRef.current.map((e) => ({ role: e.role, content: e.text }));
+    }
+
+    if (entries.length === 0) return;
+
+    const title = activeConv.title || '会话记录';
+    const safeTitle = title.replace(/[/\\?%*:|"<>]/g, '_');
+    const markdown = exportConversationMarkdown(
+      { title, createdAt: activeConv.createdAt },
+      entries,
+    );
+    downloadFile(markdown, `${safeTitle}.md`, 'text/markdown;charset=utf-8');
+  }, [conversations.activeConversation]);
+
+  const renderTranscriptEmptyState = () => {
+    if (loading) {
+      return (
+        <EmptyStateCard
+          testId="empty-state-loading"
+          icon={<RefreshIcon className="h-8 w-8 animate-spin text-blue-500 motion-reduce:animate-none" />}
+          title="正在抓取字幕…"
+          description="正在从当前视频提取字幕数据，请稍候…"
+        />
+      );
+    }
+
+    if (failure === 'login-required' || (state.video?.needLoginSubtitle && !state.transcript)) {
+      return (
+        <EmptyStateCard
+          testId="empty-state-login-required"
+          icon={<AlertCircleIcon className="h-8 w-8 text-amber-500" />}
+          title="需要登录 B 站"
+          description="B 站部分视频字幕仅向登录用户提供，请登录后重试。"
+          primaryAction={{
+            label: '去登录 B 站',
+            icon: <ExternalLinkIcon className="h-3.5 w-3.5" />,
+            onClick: () => void chrome.tabs.create({ url: 'https://passport.bilibili.com/login' }),
+            testId: 'empty-state-bilibili-login',
+          }}
+          secondaryAction={{
+            label: '重试抓取',
+            icon: <RefreshIcon className="h-3.5 w-3.5" />,
+            onClick: () => void fetchTranscript(true),
+            testId: 'empty-state-retry-fetch',
+          }}
+        />
+      );
+    }
+
+    if (failure === 'unsupported-site') {
+      return (
+        <EmptyStateCard
+          testId="empty-state-unsupported-site"
+          icon={<AlertCircleIcon className="h-8 w-8 text-neutral-400" />}
+          title="暂不支持此网站"
+          description="当前网站尚未被默认识别。如果页面包含标准 HTML5 视频，可在设置中添加该站点。"
+          primaryAction={{
+            label: '添加此站点',
+            icon: <SettingsIcon className="h-3.5 w-3.5" />,
+            onClick: () => void chrome.tabs.create({ url: chrome.runtime.getURL('options.html#sites') }),
+            testId: 'empty-state-add-site',
+          }}
+        />
+      );
+    }
+
+    if (failure === 'network-error') {
+      return (
+        <EmptyStateCard
+          testId="empty-state-network-error"
+          icon={<AlertCircleIcon className="h-8 w-8 text-red-500" />}
+          title="字幕抓取失败"
+          description="通信异常，详情请查看 Service Worker 控制台。"
+          primaryAction={{
+            label: '重试抓取',
+            icon: <RefreshIcon className="h-3.5 w-3.5" />,
+            onClick: () => void fetchTranscript(true),
+            testId: 'empty-state-retry-fetch',
+          }}
+        />
+      );
+    }
+
+    if (failure === 'no-subtitles') {
+      return (
+        <EmptyStateCard
+          testId="empty-state-no-subtitles"
+          icon={<AlertCircleIcon className="h-8 w-8 text-amber-500" />}
+          title="未发现可用字幕"
+          description={
+            asrEnabled
+              ? '该视频未提供官方字幕轨道，可使用语音识别生成字幕。'
+              : '该视频未提供官方字幕轨道，可在设置中开启语音识别服务。'
+          }
+          primaryAction={
+            asrEnabled
+              ? {
+                  label: asr.armed ? '取消等待' : asr.running ? '停止识别' : '语音识别',
+                  icon: <AudioWaveIcon className="h-3.5 w-3.5" />,
+                  onClick: () => (asr.running ? asr.stop() : tabId != null && asr.start(tabId)),
+                  testId: 'empty-state-asr',
+                }
+              : {
+                  label: '去设置开启语音识别',
+                  icon: <SettingsIcon className="h-3.5 w-3.5" />,
+                  onClick: () => void chrome.runtime.openOptionsPage(),
+                  testId: 'empty-state-open-options-asr',
+                }
+          }
+          secondaryAction={{
+            label: '重试抓取',
+            icon: <RefreshIcon className="h-3.5 w-3.5" />,
+            onClick: () => void fetchTranscript(true),
+            testId: 'empty-state-retry-fetch',
+          }}
+        />
+      );
+    }
+
+    if (!hasVideo || failure === 'no-video') {
+      return (
+        <EmptyStateCard
+          testId="empty-state-no-video"
+          icon={<WorkspaceIcon className="h-8 w-8 text-neutral-400" />}
+          title="未检测到视频"
+          description="当前标签页未找到正在播放的视频，可在工作区管理项目与知识。"
+          primaryAction={{
+            label: '打开工作区',
+            icon: <WorkspaceIcon className="h-3.5 w-3.5" />,
+            onClick: handleOpenWorkspace,
+            testId: 'empty-state-open-workspace',
+          }}
+          secondaryAction={{
+            label: '支持的站点',
+            onClick: () => void chrome.tabs.create({ url: chrome.runtime.getURL('options.html#sites') }),
+            testId: 'empty-state-supported-sites',
+          }}
+        />
+      );
+    }
+
+    // hasVideo && !state.transcript && !loading && !failure (视频未抓取)
+    return (
+      <EmptyStateCard
+        testId="empty-state-unfetched"
+        icon={<RefreshIcon className="h-8 w-8 text-neutral-400" />}
+        title="尚未获取字幕"
+        description="当前视频尚未抓取字幕，获取字幕后可查看逐字稿并与 AI 深入交流。"
+        primaryAction={{
+          label: '抓取字幕',
+          icon: <RefreshIcon className="h-3.5 w-3.5" />,
+          onClick: () => void fetchTranscript(false),
+          testId: 'empty-state-fetch-transcript',
+        }}
+        secondaryAction={
+          asrEnabled
+            ? {
+                label: asr.armed ? '取消等待' : asr.running ? '停止识别' : '语音识别',
+                icon: <AudioWaveIcon className="h-3.5 w-3.5" />,
+                onClick: () => (asr.running ? asr.stop() : tabId != null && asr.start(tabId)),
+                testId: 'empty-state-asr',
+              }
+            : undefined
+        }
+      />
+    );
+  };
+
   return (
     <div className="relative flex h-screen flex-col bg-white text-sm text-neutral-900 dark:bg-neutral-900 dark:text-neutral-100">
       <header className="border-b border-neutral-200/80 px-3 py-2 dark:border-neutral-800">
+        {/* Band 1: 视频行 */}
         <div className="flex items-center justify-between gap-2">
           <div
-            className="truncate text-xs font-medium text-neutral-800 dark:text-neutral-200"
+            className="min-w-0 flex-1 truncate text-xs font-semibold text-neutral-800 dark:text-neutral-200"
             title={state.video?.title ?? '此标签页没有视频'}
           >
             {state.video?.title ?? '此标签页没有视频'}
           </div>
-          <div className="flex shrink-0 items-center gap-0.5">
-            <ThemeToggle theme={theme} onChange={setTheme} />
-            <button
-              type="button"
-              className="flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+          <div className="flex shrink-0 items-center gap-1">
+            <IconButton
+              icon={
+                <>
+                  <FolderPlusIcon className="h-4 w-4 text-neutral-500 dark:text-neutral-400" />
+                  <span className="sr-only">加入项目</span>
+                </>
+              }
+              label="加入项目"
+              title={hasVideo ? '将当前视频加入项目' : '当前标签页没有检测到视频'}
+              aria-label="加入项目"
+              size="sm"
+              badge={projects.memberProjectIds.size > 0 ? projects.memberProjectIds.size : undefined}
+              disabled={!hasVideo}
+              onClick={() => setShowProjects(true)}
+            />
+            <IconButton
+              icon={<WorkspaceIcon className="h-4 w-4" />}
+              label="打开 Workspace"
               title="打开 Workspace"
               aria-label="打开 Workspace"
+              size="sm"
               data-testid="open-workspace-btn"
-              onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL('workspace.html') })}
-            >
-              <WorkspaceIcon className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              className="flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-              title="打开设置"
-              aria-label="打开设置"
-              onClick={() => void chrome.runtime.openOptionsPage()}
-            >
-              <SettingsIcon className="h-4 w-4" />
-            </button>
+              onClick={handleOpenWorkspace}
+            />
+            <OverflowMenu
+              triggerLabel="更多操作"
+              data-testid="sidepanel-overflow-menu"
+              items={overflowMenuItems}
+            />
           </div>
         </div>
 
-        {hasVideo && (
-          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs" data-testid="current-video-projects">
-            <span className="text-[11px] text-neutral-400 dark:text-neutral-500">所属项目:</span>
-            {projects.loadingMemberships ||
-            (projects.loadingProjects &&
-              projects.memberProjectIds.size > 0 &&
-              Array.from(projects.memberProjectIds).some((id) => !projects.projects.some((p) => p.id === id))) ? (
+        {/* Band 2: 范围行 */}
+        <div
+          className="mt-1.5 flex items-center justify-between gap-2 border-t border-neutral-100 pt-1.5 text-xs dark:border-neutral-800/60"
+          data-testid="chat-context-area"
+        >
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-neutral-500 dark:text-neutral-400">
+            <span className="shrink-0 text-[11px] text-neutral-400 dark:text-neutral-500">范围:</span>
+            {hasVideo && (
               <span
-                data-testid="video-projects-loading"
+                data-testid="chat-context-video"
+                className="inline-flex shrink-0 items-center gap-1 rounded-md bg-blue-50 px-1.5 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                title={state.video?.title ?? '当前视频'}
+              >
+                <span>当前视频</span>
+              </span>
+            )}
+            {isScopeProjectsPending ? (
+              <span
+                data-testid="chat-context-scope-loading"
                 className="text-[11px] text-neutral-400 dark:text-neutral-500"
               >
                 项目加载中…
               </span>
-            ) : projects.memberProjectIds.size === 0 ? (
-              <span
-                data-testid="video-projects-unjoined"
-                className="text-[11px] text-neutral-400 dark:text-neutral-500"
-              >
-                未加入项目
-              </span>
-            ) : (
-              Array.from(projects.memberProjectIds).map((id) => {
-                const proj = projects.projects.find((p) => p.id === id);
-                const name = proj ? proj.name : '已移除项目';
-                return (
-                  <span
-                    key={id}
-                    data-testid="video-project-chip"
-                    className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-1.5 py-0.5 text-[11px] font-medium text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
-                    title={name}
-                  >
-                    <FolderIcon className="h-2.5 w-2.5 shrink-0 opacity-60" />
-                    <span className="truncate max-w-[120px]">{name}</span>
-                  </span>
-                );
-              })
-            )}
-          </div>
-        )}
-
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400">
-          <span className="truncate">
-            {state.transcript
-              ? `${state.transcript.cues.length} 行 · ${state.transcript.lang}`
-              : '暂无字幕'}
-          </span>
-          <div className="ml-auto flex items-center gap-1.5">
-            <button
-              type="button"
-              className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-2 py-1 text-xs font-medium text-neutral-700 transition-colors hover:bg-neutral-200 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
-              onClick={() => setShowProjects(true)}
-              disabled={!hasVideo}
-              title={hasVideo ? '将当前视频加入项目' : '当前标签页没有检测到视频'}
-              aria-label="加入项目"
-            >
-              <FolderPlusIcon className="h-3 w-3 text-neutral-500 dark:text-neutral-400" />
-              <span>加入项目</span>
-              {projects.memberProjectIds.size > 0 && (
-                <span className="rounded-full bg-blue-100 px-1.5 py-0.2 text-[10px] font-semibold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
-                  {projects.memberProjectIds.size}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-2 py-1 text-xs font-medium text-neutral-700 transition-colors hover:bg-neutral-200 disabled:opacity-40 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
-              onClick={() => void fetchTranscript(state.transcript != null)}
-              disabled={!hasVideo || loading}
-              title={state.transcript ? '重新从当前视频抓取字幕' : '抓取当前视频字幕'}
-            >
-              <RefreshIcon className={`h-3 w-3 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
-              <span>{loading ? '加载中…' : state.transcript ? '重新抓取' : '抓取字幕'}</span>
-            </button>
-            {asrEnabled && (
-              <button
-                type="button"
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors disabled:opacity-40 ${
-                  asr.running
-                    ? 'bg-red-50 text-red-700 hover:bg-red-100 dark:bg-red-950/60 dark:text-red-300'
-                    : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700'
-                }`}
-                onClick={() => (asr.running ? asr.stop() : tabId != null && asr.start(tabId))}
-                disabled={!hasVideo || tabId == null}
-                title="没有字幕的视频，用语音识别转一份出来"
-              >
-                <AudioWaveIcon
-                  className={`h-3 w-3 ${asr.running ? 'animate-pulse text-red-500 motion-reduce:animate-none' : ''}`}
+            ) : resolvedScopeProjects.length > 0 ? (
+              resolvedScopeProjects.map((p) => (
+                <ContextPill
+                  key={p.id}
+                  label={p.name}
+                  testId="chat-context-project-chip"
+                  icon={<FolderIcon className="h-2.5 w-2.5 shrink-0 opacity-60" />}
                 />
-                <span>{asr.armed ? '取消等待' : asr.running ? '停止识别' : '语音识别'}</span>
-              </button>
-            )}
-          </div>
-        </div>
+              ))
+            ) : !hasVideo ? (
+              <span data-testid="chat-context-empty" className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                无上下文
+              </span>
+            ) : null}
 
-        {asr.error && <Note kind="error">{asr.error}</Note>}
-        {asr.stage && <Note kind="info">{asr.stage}</Note>}
-        {failure ? (
-          <Note kind="error">{FAILURE_MESSAGE[failure]}</Note>
-        ) : (
-          state.video?.needLoginSubtitle &&
-          !state.transcript && <Note kind="warning">上次抓这个视频的字幕时需要登录 B 站。</Note>
-        )}
-      </header>
-
-      <nav className="p-2">
-        <div className="flex rounded-lg bg-neutral-100 p-0.5 dark:bg-neutral-800/80" role="tablist">
-          {(['chat', 'transcript'] as const).map((name) => {
-            const active = tab === name;
-            return (
-              <button
-                type="button"
-                key={name}
-                role="tab"
-                aria-selected={active}
-                className={`flex-1 rounded-md py-1 text-xs font-medium transition-all ${
-                  active
-                    ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-700 dark:text-neutral-100'
-                    : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
-                }`}
-                onClick={() => setTab(name)}
+            {conversations.activeConversation?.title ? (
+              <span
+                className="min-w-0 flex-1 truncate px-1 text-xs text-neutral-500 dark:text-neutral-400"
+                title={conversations.activeConversation.title}
               >
-                {TAB_LABEL[name]}
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+                {conversations.activeConversation.title}
+              </span>
+            ) : null}
+          </div>
 
-      {tab === 'chat' && (
-        <div className="flex items-center justify-between gap-2 border-b border-neutral-200/80 px-3 py-1.5 dark:border-neutral-800">
-          <button
-            type="button"
-            onClick={() => setShowHistory(true)}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-neutral-700 transition hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
-            title="历史会话"
-            aria-label="历史会话"
-          >
-            <HistoryIcon className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
-            <span className="font-medium">历史会话</span>
-          </button>
-          {conversations.activeConversation?.title ? (
-            <span
-              className="min-w-0 flex-1 truncate px-1 text-xs text-neutral-500 dark:text-neutral-400"
-              title={conversations.activeConversation.title}
-            >
-              {conversations.activeConversation.title}
-            </span>
-          ) : null}
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setShowScopeDrawer(true)}
-              disabled={Boolean(conversations.loading) || saveHistory === false || !conversations.activeConversation}
-              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs transition ${
-                conversations.loading || saveHistory === false || !conversations.activeConversation
-                  ? 'cursor-not-allowed opacity-40 text-neutral-400 dark:text-neutral-500'
-                  : 'text-neutral-700 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
-              }`}
-              title={
-                conversations.loading
-                  ? '会话加载中…'
-                  : saveHistory === false
-                    ? '临时会话不保存知识范围（仅在开启保存历史记录时生效）'
-                    : !conversations.activeConversation
-                      ? '当前无活跃会话'
-                      : '知识范围'
-              }
-              aria-label="知识范围"
-            >
-              <FolderIcon className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
-              <span className="font-medium">知识范围</span>
-            </button>
-            <button
-              type="button"
-              disabled={chat.entries.length === 0}
-              onClick={() => {
-                if (chat.entries.length === 0) return;
-                const title = conversations.activeConversation?.title || '会话记录';
-                const safeTitle = title.replace(/[/\\?%*:|"<>]/g, '_');
-                const markdown = exportConversationMarkdown(
-                  { title, createdAt: conversations.activeConversation?.createdAt },
-                  chat.entries.map((entry) => ({ role: entry.role, content: entry.text })),
-                );
-                downloadFile(markdown, `${safeTitle}.md`, 'text/markdown;charset=utf-8');
-              }}
-              className="inline-flex items-center rounded-md px-1.5 py-1 text-xs text-neutral-500 hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-30 dark:text-neutral-400 dark:hover:bg-neutral-800"
-              title="导出会话记录 (Markdown)"
-              aria-label="导出会话记录 (Markdown)"
-            >
-              <DownloadIcon className="h-3.5 w-3.5" />
-            </button>
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               onClick={() => {
@@ -722,69 +1121,89 @@ export function App() {
               <PlusIcon className="h-3.5 w-3.5" />
               <span>新会话</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setShowHistory(true)}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-neutral-700 transition hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+              title="历史会话"
+              aria-label="历史会话"
+            >
+              <HistoryIcon className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+              <span className="font-medium">历史会话</span>
+            </button>
           </div>
         </div>
-      )}
 
-      {tab === 'chat' && (
-        <div
-          className="flex flex-wrap items-center gap-1.5 border-b border-neutral-100 bg-neutral-50/60 px-3 py-1 text-xs text-neutral-500 dark:border-neutral-800/60 dark:bg-neutral-900/40 dark:text-neutral-400"
-          data-testid="chat-context-area"
-        >
-          <span className="text-[11px] text-neutral-400 dark:text-neutral-500">上下文:</span>
-          {hasVideo && (
-            <span
-              data-testid="chat-context-video"
-              className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-1.5 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
-              title={state.video?.title ?? '当前视频'}
-            >
-              <span>当前视频</span>
-            </span>
-          )}
-          {isScopeProjectsPending ? (
-            <span
-              data-testid="chat-context-scope-loading"
-              className="text-[11px] text-neutral-400 dark:text-neutral-500"
-            >
-              项目加载中…
-            </span>
-          ) : resolvedScopeProjects.length > 0 ? (
-            resolvedScopeProjects.map((p) => (
-              <span
-                key={p.id}
-                data-testid="chat-context-project-chip"
-                className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-1.5 py-0.5 text-[11px] font-medium text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
-                title={p.name}
+        {asr.error && <Note kind="error">{asr.error}</Note>}
+        {asr.stage && <Note kind="info">{asr.stage}</Note>}
+      </header>
+
+      {/* Band 3: Tabs */}
+      <nav className="p-2">
+        <div className="flex rounded-lg bg-neutral-100 p-0.5 dark:bg-neutral-800/80" role="tablist">
+          {(['chat', 'transcript'] as const).map((name) => {
+            const active = tab === name;
+            return (
+              <button
+                type="button"
+                key={name}
+                role="tab"
+                aria-selected={active}
+                className={`flex-1 rounded-md py-1 text-xs font-medium transition-all ${
+                  active
+                    ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-700 dark:text-neutral-100'
+                    : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
+                }`}
+                onClick={() => handleSelectTab(name)}
               >
-                <FolderIcon className="h-2.5 w-2.5 shrink-0 opacity-60" />
-                <span className="truncate max-w-[120px]">{p.name}</span>
-              </span>
-            ))
-          ) : !hasVideo ? (
-            <span data-testid="chat-context-empty" className="text-[11px] text-neutral-400 dark:text-neutral-500">
-              无上下文
-            </span>
-          ) : null}
+                {TAB_LABEL[name]}
+              </button>
+            );
+          })}
         </div>
-      )}
+      </nav>
 
+      {/* Main Content Area */}
       {tab === 'chat' ? (
-        <ChatPane
-          chat={chat}
-          tabId={tabId}
-          hasVideo={hasVideo}
-          currentVideo={state.video}
-          isProjectScoped={isProjectScoped}
-          onSeek={seek}
-          onReferenceTime={handleReferenceTime}
-          hasTranscript={state.transcript != null}
-          quickPrompts={quickPrompts}
-          onSend={sendChat}
-          onSummarize={summarizeChat}
-          queueError={queueError}
-          onDismissQueueError={() => setQueueError(null)}
-        />
-      ) : (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {hasVideo && !state.transcript && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 border-b border-amber-200/80 bg-amber-50/80 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span className="truncate">当前视频暂无字幕，对话将基于无字幕模式降级运行。</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void fetchTranscript(false)}
+                disabled={loading}
+                className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900 transition hover:bg-amber-200 disabled:opacity-50 dark:bg-amber-900/60 dark:text-amber-100 dark:hover:bg-amber-900"
+              >
+                <RefreshIcon className={`h-3 w-3 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
+                <span>{loading ? '抓取中…' : '抓取字幕'}</span>
+              </button>
+            </div>
+          )}
+          <ChatPane
+            chat={chat}
+            tabId={tabId}
+            hasVideo={hasVideo}
+            currentVideo={state.video}
+            isProjectScoped={isProjectScoped}
+            onSeek={seek}
+            onReferenceTime={handleReferenceTime}
+            hasTranscript={state.transcript != null}
+            quickPrompts={quickPrompts}
+            onSend={sendChat}
+            onSummarize={summarizeChat}
+            queueError={queueError}
+            onDismissQueueError={() => setQueueError(null)}
+            onOpenWorkspace={handleOpenWorkspace}
+          />
+        </div>
+      ) : state.transcript || asr.cues.length > 0 ? (
         <TranscriptPane
           video={state.video}
           title={state.video?.title}
@@ -800,25 +1219,25 @@ export function App() {
           loadingMemberships={projects.loadingMemberships}
           onOpenProjectSelect={() => setShowProjects(true)}
         />
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center p-4">
+          {renderTranscriptEmptyState()}
+        </div>
       )}
 
       <ConversationDrawer
         isOpen={showHistory}
         onClose={() => setShowHistory(false)}
         convs={conversations}
+        canExportActive={Boolean(conversations.activeConversation)}
+        onExportActive={handleExportActiveConversation}
+        onExportConversation={handleExportConversation}
       />
       <ProjectSelectDrawer
         isOpen={showProjects}
         onClose={() => setShowProjects(false)}
         video={state.video}
         projectState={projects}
-      />
-      <ConversationProjectScopeDrawer
-        isOpen={showScopeDrawer}
-        onClose={() => setShowScopeDrawer(false)}
-        activeConversation={conversations.activeConversation}
-        saveHistory={conversations.saveHistory ?? saveHistory}
-        setProjectIds={conversations.setProjectIds}
       />
     </div>
   );
@@ -900,6 +1319,7 @@ function ChatPane({
   onSummarize,
   queueError,
   onDismissQueueError,
+  onOpenWorkspace,
 }: {
   chat: ReturnType<typeof useChat>;
   tabId: number | null;
@@ -915,6 +1335,7 @@ function ChatPane({
   /** A message that never reached a chat turn, so `chat.error` cannot carry it. */
   queueError: string | null;
   onDismissQueueError: () => void;
+  onOpenWorkspace?: () => void;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const enabledPrompts = useMemo(
@@ -935,18 +1356,43 @@ function ChatPane({
       <div className="flex-1 space-y-3 overflow-y-auto p-3">
         {chat.entries.length === 0 && (
           <div className="space-y-3 p-2 text-neutral-500 dark:text-neutral-400">
-            <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/70 p-4 text-center dark:border-neutral-800 dark:bg-neutral-800/40">
-              <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
-                {hasVideo ? '关于这个视频，问点什么。' : isProjectScoped ? '关于已关联项目，问点什么。' : '未检测到视频'}
-              </p>
-              <p className="mt-1 text-[11px] text-neutral-400 dark:text-neutral-500">
-                {hasVideo
-                  ? '从下方输入问题，或选择快捷提示词开始对话'
-                  : isProjectScoped
-                    ? '从下方输入问题，开始与项目知识对话'
-                    : '请在当前标签页打开支持的视频'}
-              </p>
-            </div>
+            {hasVideo ? (
+              <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/70 p-4 text-center dark:border-neutral-800 dark:bg-neutral-800/40">
+                <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                  关于这个视频，问点什么。
+                </p>
+                <p className="mt-1 text-[11px] text-neutral-400 dark:text-neutral-500">
+                  从下方输入问题，或选择快捷提示词开始对话
+                </p>
+              </div>
+            ) : isProjectScoped ? (
+              <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/70 p-4 text-center dark:border-neutral-800 dark:bg-neutral-800/40">
+                <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                  关于已关联项目，问点什么。
+                </p>
+                <p className="mt-1 text-[11px] text-neutral-400 dark:text-neutral-500">
+                  从下方输入问题，开始与项目知识对话
+                </p>
+              </div>
+            ) : (
+              <EmptyStateCard
+                testId="empty-state-no-video"
+                icon={<WorkspaceIcon className="h-8 w-8 text-neutral-400" />}
+                title="未检测到视频"
+                description="请在当前标签页打开支持的视频，或进入工作区浏览已有项目与知识库。"
+                primaryAction={{
+                  label: '打开工作区',
+                  icon: <WorkspaceIcon className="h-3.5 w-3.5" />,
+                  onClick: onOpenWorkspace,
+                  testId: 'empty-state-open-workspace',
+                }}
+                secondaryAction={{
+                  label: '支持的站点',
+                  onClick: () => void chrome.tabs.create({ url: chrome.runtime.getURL('options.html#sites') }),
+                  testId: 'empty-state-supported-sites',
+                }}
+              />
+            )}
           </div>
         )}
 
@@ -1642,6 +2088,11 @@ function TranscriptPane({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="transcript-pane" onMouseUp={handleMouseUp}>
+      <div className="flex items-center justify-between border-b border-neutral-200/80 px-3 py-1.5 text-xs text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
+        <span className="font-medium truncate">
+          {cues.length} 行 · {primaryLang || transcript?.lang || '未知语言'}
+        </span>
+      </div>
       <div className="border-b border-neutral-200/80 px-2 py-1.5 dark:border-neutral-800">
         <div className="relative flex items-center">
           <SearchIcon className="absolute left-2 h-3.5 w-3.5 text-neutral-400" />

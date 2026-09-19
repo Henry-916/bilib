@@ -1,26 +1,34 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Source } from '@/core/domain';
 import { send, type Conversation, type Theme } from '@/core/messaging';
 import { downloadFile, exportConversationMarkdown } from '@/core/export';
-import { ConversationProjectScopeDrawer } from '@/entrypoints/sidepanel/ConversationProjectScopeDrawer';
+import { useChat } from '@/entrypoints/sidepanel/useChat';
 import { useConversations } from '@/entrypoints/sidepanel/useConversations';
 import { useProjects, type Project } from '@/entrypoints/sidepanel/useProjects';
 import { DownloadIcon, EditIcon, TrashIcon } from '@/entrypoints/sidepanel/icons';
 import { useTheme } from '@/ui/useTheme';
+import { useHashRoute, type Route } from '@/ui/useHashRoute';
+import { ContextPill } from '@/ui/components/ContextPill';
 import { ConfirmAction } from './ConfirmAction';
-import { ProjectKnowledgeSummaryLine, SourceKnowledgeStatusView } from './SourceKnowledge';
-import { ProjectKnowledgeExplorer } from './ProjectKnowledgeExplorer';
-import { useProjectKnowledgeExplorer } from './useProjectKnowledgeExplorer';
+import { ProjectKnowledgeSummaryLine } from './SourceKnowledge';
 import { useWorkspaceSearch } from './useWorkspaceSearch';
 import { WorkspaceSearchResults, type SourceContextChooser } from './WorkspaceSearchResults';
 import { handleReferenceTimeAction } from '@/entrypoints/sidepanel/ReferenceList';
 import type { WorkspaceSearchKnowledgeHit } from '@/core/messaging';
+import { loadTranscriptFromDB } from '@/core/repositories/transcripts';
+import { formatTimestamp, type Transcript } from '@/core/transcript';
 import { useProjectKnowledgeStatus } from './useProjectKnowledgeStatus';
-import { ProjectImportJobPanel } from './ProjectImportJobPanel';
 import { useProjectImportJob } from './useProjectImportJob';
+import { useProjectKnowledgeExplorer } from './useProjectKnowledgeExplorer';
+import { ProjectKnowledgeExplorer } from './ProjectKnowledgeExplorer';
 import { WorkspaceConversationChat } from './WorkspaceConversationChat';
+import { ContextRail } from './ContextRail';
+import { Home } from './Home';
 import {
   AlertCircleIcon,
+  ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   ClockIcon,
   ExternalLinkIcon,
   FolderIcon,
@@ -36,23 +44,58 @@ import {
 
 export type NavSelection =
   | { type: 'project'; id: string }
+  | { type: 'source'; projectId: string; sourceId: string }
   | { type: 'conversation'; id: string }
   | null;
 
-export function formatDate(timestamp?: number): string {
-  if (!timestamp) return '未知时间';
-  try {
-    return new Date(timestamp).toLocaleString('zh-CN', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return new Date(timestamp).toLocaleString();
-  }
+export type TimeGroupKey = 'today' | 'yesterday' | 'week' | 'earlier';
+
+export interface TimeGroup {
+  key: TimeGroupKey;
+  label: string;
+  conversations: Conversation[];
 }
+
+export function groupConversationsByTime(convs: Conversation[], nowMs = Date.now()): TimeGroup[] {
+  const now = new Date(nowMs);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - 86_400_000;
+  const startOfWeek = startOfToday - 6 * 86_400_000;
+
+  const groups: Record<TimeGroupKey, Conversation[]> = {
+    today: [],
+    yesterday: [],
+    week: [],
+    earlier: [],
+  };
+
+  const sorted = [...convs].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+
+  for (const conv of sorted) {
+    const time = conv.updatedAt ?? 0;
+    if (time >= startOfToday) {
+      groups.today.push(conv);
+    } else if (time >= startOfYesterday) {
+      groups.yesterday.push(conv);
+    } else if (time >= startOfWeek) {
+      groups.week.push(conv);
+    } else {
+      groups.earlier.push(conv);
+    }
+  }
+
+  const list: TimeGroup[] = [
+    { key: 'today', label: '今天', conversations: groups.today },
+    { key: 'yesterday', label: '昨天', conversations: groups.yesterday },
+    { key: 'week', label: '7 天内', conversations: groups.week },
+    { key: 'earlier', label: '更早', conversations: groups.earlier },
+  ];
+
+  return list.filter((g) => g.conversations.length > 0);
+}
+
+import { formatDate } from './formatDate';
+export { formatDate };
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -95,22 +138,118 @@ export function Workspace() {
   const projects = useProjects(null);
   const conversations = useConversations(null, { saveHistory: true });
 
-  const [navSelection, setNavSelection] = useState<NavSelection>(null);
+  const { route, navigate } = useHashRoute();
 
-  // Selected project sources state guarded with generation tracking
-  const [sources, setSources] = useState<Source[]>([]);
-  const [loadingSources, setLoadingSources] = useState(false);
-  const [sourcesError, setSourcesError] = useState<string | null>(null);
-  const sourceReqGenRef = useRef(0);
-  const isMountedRef = useRef(true);
+  const routeRef = useRef(route);
+  routeRef.current = route;
+
+  const navSelection = useMemo<NavSelection>(() => {
+    if (route.type === 'project') {
+      return { type: 'project', id: route.id };
+    }
+    if (route.type === 'conversation') {
+      return { type: 'conversation', id: route.id };
+    }
+    if (route.type === 'source') {
+      return { type: 'source', projectId: route.projectId, sourceId: route.sourceId };
+    }
+    return null;
+  }, [route]);
+
+  // Sync selectedConversation with conversations.select
+  useEffect(() => {
+    if (route.type === 'conversation') {
+      conversations.select(route.id);
+    }
+  }, [route, conversations.select]);
 
   // Creating project conversation state
   const [isCreatingConv, setIsCreatingConv] = useState(false);
   const [createConvError, setCreateConvError] = useState<string | null>(null);
 
-  // Scope editing drawer state
-  const [showScopeDrawer, setShowScopeDrawer] = useState(false);
+  const selectedProject =
+    navSelection?.type === 'project'
+      ? projects.projects.find((p) => p.id === navSelection.id) ?? null
+      : navSelection?.type === 'source'
+        ? projects.projects.find((p) => p.id === navSelection.projectId) ?? null
+        : null;
 
+  const selectedConversation =
+    navSelection?.type === 'conversation'
+      ? conversations.conversations.find((c) => c.id === navSelection.id) ?? null
+      : null;
+
+  // User-focused project override for right rail sources and project management
+  const [userFocusedProjectId, setUserFocusedProjectId] = useState<string | null>(null);
+  // Source selection bound strictly to project identity to prevent cross-project false highlight
+  const [selectedSource, setSelectedSource] = useState<{ projectId: string; sourceId: string } | null>(null);
+
+  const effectiveProjectId = useMemo(() => {
+    if (route.type === 'source') {
+      return route.projectId;
+    }
+    if (navSelection?.type === 'project') {
+      return navSelection.id;
+    }
+    if (userFocusedProjectId && projects.projects.some((p) => p.id === userFocusedProjectId)) {
+      return userFocusedProjectId;
+    }
+    if (selectedConversation?.projectIds?.[0]) {
+      const matched = projects.projects.find((p) => p.id === selectedConversation.projectIds[0]);
+      if (matched) return matched.id;
+    }
+    return projects.projects[0]?.id ?? null;
+  }, [route, navSelection, userFocusedProjectId, projects.projects, selectedConversation?.projectIds]);
+
+  const activeSelectedSourceId = useMemo(() => {
+    if (route.type === 'source') {
+      return route.sourceId;
+    }
+    return selectedSource?.projectId === effectiveProjectId ? selectedSource.sourceId : null;
+  }, [route, selectedSource, effectiveProjectId]);
+
+  const projectConversations = useMemo(() => {
+    if (!effectiveProjectId) return [];
+    return conversations.conversations
+      .filter((c) => Array.isArray(c.projectIds) && c.projectIds.includes(effectiveProjectId))
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  }, [effectiveProjectId, conversations.conversations]);
+
+  const [readingConversationId, setReadingConversationId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (route.type === 'conversation') {
+      setReadingConversationId(route.id);
+    }
+  }, [route]);
+
+  const readingConversation = useMemo(() => {
+    if (route.type !== 'source') return null;
+    if (readingConversationId) {
+      const found = conversations.conversations.find((c) => c.id === readingConversationId);
+      if (found && (!effectiveProjectId || found.projectIds?.includes(effectiveProjectId))) {
+        return found;
+      }
+    }
+    return projectConversations[0] ?? null;
+  }, [route.type, readingConversationId, conversations.conversations, effectiveProjectId, projectConversations]);
+
+  const activeChatConversation = selectedConversation ?? readingConversation;
+
+  // Single unconditional useChat instance owned by Workspace
+  const chat = useChat(activeChatConversation?.id ?? null, null);
+
+  const selectedProjectIdRef = useRef<string | null>(null);
+  selectedProjectIdRef.current = effectiveProjectId;
+
+  // Selected project sources state strictly bound to project identity
+  const [sourcesState, setSourcesState] = useState<{ projectId: string; sources: Source[] } | null>(null);
+  const [loadingSources, setLoadingSources] = useState(false);
+  const [sourcesError, setSourcesError] = useState<string | null>(null);
+  const sourceReqGenRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  // Mount lifecycle: track mounted state and invalidate in-flight source requests on unmount
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
@@ -119,28 +258,22 @@ export function Workspace() {
     };
   }, []);
 
-  const selectedProject =
-    navSelection?.type === 'project'
-      ? projects.projects.find((p) => p.id === navSelection.id) ?? null
-      : null;
-
-  const selectedConversation =
-    navSelection?.type === 'conversation'
-      ? conversations.conversations.find((c) => c.id === navSelection.id) ?? null
-      : null;
-
-  const selectedProjectIdRef = useRef<string | null>(null);
-  selectedProjectIdRef.current = selectedProject?.id ?? null;
+  const currentSources = useMemo(() => {
+    if (!effectiveProjectId || sourcesState?.projectId !== effectiveProjectId) {
+      return [];
+    }
+    return sourcesState.sources;
+  }, [effectiveProjectId, sourcesState]);
 
   // The job hook re-reads Sources and readiness once a running job settles.
-  const importJob = useProjectImportJob(selectedProject?.id ?? null, () => {
+  const importJob = useProjectImportJob(effectiveProjectId, () => {
     const projectId = selectedProjectIdRef.current;
     if (!projectId) return;
     void loadProjectSources(projectId);
     void knowledge.refresh();
   });
   const workspaceSearch = useWorkspaceSearch();
-  const knowledge = useProjectKnowledgeStatus(selectedProject?.id ?? null, {
+  const knowledge = useProjectKnowledgeStatus(effectiveProjectId, {
     keepPolling: importJob.active,
   });
 
@@ -151,12 +284,24 @@ export function Workspace() {
     setSourcesError(null);
     try {
       const list = await send({ type: 'GET_PROJECT_SOURCES', projectId });
-      if (!isMountedRef.current || currentGen !== sourceReqGenRef.current) return;
-      setSources(list);
+      if (
+        !isMountedRef.current ||
+        currentGen !== sourceReqGenRef.current ||
+        selectedProjectIdRef.current !== projectId
+      ) {
+        return;
+      }
+      setSourcesState({ projectId, sources: Array.isArray(list) ? list : [] });
     } catch (err) {
-      if (!isMountedRef.current || currentGen !== sourceReqGenRef.current) return;
+      if (
+        !isMountedRef.current ||
+        currentGen !== sourceReqGenRef.current ||
+        selectedProjectIdRef.current !== projectId
+      ) {
+        return;
+      }
       setSourcesError(err instanceof Error ? err.message : String(err));
-      setSources([]);
+      setSourcesState({ projectId, sources: [] });
     } finally {
       if (isMountedRef.current && currentGen === sourceReqGenRef.current) {
         setLoadingSources(false);
@@ -165,15 +310,339 @@ export function Workspace() {
   }, []);
 
   useEffect(() => {
-    if (selectedProject) {
-      void loadProjectSources(selectedProject.id);
+    if (effectiveProjectId) {
+      // Clear/gate immediately on focused Project change so stale old sources never render
+      setSourcesState((prev) => (prev?.projectId === effectiveProjectId ? prev : null));
+      setSourcesError(null);
+      void loadProjectSources(effectiveProjectId);
     } else {
       sourceReqGenRef.current += 1;
-      setSources([]);
+      setSourcesState(null);
       setSourcesError(null);
       setLoadingSources(false);
     }
-  }, [selectedProject?.id, loadProjectSources]);
+  }, [effectiveProjectId, loadProjectSources]);
+
+  const explorer = useProjectKnowledgeExplorer(effectiveProjectId);
+
+  const readingSource = useMemo(() => {
+    if (route.type !== 'source') return null;
+    return currentSources.find((s) => s.id === route.sourceId) ?? null;
+  }, [route, currentSources]);
+
+  useEffect(() => {
+    if (route.type === 'source' && readingSource) {
+      void explorer.openSource(readingSource.id, readingSource.title || '未知来源');
+    }
+  }, [route.type, readingSource?.id, readingSource?.title]);
+
+  const [activeReadingTab, setActiveReadingTab] = useState<'transcript' | 'knowledge'>('transcript');
+  const [transcript, setTranscript] = useState<Transcript | null>(null);
+  const [transcriptLoading, setTranscriptLoading] = useState(false);
+  const [transcriptError, setTranscriptError] = useState<string | null>(null);
+  const transcriptReqGenRef = useRef(0);
+
+  useEffect(() => {
+    if (route.type !== 'source' || !readingSource || !readingSource.video) {
+      transcriptReqGenRef.current += 1;
+      setTranscript(null);
+      setTranscriptLoading(false);
+      setTranscriptError(null);
+      return;
+    }
+
+    const currentGen = ++transcriptReqGenRef.current;
+    // Clear stale transcript before starting a new request
+    setTranscript(null);
+    setTranscriptLoading(true);
+    setTranscriptError(null);
+
+    const targetVideo = readingSource.video;
+
+    Promise.resolve(loadTranscriptFromDB(targetVideo, undefined, undefined, 'original'))
+      .then((loaded) => {
+        if (!isMountedRef.current || currentGen !== transcriptReqGenRef.current) return;
+        if (loaded) {
+          // Verify a non-null transcript's tid and vid match the selected Source.video
+          if (loaded.tid !== targetVideo.tid || loaded.vid !== targetVideo.vid) {
+            setTranscript(null);
+            setTranscriptError('字幕数据与当前视频来源不匹配');
+            return;
+          }
+        }
+        setTranscript(loaded);
+      })
+      .catch((err) => {
+        if (!isMountedRef.current || currentGen !== transcriptReqGenRef.current) return;
+        setTranscriptError(err instanceof Error ? err.message : String(err));
+        setTranscript(null);
+      })
+      .finally(() => {
+        if (isMountedRef.current && currentGen === transcriptReqGenRef.current) {
+          setTranscriptLoading(false);
+        }
+      });
+  }, [route.type, readingSource?.id, readingSource?.video?.tid, readingSource?.video?.vid]);
+
+  // Responsive viewport width state
+  const [viewportWidth, setViewportWidth] = useState<number>(() => {
+    return typeof window !== 'undefined' && typeof window.innerWidth === 'number'
+      ? window.innerWidth
+      : 1440;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+      return;
+    }
+    const handleResize = () => {
+      if (typeof window !== 'undefined' && typeof window.innerWidth === 'number') {
+        setViewportWidth(window.innerWidth);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    return () => {
+      if (typeof window.removeEventListener === 'function') {
+        window.removeEventListener('resize', handleResize);
+      }
+    };
+  }, []);
+
+  // Left Nav collapse state: auto under 1024px, manual toggleable
+  const [userNavOverride, setUserNavOverride] = useState<'expanded' | 'collapsed' | null>(null);
+  const isNavCollapsed = userNavOverride === 'expanded' ? false : (userNavOverride === 'collapsed' ? true : viewportWidth < 1024);
+
+  // Right Rail collapse state: auto under 1280px or reading mode, manual override stored in chrome.storage.local
+  const [userRightRailOverride, setUserRightRailOverride] = useState<'expanded' | 'collapsed' | null>(null);
+  const userRightRailOverrideRef = useRef(userRightRailOverride);
+  userRightRailOverrideRef.current = userRightRailOverride;
+
+  const clearStoredRightRail = useCallback(() => {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      if (typeof chrome.storage.local.remove === 'function') {
+        void chrome.storage.local.remove('ui.workspace.rightRail').catch(() => {});
+      } else if (typeof chrome.storage.local.set === 'function') {
+        void chrome.storage.local.set({ 'ui.workspace.rightRail': null }).catch(() => {});
+      }
+    }
+  }, []);
+
+  // Read initial rightRail state from chrome.storage.local and listen to changes
+  useEffect(() => {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local?.get) {
+      void chrome.storage.local
+        .get('ui.workspace.rightRail')
+        .then((res) => {
+          if (!isMountedRef.current) return;
+          const val = res?.['ui.workspace.rightRail'];
+          if (val === 'expanded' || val === true) {
+            setUserRightRailOverride('expanded');
+          } else if (val === 'collapsed' || val === false) {
+            setUserRightRailOverride('collapsed');
+          } else if (val && typeof val === 'object' && 'state' in val) {
+            const state = (val as { state?: unknown }).state;
+            if (state === 'expanded' || state === true) {
+              setUserRightRailOverride('expanded');
+            } else if (state === 'collapsed' || state === false) {
+              setUserRightRailOverride('collapsed');
+            }
+          }
+        })
+        .catch(() => {});
+    }
+
+    const storageArea = chrome?.storage?.local?.onChanged ?? chrome?.storage?.onChanged;
+    if (typeof chrome !== 'undefined' && storageArea?.addListener) {
+      const handleStorage = (changes: Record<string, chrome.storage.StorageChange>, area?: string) => {
+        if (area && area !== 'local') return;
+        if (changes['ui.workspace.rightRail']) {
+          const val = changes['ui.workspace.rightRail'].newValue;
+          if (val === 'expanded' || val === true) {
+            setUserRightRailOverride('expanded');
+          } else if (val === 'collapsed' || val === false) {
+            setUserRightRailOverride('collapsed');
+          } else if (val && typeof val === 'object' && 'state' in val) {
+            const state = (val as { state?: unknown }).state;
+            if (state === 'expanded' || state === true) {
+              setUserRightRailOverride('expanded');
+            } else if (state === 'collapsed' || state === false) {
+              setUserRightRailOverride('collapsed');
+            }
+          } else if (val === null || val === undefined) {
+            setUserRightRailOverride(null);
+          }
+        }
+      };
+      storageArea.addListener(handleStorage);
+      return () => {
+        storageArea.removeListener(handleStorage);
+      };
+    }
+  }, []);
+
+  const isReadingMode = route.type === 'source';
+  const isNarrow = viewportWidth < 1280;
+  const currentAutoContext = `${isNarrow ? 'narrow' : 'wide'}:${isReadingMode ? 'reading' : 'normal'}`;
+  const lastAutoContextRef = useRef(currentAutoContext);
+
+  useEffect(() => {
+    if (lastAutoContextRef.current !== currentAutoContext) {
+      lastAutoContextRef.current = currentAutoContext;
+      // Invalidate manual 'expanded' override when auto context changes so next auto context can collapse again
+      if (userRightRailOverrideRef.current === 'expanded') {
+        clearStoredRightRail();
+      }
+      setUserRightRailOverride((prev) => {
+        return prev === 'expanded' ? null : prev;
+      });
+    }
+  }, [currentAutoContext, clearStoredRightRail]);
+
+  const isRightRailCollapsed = useMemo(() => {
+    if (userRightRailOverride === 'expanded') return false;
+    if (userRightRailOverride === 'collapsed') return true;
+    return viewportWidth < 1280 || isReadingMode;
+  }, [userRightRailOverride, viewportWidth, isReadingMode]);
+
+  const handleToggleRightRail = useCallback((collapse: boolean) => {
+    const nextOverride = collapse ? 'collapsed' : 'expanded';
+    setUserRightRailOverride(nextOverride);
+    if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
+      void chrome.storage.local.set({ 'ui.workspace.rightRail': nextOverride }).catch(() => {});
+    }
+  }, []);
+
+  const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
+  const toggleProjectExpand = useCallback((projectId: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setExpandedProjects((prev) => ({
+      ...prev,
+      [projectId]: !(prev[projectId] ?? true),
+    }));
+  }, []);
+
+  // Root list renders all conversations (全部会话)
+  const rootConversations = conversations.conversations;
+
+  const timeGroups = useMemo(() => {
+    return groupConversationsByTime(rootConversations);
+  }, [rootConversations]);
+
+  // Scope toggle handler with operation token + conversation ownership
+  interface ActiveScopeOperation {
+    conversationId: string;
+    token: number;
+  }
+
+  const activeScopeOpRef = useRef<ActiveScopeOperation | null>(null);
+  const scopeOpCounterRef = useRef(0);
+  const [scopeActionError, setScopeActionError] = useState<string | null>(null);
+  const selectedConversationRef = useRef(selectedConversation);
+  selectedConversationRef.current = selectedConversation;
+
+  const handleToggleProjectScope = useCallback(
+    async (projectId: string, nextChecked: boolean) => {
+      const activeConv = selectedConversationRef.current;
+      if (!activeConv) return;
+      const targetConvId = activeConv.id;
+
+      // 1. If an operation on the SAME conversation is in-flight, ignore duplicate clicks
+      // CRITICAL: DO NOT bump generation / operation counter on blocked duplicate clicks!
+      if (activeScopeOpRef.current?.conversationId === targetConvId) {
+        return;
+      }
+
+      // 2. Bind operation token + conversationId before awaiting.
+      // Switching to a new conversation B immediately allows B to mutate even if A is pending.
+      const opToken = ++scopeOpCounterRef.current;
+      activeScopeOpRef.current = { conversationId: targetConvId, token: opToken };
+      setScopeActionError(null);
+
+      try {
+        // Preserve all current scope IDs without filtering unresolved IDs
+        const currentIds = activeConv.projectIds ?? [];
+        let nextIds: string[];
+        if (nextChecked) {
+          if (currentIds.includes(projectId)) {
+            if (activeScopeOpRef.current?.token === opToken) {
+              activeScopeOpRef.current = null;
+            }
+            return;
+          }
+          nextIds = [...currentIds, projectId];
+        } else {
+          // Guard against removing scope during streaming
+          if (chat.streaming) {
+            if (activeScopeOpRef.current?.token === opToken) {
+              activeScopeOpRef.current = null;
+            }
+            return;
+          }
+          nextIds = currentIds.filter((id) => id !== projectId);
+        }
+
+        const result = await conversations.setProjectIds(targetConvId, nextIds);
+
+        // Check if completing operation still owns the lock and is still current
+        const isStillOwner = activeScopeOpRef.current?.token === opToken;
+        const isStillCurrentConv = selectedConversationRef.current?.id === targetConvId;
+
+        if (!isMountedRef.current || !isStillOwner || !isStillCurrentConv) {
+          // Stale completion (e.g. A finished after switching to B): safely inert!
+          return;
+        }
+
+        // Handle conversations.setProjectIds returning null
+        if (!result) {
+          setScopeActionError('更新知识范围失败，未返回有效会话记录');
+        }
+      } catch (err) {
+        const isStillOwner = activeScopeOpRef.current?.token === opToken;
+        const isStillCurrentConv = selectedConversationRef.current?.id === targetConvId;
+        if (isMountedRef.current && isStillOwner && isStillCurrentConv) {
+          setScopeActionError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        // Release ONLY if the completing operation still owns the lock!
+        if (activeScopeOpRef.current?.token === opToken) {
+          activeScopeOpRef.current = null;
+        }
+      }
+    },
+    [chat.streaming, conversations],
+  );
+
+  // Conversation title rename state
+  const [renamingConversation, setRenamingConversation] = useState(false);
+  const [conversationTitleDraft, setConversationTitleDraft] = useState('');
+  const [savingConversationTitle, setSavingConversationTitle] = useState(false);
+
+  useEffect(() => {
+    setRenamingConversation(false);
+    setConversationTitleDraft('');
+    setScopeActionError(null);
+  }, [selectedConversation?.id]);
+
+  const submitConversationRename = async () => {
+    if (!selectedConversation || savingConversationTitle) return;
+    setSavingConversationTitle(true);
+    const ok = await handleRenameConversation(selectedConversation.id, conversationTitleDraft);
+    setSavingConversationTitle(false);
+    if (ok) setRenamingConversation(false);
+  };
+
+  const scopedProjectNames = useMemo(() => {
+    const targetConv = activeChatConversation;
+    if (targetConv?.projectIds && targetConv.projectIds.length > 0) {
+      return targetConv.projectIds
+        .map((pid) => projects.projects.find((p) => p.id === pid)?.name ?? (projects.projects.length ? null : pid))
+        .filter((name): name is string => Boolean(name));
+    }
+    if (route.type === 'source' && selectedProject) {
+      return [selectedProject.name];
+    }
+    return [];
+  }, [activeChatConversation, projects.projects, route.type, selectedProject]);
 
   // Create single project-scoped durable conversation via atomic CREATE_CONVERSATION
   const handleCreateProjectConversation = async (project: Project) => {
@@ -205,7 +674,7 @@ export function Workspace() {
         return;
       }
       conversations.select(created.id);
-      setNavSelection({ type: 'conversation', id: created.id });
+      navigate({ type: 'conversation', id: created.id });
     } catch (err) {
       setCreateConvError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -216,25 +685,52 @@ export function Workspace() {
   // A selection can only point at a record that is still in the durable list.
   // Deletion here, or a refresh that no longer contains the record, drops the
   // selection instead of leaving a detail pane bound to a removed id.
+  // Gated on hasLoadedProjects / hasLoadedConversations from the hooks so that
+  // in-flight initial requests or rejected reads never cause premature fallback.
   useEffect(() => {
     if (
-      navSelection?.type === 'project' &&
+      route.type === 'project' &&
       !projects.loading &&
-      !projects.projects.some((p) => p.id === navSelection.id)
+      projects.hasLoadedProjects &&
+      !projects.projects.some((p) => p.id === route.id)
     ) {
-      setNavSelection(null);
+      navigate({ type: 'home' }, { replace: true });
     }
-  }, [navSelection, projects.loading, projects.projects]);
+  }, [route, projects.loading, projects.hasLoadedProjects, projects.projects, navigate]);
 
   useEffect(() => {
     if (
-      navSelection?.type === 'conversation' &&
+      route.type === 'conversation' &&
       !conversations.loading &&
-      !conversations.conversations.some((c) => c.id === navSelection.id)
+      conversations.hasLoadedConversations &&
+      !conversations.conversations.some((c) => c.id === route.id)
     ) {
-      setNavSelection(null);
+      navigate({ type: 'home' }, { replace: true });
     }
-  }, [navSelection, conversations.loading, conversations.conversations]);
+  }, [route, conversations.loading, conversations.hasLoadedConversations, conversations.conversations, navigate]);
+
+  useEffect(() => {
+    if (
+      route.type === 'source' &&
+      !projects.loading &&
+      projects.hasLoadedProjects &&
+      !projects.projects.some((p) => p.id === route.projectId)
+    ) {
+      navigate({ type: 'home' }, { replace: true });
+    }
+  }, [route, projects.loading, projects.hasLoadedProjects, projects.projects, navigate]);
+
+  useEffect(() => {
+    if (
+      route.type === 'source' &&
+      !loadingSources &&
+      sourcesState?.projectId === route.projectId &&
+      !sourcesError &&
+      !currentSources.some((s) => s.id === route.sourceId)
+    ) {
+      navigate({ type: 'project', id: route.projectId }, { replace: true });
+    }
+  }, [route, loadingSources, sourcesState, sourcesError, currentSources, navigate]);
 
   const [projectFormOpen, setProjectFormOpen] = useState(false);
   const [projectFormError, setProjectFormError] = useState<string | null>(null);
@@ -246,7 +742,7 @@ export function Workspace() {
     setProjectActionError(null);
     setConversationActionError(null);
     setCreateConvError(null);
-  }, [navSelection?.type, navSelection?.id]);
+  }, [navSelection?.type, navSelection?.type === 'source' ? navSelection.sourceId : (navSelection ? navSelection.id : null)]);
 
   const handleCreateProject = async (name: string, description: string): Promise<boolean> => {
     if (isCreatingProject) return false;
@@ -268,7 +764,7 @@ export function Workspace() {
       if (!isMountedRef.current) return true;
       setProjectFormOpen(false);
       closeSearch();
-      setNavSelection({ type: 'project', id: created.id });
+      navigate({ type: 'project', id: created.id });
       return true;
     } catch (err) {
       if (isMountedRef.current) setProjectFormError(errorText(err));
@@ -316,9 +812,9 @@ export function Workspace() {
     if (!isMountedRef.current) return;
     // Only clear the selection if it still points at the deleted project; the
     // user may have navigated elsewhere while the delete was in flight.
-    setNavSelection((current) =>
-      current?.type === 'project' && current.id === projectId ? null : current,
-    );
+    if (routeRef.current.type === 'project' && routeRef.current.id === projectId) {
+      navigate({ type: 'home' }, { replace: true });
+    }
     // Deleting a project also strips it from every conversation scope.
     await Promise.all([projects.refresh(), conversations.refresh()]);
     workspaceSearch.rerun();
@@ -338,7 +834,14 @@ export function Workspace() {
     if (!isMountedRef.current) return;
     if (selectedProjectIdRef.current === projectId) {
       // Drop the row immediately, then re-read the durable membership list.
-      setSources((prev) => prev.filter((s) => s.id !== sourceId));
+      setSourcesState((prev) =>
+        prev?.projectId === projectId
+          ? { projectId, sources: prev.sources.filter((s) => s.id !== sourceId) }
+          : prev,
+      );
+      setSelectedSource((prev) =>
+        prev?.projectId === projectId && prev.sourceId === sourceId ? null : prev,
+      );
       await Promise.all([loadProjectSources(projectId), knowledge.refresh()]);
     }
     workspaceSearch.rerun();
@@ -368,9 +871,9 @@ export function Workspace() {
       return;
     }
     if (!isMountedRef.current) return;
-    setNavSelection((current) =>
-      current?.type === 'conversation' && current.id === conversationId ? null : current,
-    );
+    if (routeRef.current.type === 'conversation' && routeRef.current.id === conversationId) {
+      navigate({ type: 'home' }, { replace: true });
+    }
     workspaceSearch.rerun();
   };
 
@@ -435,8 +938,9 @@ export function Workspace() {
     if (!projects.projects.some((p) => p.id === projectId)) await projects.refresh();
     if (!isCurrent()) return;
     closeSearch();
-    setPendingBrowse({ projectId, sourceId, title, nonce: Date.now() });
-    setNavSelection({ type: 'project', id: projectId });
+    setUserFocusedProjectId(projectId);
+    setSelectedSource({ projectId, sourceId });
+    navigate({ type: 'project', id: projectId });
   };
 
   const openSearchProject = async (projectId: string) => {
@@ -451,7 +955,7 @@ export function Workspace() {
       if (!projects.projects.some((p) => p.id === projectId)) await projects.refresh();
       if (!isCurrent()) return;
       closeSearch();
-      setNavSelection({ type: 'project', id: projectId });
+      navigate({ type: 'project', id: projectId });
     } catch (err) {
       if (isCurrent()) {
         setSearchNotice(errorText(err));
@@ -473,7 +977,7 @@ export function Workspace() {
       if (!isCurrent()) return;
       closeSearch();
       conversations.select(conversationId);
-      setNavSelection({ type: 'conversation', id: conversationId });
+      navigate({ type: 'conversation', id: conversationId });
     } catch (err) {
       if (isCurrent()) {
         setSearchNotice(errorText(err));
@@ -599,6 +1103,8 @@ export function Workspace() {
         >
           <input
             type="search"
+            id="workspace-search-input"
+            name="workspace-search"
             data-testid="workspace-search-input"
             aria-label="搜索工作区"
             value={searchDraft}
@@ -630,235 +1136,394 @@ export function Workspace() {
         </div>
       </header>
 
-      {/* Two-Column Desktop-Responsive Layout */}
-      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+      {/* Three-Column Desktop Shell (Phase 2 Persistent Shell) */}
+      <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
         {/* Left Navigation Sidebar */}
-        <aside className="flex w-full shrink-0 flex-col border-b border-neutral-200/80 bg-neutral-50/50 md:w-80 md:min-w-[280px] md:max-w-xs md:border-b-0 md:border-r dark:border-neutral-800 dark:bg-neutral-900/60">
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3 space-y-5">
-            {/* Projects List Section */}
-            <section data-testid="nav-projects-section">
-              <div className="mb-2 flex items-center justify-between px-2 text-xs">
-                <div className="flex items-center gap-1.5 font-semibold text-neutral-700 dark:text-neutral-300">
-                  <FolderIcon className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                  <span>知识库项目</span>
-                  <span className="rounded-full bg-neutral-200/70 px-1.5 py-0.2 text-[10px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
-                    {projects.projects.length}
-                  </span>
-                </div>
-                <div className="flex items-center gap-0.5">
-                  <button
-                    type="button"
-                    data-testid="open-create-project-btn"
-                    onClick={() => {
-                      setProjectFormError(null);
-                      setProjectFormOpen((open) => !open);
-                    }}
-                    className="rounded p-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-                    title="新建项目"
-                    aria-label="新建项目"
-                  >
-                    <PlusIcon className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void projects.refresh()}
-                    disabled={projects.loading}
-                    className="rounded p-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-                    title="刷新项目列表"
-                    aria-label="刷新项目列表"
-                  >
-                    <RefreshIcon
-                      className={`h-3.5 w-3.5 ${projects.loading ? 'animate-spin' : ''}`}
-                    />
-                  </button>
-                </div>
-              </div>
-
-              {projectFormOpen && (
-                <ProjectForm
-                  testId="create-project-form"
-                  submitLabel="创建项目"
-                  pending={isCreatingProject}
-                  error={projectFormError}
-                  onSubmit={handleCreateProject}
-                  onCancel={() => {
-                    setProjectFormOpen(false);
-                    setProjectFormError(null);
-                  }}
-                />
-              )}
-
-              {projects.error && (
-                <div
-                  role="alert"
-                  className="mb-2 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
-                >
-                  <p className="font-medium">加载项目失败</p>
-                  <p className="mt-0.5 text-[11px] break-words">{projects.error}</p>
-                </div>
-              )}
-
-              {projects.loading && projects.projects.length === 0 ? (
-                <div className="py-4 text-center text-xs text-neutral-400 dark:text-neutral-500">
-                  正在加载项目…
-                </div>
-              ) : projects.projects.length === 0 ? (
-                <div
-                  data-testid="projects-empty-state"
-                  className="rounded-lg border border-dashed border-neutral-200 p-4 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500"
-                >
-                  <p>暂无知识库项目</p>
-                  {!projectFormOpen && (
+        {isNavCollapsed ? (
+          <aside
+            className="flex w-12 min-w-12 shrink-0 flex-col items-center border-r border-neutral-200/80 bg-neutral-50/50 py-3 dark:border-neutral-800 dark:bg-neutral-900/60"
+            data-testid="nav-rail-collapsed"
+            data-collapsed="true"
+          >
+            <button
+              type="button"
+              data-testid="toggle-nav-btn"
+              aria-label="展开导航栏"
+              title="展开导航栏"
+              onClick={() => setUserNavOverride('expanded')}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800"
+            >
+              <ChevronRightIcon className="h-4 w-4" />
+            </button>
+            <div className="mt-4 flex flex-col items-center space-y-3 w-full">
+              <button
+                type="button"
+                data-testid="nav-collapsed-projects-btn"
+                onClick={() => {
+                  if (projects.projects[0]) {
+                    closeSearch();
+                    navigate({ type: 'project', id: projects.projects[0].id });
+                  } else {
+                    setUserNavOverride('expanded');
+                  }
+                }}
+                className="relative flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800"
+                title={`项目列表 (${projects.projects.length})`}
+                aria-label={`项目列表 (${projects.projects.length})`}
+              >
+                <FolderIcon className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-neutral-200 px-1 text-[9px] font-bold text-neutral-700 dark:bg-neutral-700 dark:text-neutral-200">
+                  {projects.projects.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="nav-collapsed-conversations-btn"
+                onClick={() => {
+                  if (rootConversations[0]) {
+                    closeSearch();
+                    conversations.select(rootConversations[0].id);
+                    navigate({ type: 'conversation', id: rootConversations[0].id });
+                  } else {
+                    setUserNavOverride('expanded');
+                  }
+                }}
+                className="relative flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800"
+                title={`全部会话 (${rootConversations.length})`}
+                aria-label={`全部会话 (${rootConversations.length})`}
+              >
+                <MessageSquareIcon className="h-4 w-4 text-purple-600 dark:text-purple-400" />
+                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-neutral-200 px-1 text-[9px] font-bold text-neutral-700 dark:bg-neutral-700 dark:text-neutral-200">
+                  {rootConversations.length}
+                </span>
+              </button>
+            </div>
+          </aside>
+        ) : (
+          <aside className="flex w-[240px] min-w-[240px] shrink-0 flex-col border-r border-neutral-200/80 bg-neutral-50/50 dark:border-neutral-800 dark:bg-neutral-900/60">
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3 space-y-5">
+              {/* Projects List Section */}
+              <section data-testid="nav-projects-section">
+                <div className="mb-2 flex items-center justify-between px-2 text-xs">
+                  <div className="flex items-center gap-1.5 font-semibold text-neutral-700 dark:text-neutral-300">
+                    <FolderIcon className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                    <span>知识库项目</span>
+                    <span className="rounded-full bg-neutral-200/70 px-1.5 py-0.2 text-[10px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
+                      {projects.projects.length}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-0.5">
                     <button
                       type="button"
-                      data-testid="empty-create-project-btn"
+                      data-testid="toggle-nav-btn"
+                      aria-label="折叠导航栏"
+                      title="折叠导航栏"
+                      onClick={() => setUserNavOverride('collapsed')}
+                      className="rounded p-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                    >
+                      <ChevronLeftIcon className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="open-create-project-btn"
                       onClick={() => {
                         setProjectFormError(null);
-                        setProjectFormOpen(true);
+                        setProjectFormOpen((open) => !open);
                       }}
-                      className="mt-2 inline-flex items-center gap-1 rounded-md bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-600 transition hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
+                      className="rounded p-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                      title="新建项目"
+                      aria-label="新建项目"
                     >
-                      <PlusIcon className="h-3 w-3" />
-                      <span>新建项目</span>
+                      <PlusIcon className="h-3.5 w-3.5" />
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() => void projects.refresh()}
+                      disabled={projects.loading}
+                      className="rounded p-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                      title="刷新项目列表"
+                      aria-label="刷新项目列表"
+                    >
+                      <RefreshIcon
+                        className={`h-3.5 w-3.5 ${projects.loading ? 'animate-spin' : ''}`}
+                      />
+                    </button>
+                  </div>
                 </div>
-              ) : (
-                <div className="space-y-1">
-                  {projects.projects.map((project) => {
-                    const isSelected =
-                      navSelection?.type === 'project' && navSelection.id === project.id;
-                    return (
+
+                {projectFormOpen && (
+                  <ProjectForm
+                    testId="create-project-form"
+                    submitLabel="创建项目"
+                    pending={isCreatingProject}
+                    error={projectFormError}
+                    onSubmit={handleCreateProject}
+                    onCancel={() => {
+                      setProjectFormOpen(false);
+                      setProjectFormError(null);
+                    }}
+                  />
+                )}
+
+                {projects.error && (
+                  <div
+                    role="alert"
+                    className="mb-2 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                  >
+                    <p className="font-medium">加载项目失败</p>
+                    <p className="mt-0.5 text-[11px] break-words">{projects.error}</p>
+                  </div>
+                )}
+
+                {projects.loading && projects.projects.length === 0 ? (
+                  <div className="py-4 text-center text-xs text-neutral-400 dark:text-neutral-500">
+                    正在加载项目…
+                  </div>
+                ) : projects.projects.length === 0 ? (
+                  <div
+                    data-testid="projects-empty-state"
+                    className="rounded-lg border border-dashed border-neutral-200 p-4 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500"
+                  >
+                    <p>暂无知识库项目</p>
+                    {!projectFormOpen && (
                       <button
-                        key={project.id}
                         type="button"
-                        data-testid={`project-nav-item-${project.id}`}
+                        data-testid="empty-create-project-btn"
                         onClick={() => {
-                          closeSearch();
-                          setNavSelection({ type: 'project', id: project.id });
+                          setProjectFormError(null);
+                          setProjectFormOpen(true);
                         }}
-                        className={`group flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-all ${
-                          isSelected
-                            ? 'bg-blue-50 text-blue-900 shadow-xs ring-1 ring-blue-500/20 dark:bg-blue-950/40 dark:text-blue-200 dark:ring-blue-400/20'
-                            : 'text-neutral-700 hover:bg-neutral-200/50 dark:text-neutral-300 dark:hover:bg-neutral-800/60'
-                        }`}
+                        className="mt-2 inline-flex items-center gap-1 rounded-md bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-600 transition hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
                       >
-                        <FolderIcon
-                          className={`mt-0.5 h-4 w-4 shrink-0 transition-colors ${
-                            isSelected
-                              ? 'text-blue-600 dark:text-blue-400'
-                              : 'text-neutral-400 group-hover:text-neutral-600 dark:text-neutral-500 dark:group-hover:text-neutral-300'
-                          }`}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs font-medium leading-snug">
-                            {project.name}
+                        <PlusIcon className="h-3 w-3" />
+                        <span>新建项目</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {projects.projects.map((project) => {
+                      const isSelected =
+                        (navSelection?.type === 'project' && navSelection.id === project.id) ||
+                        (route.type === 'source' && route.projectId === project.id);
+                      const isExpanded = expandedProjects[project.id] ?? true;
+                      const projectConvs = conversations.conversations
+                        .filter(
+                          (c) =>
+                            Array.isArray(c.projectIds) && c.projectIds.includes(project.id),
+                        )
+                        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+
+                      return (
+                        <div key={project.id} className="space-y-0.5">
+                          <div className="flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              data-testid={`project-nav-toggle-${project.id}`}
+                              aria-label={
+                                isExpanded
+                                  ? `折叠项目「${project.name}」`
+                                  : `展开项目「${project.name}」`
+                              }
+                              title={isExpanded ? '折叠' : '展开'}
+                              onClick={(e) => toggleProjectExpand(project.id, e)}
+                              className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-neutral-400 hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                            >
+                              <ChevronDownIcon
+                                className={`h-3 w-3 transform transition-transform ${
+                                  isExpanded ? '' : '-rotate-90'
+                                }`}
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`project-nav-item-${project.id}`}
+                              onClick={() => {
+                                closeSearch();
+                                navigate({ type: 'project', id: project.id });
+                              }}
+                              className={`group flex min-w-0 flex-1 items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-all ${
+                                isSelected
+                                  ? 'bg-blue-50 text-blue-900 shadow-xs ring-1 ring-blue-500/20 dark:bg-blue-950/40 dark:text-blue-200 dark:ring-blue-400/20'
+                                  : 'text-neutral-700 hover:bg-neutral-200/50 dark:text-neutral-300 dark:hover:bg-neutral-800/60'
+                              }`}
+                            >
+                              <FolderIcon
+                                className={`mt-0.5 h-3.5 w-3.5 shrink-0 transition-colors ${
+                                  isSelected
+                                    ? 'text-blue-600 dark:text-blue-400'
+                                    : 'text-neutral-400 group-hover:text-neutral-600 dark:text-neutral-500 dark:group-hover:text-neutral-300'
+                                }`}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-xs font-medium leading-snug">
+                                  {project.name}
+                                </div>
+                                {project.description && (
+                                  <div className="mt-0.5 truncate text-[11px] text-neutral-400 dark:text-neutral-500">
+                                    {project.description}
+                                  </div>
+                                )}
+                              </div>
+                              {projectConvs.length > 0 && (
+                                <span className="shrink-0 rounded-full bg-neutral-200/60 px-1.5 py-0.2 text-[10px] text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
+                                  {projectConvs.length}
+                                </span>
+                              )}
+                            </button>
                           </div>
-                          {project.description && (
-                            <div className="mt-0.5 truncate text-[11px] text-neutral-400 dark:text-neutral-500">
-                              {project.description}
+
+                          {/* Projected Conversations under Project */}
+                          {isExpanded && projectConvs.length > 0 && (
+                            <div className="ml-6 space-y-0.5 border-l border-neutral-200/70 pl-2 dark:border-neutral-800">
+                              {projectConvs.map((conv) => {
+                                const isConvActive =
+                                  route.type === 'conversation' && route.id === conv.id;
+                                return (
+                                  <button
+                                    key={`${project.id}-${conv.id}`}
+                                    type="button"
+                                    data-testid={`conversation-nav-item-${conv.id}`}
+                                    data-project-id={project.id}
+                                    data-project-conversation-id={`${project.id}-${conv.id}`}
+                                    onClick={() => {
+                                      closeSearch();
+                                      conversations.select(conv.id);
+                                      navigate({ type: 'conversation', id: conv.id });
+                                    }}
+                                    className={`group flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-all ${
+                                      isConvActive
+                                        ? 'bg-purple-50 font-medium text-purple-900 dark:bg-purple-950/40 dark:text-purple-200'
+                                        : 'text-neutral-600 hover:bg-neutral-200/40 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800/40 dark:hover:text-neutral-200'
+                                    }`}
+                                  >
+                                    <MessageSquareIcon
+                                      className={`h-3 w-3 shrink-0 ${
+                                        isConvActive
+                                          ? 'text-purple-600 dark:text-purple-400'
+                                          : 'text-neutral-400'
+                                      }`}
+                                    />
+                                    <span className="truncate text-[11px]">
+                                      {conv.title || '未命名会话'}
+                                    </span>
+                                  </button>
+                                );
+                              })}
                             </div>
                           )}
                         </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
 
-            {/* Conversations List Section */}
-            <section data-testid="nav-conversations-section">
-              <div className="mb-2 flex items-center justify-between px-2 text-xs">
-                <div className="flex items-center gap-1.5 font-semibold text-neutral-700 dark:text-neutral-300">
-                  <MessageSquareIcon className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400" />
-                  <span>会话记录</span>
-                  <span className="rounded-full bg-neutral-200/70 px-1.5 py-0.2 text-[10px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
-                    {conversations.conversations.length}
-                  </span>
+              {/* Conversations List Section */}
+              <section data-testid="nav-conversations-section">
+                <div className="mb-2 flex items-center justify-between px-2 text-xs">
+                  <div className="flex items-center gap-1.5 font-semibold text-neutral-700 dark:text-neutral-300">
+                    <MessageSquareIcon className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400" />
+                    <span>全部会话</span>
+                    <span className="rounded-full bg-neutral-200/70 px-1.5 py-0.2 text-[10px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
+                      {rootConversations.length}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void conversations.refresh()}
+                    disabled={conversations.loading}
+                    className="rounded p-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                    title="刷新会话列表"
+                    aria-label="刷新会话列表"
+                  >
+                    <RefreshIcon
+                      className={`h-3.5 w-3.5 ${conversations.loading ? 'animate-spin' : ''}`}
+                    />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void conversations.refresh()}
-                  disabled={conversations.loading}
-                  className="rounded p-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-                  title="刷新会话列表"
-                  aria-label="刷新会话列表"
-                >
-                  <RefreshIcon
-                    className={`h-3.5 w-3.5 ${conversations.loading ? 'animate-spin' : ''}`}
-                  />
-                </button>
-              </div>
 
-              {conversations.loading && conversations.conversations.length === 0 ? (
-                <div className="py-4 text-center text-xs text-neutral-400 dark:text-neutral-500">
-                  正在加载会话…
-                </div>
-              ) : conversations.conversations.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-neutral-200 p-4 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500">
-                  暂无持久化会话
-                </div>
-              ) : (
-                <div className="space-y-1">
-                  {conversations.conversations.map((conv) => {
-                    const isSelected =
-                      navSelection?.type === 'conversation' && navSelection.id === conv.id;
-                    const hasProjectScope =
-                      Array.isArray(conv.projectIds) && conv.projectIds.length > 0;
-                    return (
-                      <button
-                        key={conv.id}
-                        type="button"
-                        data-testid={`conversation-nav-item-${conv.id}`}
-                        onClick={() => {
-                          closeSearch();
-                          conversations.select(conv.id);
-                          setNavSelection({ type: 'conversation', id: conv.id });
-                        }}
-                        className={`group flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-all ${
-                          isSelected
-                            ? 'bg-purple-50 text-purple-900 shadow-xs ring-1 ring-purple-500/20 dark:bg-purple-950/40 dark:text-purple-200 dark:ring-purple-400/20'
-                            : 'text-neutral-700 hover:bg-neutral-200/50 dark:text-neutral-300 dark:hover:bg-neutral-800/60'
-                        }`}
-                      >
-                        <MessageSquareIcon
-                          className={`mt-0.5 h-4 w-4 shrink-0 transition-colors ${
-                            isSelected
-                              ? 'text-purple-600 dark:text-purple-400'
-                              : 'text-neutral-400 group-hover:text-neutral-600 dark:text-neutral-500 dark:group-hover:text-neutral-300'
-                          }`}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs font-medium leading-snug">
-                            {conv.title || '未命名会话'}
-                          </div>
-                          <div className="mt-1 flex items-center gap-1.5 text-[10px] text-neutral-400 dark:text-neutral-500">
-                            {hasProjectScope && (
-                              <span className="rounded bg-blue-100 px-1 py-0.2 font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300">
-                                项目关联 ({conv.projectIds.length})
-                              </span>
-                            )}
-                            {conv.video && (
-                              <span className="rounded bg-neutral-100 px-1 py-0.2 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
-                                视频会话
-                              </span>
-                            )}
-                            <span className="truncate">{formatDate(conv.updatedAt)}</span>
-                          </div>
+                {conversations.loading && rootConversations.length === 0 ? (
+                  <div className="py-4 text-center text-xs text-neutral-400 dark:text-neutral-500">
+                    正在加载会话…
+                  </div>
+                ) : rootConversations.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-neutral-200 p-4 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500">
+                    暂无持久化会话
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {timeGroups.map((group) => (
+                      <div key={group.key} data-testid={`conv-group-${group.key}`} className="space-y-1">
+                        <div
+                          data-testid={`conv-group-header-${group.key}`}
+                          className="sticky top-0 z-10 -mx-1 bg-neutral-50/95 px-2 py-0.5 text-[10px] font-semibold text-neutral-400 backdrop-blur-xs dark:bg-neutral-900/95 dark:text-neutral-500"
+                        >
+                          {group.label}
                         </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-          </div>
-        </aside>
+                        <div className="space-y-1">
+                          {group.conversations.map((conv) => {
+                            const isSelected =
+                              navSelection?.type === 'conversation' && navSelection.id === conv.id;
+                            const hasProjectScope =
+                              Array.isArray(conv.projectIds) && conv.projectIds.length > 0;
+                            return (
+                              <button
+                                key={conv.id}
+                                type="button"
+                                data-testid={`conversation-nav-item-${conv.id}`}
+                                onClick={() => {
+                                  closeSearch();
+                                  conversations.select(conv.id);
+                                  navigate({ type: 'conversation', id: conv.id });
+                                }}
+                                className={`group flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-all ${
+                                  isSelected
+                                    ? 'bg-purple-50 text-purple-900 shadow-xs ring-1 ring-purple-500/20 dark:bg-purple-950/40 dark:text-purple-200 dark:ring-purple-400/20'
+                                    : 'text-neutral-700 hover:bg-neutral-200/50 dark:text-neutral-300 dark:hover:bg-neutral-800/60'
+                                }`}
+                              >
+                                <MessageSquareIcon
+                                  className={`mt-0.5 h-4 w-4 shrink-0 transition-colors ${
+                                    isSelected
+                                      ? 'text-purple-600 dark:text-purple-400'
+                                      : 'text-neutral-400 group-hover:text-neutral-600 dark:text-neutral-500 dark:group-hover:text-neutral-300'
+                                  }`}
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate text-xs font-medium leading-snug">
+                                    {conv.title || '未命名会话'}
+                                  </div>
+                                  <div className="mt-1 flex items-center gap-1.5 text-[10px] text-neutral-400 dark:text-neutral-500">
+                                    {hasProjectScope && (
+                                      <span className="rounded bg-blue-100 px-1 py-0.2 font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                                        项目关联 ({conv.projectIds.length})
+                                      </span>
+                                    )}
+                                    {conv.video && (
+                                      <span className="rounded bg-neutral-100 px-1 py-0.2 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
+                                        视频会话
+                                      </span>
+                                    )}
+                                    <span className="truncate">{formatDate(conv.updatedAt)}</span>
+                                  </div>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          </aside>
+        )}
 
-        {/* Right Detail Pane */}
+        {/* Middle Main Workspace (Center) */}
         <main
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-white p-6 md:p-8 dark:bg-neutral-900"
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white dark:bg-neutral-900"
           data-testid="workspace-detail-pane"
         >
           {searchActive ? (
@@ -875,43 +1540,400 @@ export function Workspace() {
               onChooseSourceProject={(id) => void chooseSourceProject(id)}
               onCancelChooser={() => setSourceChooser(null)}
             />
-          ) : selectedProject ? (
-            <ProjectDetail
-              key={selectedProject.id}
-              project={selectedProject}
-              sources={sources}
-              loadingSources={loadingSources}
-              sourcesError={sourcesError}
-              onRefreshSources={() => {
-                void loadProjectSources(selectedProject.id);
-                void knowledge.refresh();
-                void importJob.refresh();
+          ) : route.type === 'home' ? (
+            <Home
+              projects={projects.projects}
+              conversations={conversations.conversations}
+              onNavigate={navigate}
+              onCreateProject={() => {
+                setProjectFormError(null);
+                setProjectFormOpen(true);
               }}
-              knowledge={knowledge}
-              importJob={importJob}
-              onCreateConversation={() => void handleCreateProjectConversation(selectedProject)}
-              isCreatingConv={isCreatingConv}
-              createConvError={createConvError}
-              actionError={projectActionError}
-              onUpdateProject={(name, description) =>
-                handleUpdateProject(selectedProject.id, name, description)
-              }
-              onDeleteProject={() => handleDeleteProject(selectedProject.id)}
-              onRemoveSource={(sourceId) => handleRemoveSource(selectedProject.id, sourceId)}
-              pendingBrowse={pendingBrowse?.projectId === selectedProject.id ? pendingBrowse : null}
-              onPendingBrowseConsumed={() => setPendingBrowse(null)}
+              onRefresh={() => {
+                void projects.refresh();
+                void conversations.refresh();
+              }}
+              focusedProjectId={effectiveProjectId}
+              currentKnowledge={knowledge}
             />
+          ) : route.type === 'source' ? (
+            /* Reading Mode Split Pane (F2) */
+            <div className="flex flex-1 min-h-0 flex-row overflow-hidden" data-testid="reading-mode-root">
+              {/* Left Reading Area */}
+              <div
+                className="flex flex-1 min-h-0 flex-col border-r border-neutral-200/80 overflow-hidden dark:border-neutral-800"
+                data-testid="reading-area"
+              >
+                {/* Header & Tabs */}
+                <div className="flex h-12 shrink-0 items-center justify-between border-b border-neutral-200/80 px-4 dark:border-neutral-800">
+                  <div className="flex items-center gap-1 bg-neutral-100 p-0.5 rounded-lg dark:bg-neutral-800" role="tablist" data-testid="reading-tabs">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeReadingTab === 'transcript'}
+                      data-testid="reading-tab-transcript"
+                      onClick={() => setActiveReadingTab('transcript')}
+                      className={`rounded-md px-3 py-1 text-xs font-medium transition-all ${
+                        activeReadingTab === 'transcript'
+                          ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-neutral-100'
+                          : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
+                      }`}
+                    >
+                      逐字稿
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeReadingTab === 'knowledge'}
+                      data-testid="reading-tab-knowledge"
+                      onClick={() => setActiveReadingTab('knowledge')}
+                      className={`rounded-md px-3 py-1 text-xs font-medium transition-all ${
+                        activeReadingTab === 'knowledge'
+                          ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-neutral-100'
+                          : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
+                      }`}
+                    >
+                      知识切片
+                    </button>
+                  </div>
+                  {readingSource && (
+                    <div className="flex items-center gap-1.5 text-xs text-neutral-500 max-w-[240px]">
+                      <VideoIcon className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate" title={readingSource.title || readingSource.url}>
+                        {readingSource.title || '未知来源'}
+                      </span>
+                      {readingSource.url && (
+                        <a
+                          href={readingSource.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          data-testid={`reading-open-source-${readingSource.id}`}
+                          className="rounded p-1 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+                          title="在原网站打开"
+                        >
+                          <ExternalLinkIcon className="h-3 w-3" />
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Tab Panels: Exactly one independent overflow-y-auto scroll owner */}
+                {activeReadingTab === 'transcript' ? (
+                  <div
+                    data-testid="reading-transcript-panel"
+                    className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3"
+                  >
+                    <div data-testid="reading-panel-transcript" className="space-y-3">
+                      {loadingSources || transcriptLoading ? (
+                        <div data-testid="reading-transcript-loading" className="flex items-center justify-center gap-2 py-12 text-xs text-neutral-500">
+                          <RefreshIcon className="h-4 w-4 animate-spin" />
+                          <span>正在加载逐字稿…</span>
+                        </div>
+                      ) : transcriptError ? (
+                        <div
+                          role="alert"
+                          data-testid="reading-transcript-error"
+                          className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                        >
+                          <p className="font-medium">加载逐字稿失败</p>
+                          <p className="mt-1 break-words">{transcriptError}</p>
+                        </div>
+                      ) : !readingSource?.video ? (
+                        <div
+                          data-testid="reading-transcript-empty"
+                          className="rounded-lg border border-dashed border-neutral-200 p-8 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500"
+                        >
+                          该来源未关联视频信息，暂无逐字稿。
+                        </div>
+                      ) : !transcript || transcript.cues.length === 0 ? (
+                        <div
+                          data-testid="reading-transcript-empty"
+                          className="rounded-lg border border-dashed border-neutral-200 p-8 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500"
+                        >
+                          暂无逐字稿内容。可在侧边栏获取字幕或建立语音识别。
+                        </div>
+                      ) : (
+                        <div data-testid="reading-transcript-content" className="space-y-2">
+                          <div className="flex items-center justify-between pb-2 border-b border-neutral-100 dark:border-neutral-800 text-[11px] text-neutral-400">
+                            <span>共 {transcript.cues.length} 条字幕</span>
+                            <span>语言: {transcript.lang || '原始'}</span>
+                          </div>
+                          <div data-testid="reading-transcript-cues" className="space-y-1.5">
+                            {transcript.cues.map((cue, idx) => (
+                              <div
+                                key={cue.idx ?? idx}
+                                data-testid={`reading-transcript-cue-${cue.idx ?? idx}`}
+                                className="flex items-start gap-3 rounded-md p-2 hover:bg-neutral-50 dark:hover:bg-neutral-850 transition-colors"
+                              >
+                                <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400 shrink-0 select-none pt-0.5">
+                                  {formatTimestamp(cue.fromMs)}
+                                </span>
+                                <p className="text-xs leading-relaxed text-neutral-800 dark:text-neutral-200 break-words flex-1">
+                                  {cue.content}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    data-testid="reading-knowledge-panel"
+                    className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3"
+                  >
+                    <div data-testid="reading-panel-knowledge">
+                      <ProjectKnowledgeExplorer explorer={explorer} embedded={true} />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Right Chat Pane */}
+              <div className="flex flex-1 min-h-0 flex-col overflow-hidden p-4 md:p-6 space-y-4" data-testid="reading-chat-pane">
+                {/* Context Pills Bar */}
+                <div className="flex flex-wrap items-center gap-1.5" data-testid="conversation-context-pills">
+                  <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
+                    知识项目范围:
+                  </span>
+                  {scopedProjectNames.length > 0 ? (
+                    scopedProjectNames.map((name, idx) => (
+                      <ContextPill
+                        key={idx}
+                        label={name}
+                        tone="primary"
+                        icon={<FolderIcon className="h-3 w-3" />}
+                      />
+                    ))
+                  ) : (
+                    <span className="text-xs text-amber-600 dark:text-amber-400">
+                      未关联知识项目（对话已停用）
+                    </span>
+                  )}
+                </div>
+
+                {/* Chat Area */}
+                {activeChatConversation ? (
+                  <div className="flex flex-1 min-h-0 flex-col">
+                    <WorkspaceConversationChat conversation={activeChatConversation} chat={chat} />
+                  </div>
+                ) : (
+                  <div className="flex flex-1 flex-col items-center justify-center p-6 text-center space-y-3">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-purple-50 text-purple-600 dark:bg-purple-950/60 dark:text-purple-400">
+                      <MessageSquareIcon className="h-6 w-6" />
+                    </div>
+                    <p className="text-xs text-neutral-500">该项目暂无关联会话，可在此新建会话进行提问</p>
+                    {selectedProject && (
+                      <button
+                        type="button"
+                        data-testid="reading-start-chat-btn"
+                        disabled={isCreatingConv}
+                        onClick={() => void handleCreateProjectConversation(selectedProject)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-blue-700 disabled:opacity-50"
+                      >
+                        <PlusIcon className="h-3.5 w-3.5" />
+                        <span>{isCreatingConv ? '正在创建…' : '开始对话'}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : selectedProject ? (
+            /* Project Draft State (IA §5.2 rule 4) */
+            <div
+              className="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden p-6 md:p-8"
+              data-testid="project-detail"
+            >
+              <div className="mx-auto flex w-full max-w-2xl max-h-full flex-1 min-h-0 flex-col items-center justify-center p-2 text-center">
+                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
+                  <FolderIcon className="h-7 w-7" />
+                </div>
+                <h2 className="mt-4 text-xl font-bold text-neutral-900 dark:text-neutral-100">
+                  {selectedProject.name}
+                </h2>
+                <div className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+                  {selectedProject.description || '暂无项目描述'}
+                </div>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  <span className="rounded-full bg-neutral-100 px-2.5 py-1 text-xs font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
+                    {currentSources.length} 个来源视频
+                  </span>
+                  <ProjectKnowledgeSummaryLine
+                    summary={knowledge.state?.summary ?? null}
+                    error={knowledge.error ?? null}
+                  />
+                </div>
+
+                {projectConversations.length > 0 && (
+                  <div className="mt-5 w-full rounded-xl border border-neutral-200/70 bg-neutral-50/50 p-3 text-left text-xs dark:border-neutral-800 dark:bg-neutral-850/40">
+                    <div className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
+                      最近关联会话
+                    </div>
+                    <div className="mt-1 font-medium text-neutral-800 dark:text-neutral-200">
+                      {projectConversations[0]?.title || '未命名会话'}
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-6 flex flex-col items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="create-project-conversation-btn"
+                    disabled={isCreatingConv}
+                    onClick={() => void handleCreateProjectConversation(selectedProject)}
+                    className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <PlusIcon className="h-4 w-4" />
+                    <span>{isCreatingConv ? '正在创建…' : '开始对话'}</span>
+                  </button>
+                  {createConvError && (
+                    <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                      {createConvError}
+                    </p>
+                  )}
+                  {projectActionError && (
+                    <div
+                      role="alert"
+                      data-testid="project-action-error"
+                      className="mt-2 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                    >
+                      <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
+                      <span>{projectActionError}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
           ) : selectedConversation ? (
-            <ConversationDetail
-              key={selectedConversation.id}
-              conversation={selectedConversation}
-              allProjects={projects.projects}
-              onOpenScopeDrawer={() => setShowScopeDrawer(true)}
-              actionError={conversationActionError}
-              onRename={(title) => handleRenameConversation(selectedConversation.id, title)}
-              onDelete={() => handleDeleteConversation(selectedConversation.id)}
-              onExport={() => handleExportConversation(selectedConversation)}
-            />
+            /* Conversation Chat View (IA §5.2 rule 1, 6) */
+            <div
+              className="flex flex-1 min-h-0 flex-col overflow-hidden p-6 md:p-8 space-y-4"
+              data-testid="conversation-detail"
+            >
+              {/* Header */}
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <span className="rounded-md bg-purple-100 p-1.5 text-purple-600 dark:bg-purple-950/60 dark:text-purple-400">
+                    <MessageSquareIcon className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    {renamingConversation ? (
+                      <form
+                        data-testid="rename-conversation-form"
+                        className="flex items-center gap-2"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void submitConversationRename();
+                        }}
+                      >
+                        <input
+                          type="text"
+                          id="rename-conversation-input"
+                          name="conversation-title"
+                          data-testid="rename-conversation-input"
+                          value={conversationTitleDraft}
+                          disabled={savingConversationTitle}
+                          onChange={(e) => setConversationTitleDraft(e.target.value)}
+                          className="min-w-0 flex-1 rounded-md border border-blue-400 bg-white px-2 py-1 text-sm text-neutral-900 outline-none dark:bg-neutral-800 dark:text-neutral-100"
+                        />
+                        <button
+                          type="submit"
+                          data-testid="rename-conversation-submit"
+                          disabled={savingConversationTitle || !conversationTitleDraft.trim()}
+                          className="rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                        >
+                          保存
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingConversationTitle}
+                          onClick={() => setRenamingConversation(false)}
+                          className="rounded px-2 py-1 text-xs text-neutral-500 hover:bg-neutral-200/60 dark:hover:bg-neutral-700/60"
+                        >
+                          取消
+                        </button>
+                      </form>
+                    ) : (
+                      <h2 className="truncate text-lg font-bold text-neutral-900 dark:text-neutral-100">
+                        {selectedConversation.title || '未命名会话'}
+                      </h2>
+                    )}
+                  </div>
+                </div>
+
+                {/* Title Actions */}
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="rename-conversation-btn"
+                    onClick={() => {
+                      setConversationTitleDraft(selectedConversation.title);
+                      setRenamingConversation(true);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-600 transition hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                  >
+                    <EditIcon className="h-3.5 w-3.5" />
+                    <span>重命名</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="export-conversation-btn"
+                    onClick={() => void handleExportConversation(selectedConversation)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-600 transition hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                  >
+                    <DownloadIcon className="h-3.5 w-3.5" />
+                    <span>导出 Markdown</span>
+                  </button>
+                  <ConfirmAction
+                    testId="delete-conversation-btn"
+                    label="删除"
+                    icon={<TrashIcon className="h-3.5 w-3.5" />}
+                    message={`删除会话「${selectedConversation.title || '未命名会话'}」及其全部消息？`}
+                    onConfirm={() => handleDeleteConversation(selectedConversation.id)}
+                  />
+                </div>
+              </div>
+
+              {conversationActionError && (
+                <div
+                  role="alert"
+                  data-testid="conversation-action-error"
+                  className="flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                >
+                  <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
+                  <span>{conversationActionError}</span>
+                </div>
+              )}
+
+              {/* Context Pills Bar */}
+              <div className="flex flex-wrap items-center gap-1.5" data-testid="conversation-context-pills">
+                <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
+                  知识项目范围:
+                </span>
+                {scopedProjectNames.length > 0 ? (
+                  scopedProjectNames.map((name, idx) => (
+                    <ContextPill
+                      key={idx}
+                      label={name}
+                      tone="primary"
+                      icon={<FolderIcon className="h-3 w-3" />}
+                    />
+                  ))
+                ) : (
+                  <span className="text-xs text-amber-600 dark:text-amber-400">
+                    未关联知识项目（对话已停用）
+                  </span>
+                )}
+              </div>
+
+              {/* Chat Area - flex-1 min-h-0 */}
+              <div className="flex flex-1 min-h-0 flex-col">
+                <WorkspaceConversationChat conversation={selectedConversation} chat={chat} />
+              </div>
+            </div>
           ) : (
             <EmptyDetailPlaceholder
               hasProjects={projects.projects.length > 0}
@@ -922,15 +1944,52 @@ export function Workspace() {
             />
           )}
         </main>
-      </div>
 
-      <ConversationProjectScopeDrawer
-        isOpen={showScopeDrawer}
-        onClose={() => setShowScopeDrawer(false)}
-        activeConversation={selectedConversation}
-        saveHistory={conversations.saveHistory}
-        setProjectIds={conversations.setProjectIds}
-      />
+        {/* Right Column (ContextRail) */}
+        <ContextRail
+          projects={projects.projects}
+          loadingProjects={projects.loading}
+          selectedConversation={activeChatConversation}
+          focusedProjectId={effectiveProjectId}
+          onSelectFocusedProject={(id) => setUserFocusedProjectId(id)}
+          sources={currentSources}
+          loadingSources={loadingSources}
+          sourcesError={sourcesError}
+          onRefreshSources={() => {
+            if (effectiveProjectId) {
+              void loadProjectSources(effectiveProjectId);
+              void knowledge.refresh();
+              void importJob.refresh();
+            }
+          }}
+          knowledge={knowledge}
+          importJob={importJob}
+          isStreaming={chat.streaming}
+          onToggleProjectScope={handleToggleProjectScope}
+          scopeActionError={scopeActionError}
+          onUpdateProject={handleUpdateProject}
+          onDeleteProject={handleDeleteProject}
+          onRemoveSource={(sourceId) => {
+            if (effectiveProjectId) {
+              return handleRemoveSource(effectiveProjectId, sourceId);
+            }
+          }}
+          selectedSourceId={activeSelectedSourceId}
+          onSelectSource={(sourceId) => {
+            if (effectiveProjectId) {
+              setSelectedSource({ projectId: effectiveProjectId, sourceId });
+              navigate({ type: 'source', projectId: effectiveProjectId, sourceId });
+            }
+          }}
+          onCreateProject={() => {
+            setProjectFormError(null);
+            setProjectFormOpen(true);
+          }}
+          projectActionError={projectActionError}
+          collapsed={isRightRailCollapsed}
+          onToggleCollapse={handleToggleRightRail}
+        />
+      </div>
     </div>
   );
 }
@@ -973,6 +2032,8 @@ function ProjectForm({
     >
       <input
         type="text"
+        id={`${testId}-name`}
+        name="project-name"
         data-testid={`${testId}-name`}
         placeholder="项目名称"
         value={name}
@@ -982,6 +2043,8 @@ function ProjectForm({
       />
       <input
         type="text"
+        id={`${testId}-description`}
+        name="project-description"
         data-testid={`${testId}-description`}
         placeholder="项目描述（选填）"
         value={description}
@@ -1013,554 +2076,6 @@ function ProjectForm({
         </button>
       </div>
     </form>
-  );
-}
-
-function ProjectDetail({
-  project,
-  sources,
-  loadingSources,
-  sourcesError,
-  onRefreshSources,
-  onCreateConversation,
-  isCreatingConv,
-  createConvError,
-  actionError,
-  onUpdateProject,
-  onDeleteProject,
-  onRemoveSource,
-  knowledge,
-  importJob,
-  pendingBrowse,
-  onPendingBrowseConsumed,
-}: {
-  project: Project;
-  sources: Source[];
-  loadingSources: boolean;
-  sourcesError: string | null;
-  onRefreshSources: () => void;
-  onCreateConversation: () => void;
-  isCreatingConv: boolean;
-  createConvError: string | null;
-  actionError: string | null;
-  onUpdateProject: (name: string, description: string) => Promise<boolean>;
-  onDeleteProject: () => Promise<void>;
-  onRemoveSource: (sourceId: string) => Promise<void>;
-  knowledge: ReturnType<typeof useProjectKnowledgeStatus>;
-  importJob: ReturnType<typeof useProjectImportJob>;
-  /** A Source to open in the explorer, requested by a Workspace search result. */
-  pendingBrowse?: { sourceId: string; title: string; nonce: number } | null;
-  onPendingBrowseConsumed?: () => void;
-}) {
-  const [editing, setEditing] = useState(false);
-  const explorer = useProjectKnowledgeExplorer(project.id);
-
-  // The chunk read below is scoped to this Project by the worker, so a Source
-  // that left the Project in the meantime shows the not-found error.
-  useEffect(() => {
-    if (!pendingBrowse) return;
-    void explorer.openSource(pendingBrowse.sourceId, pendingBrowse.title);
-    onPendingBrowseConsumed?.();
-  }, [pendingBrowse?.nonce]);
-  const [saving, setSaving] = useState(false);
-
-  return (
-    <div className="max-w-4xl space-y-6" data-testid="project-detail">
-      {/* Project Header */}
-      <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/50 p-5 dark:border-neutral-800 dark:bg-neutral-800/40">
-        {editing ? (
-          <ProjectForm
-            testId="edit-project-form"
-            submitLabel="保存"
-            initialName={project.name}
-            initialDescription={project.description ?? ''}
-            pending={saving}
-            error={actionError}
-            onSubmit={async (name, description) => {
-              setSaving(true);
-              const ok = await onUpdateProject(name, description);
-              setSaving(false);
-              if (ok) setEditing(false);
-              return ok;
-            }}
-            onCancel={() => setEditing(false)}
-          />
-        ) : (
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="rounded-md bg-blue-100 p-1.5 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
-                <FolderIcon className="h-5 w-5" />
-              </span>
-              <h2 className="truncate text-lg font-bold text-neutral-900 dark:text-neutral-100">
-                {project.name}
-              </h2>
-            </div>
-            {project.description ? (
-              <p className="mt-2 text-xs text-neutral-600 dark:text-neutral-400">
-                {project.description}
-              </p>
-            ) : (
-              <p className="mt-2 text-xs italic text-neutral-400 dark:text-neutral-500">
-                暂无项目描述
-              </p>
-            )}
-            <div className="mt-3">
-              <ProjectKnowledgeSummaryLine
-                summary={knowledge.state?.summary ?? null}
-                error={knowledge.error}
-              />
-            </div>
-            <div className="mt-3 flex flex-wrap items-center gap-4 text-[11px] text-neutral-400 dark:text-neutral-500">
-              <span className="font-mono">ID: {project.id}</span>
-              <span>创建时间: {formatDate(project.createdAt)}</span>
-              <span>更新时间: {formatDate(project.updatedAt)}</span>
-            </div>
-          </div>
-
-          {/* Project Action Button */}
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-            <button
-              type="button"
-              data-testid="edit-project-btn"
-              onClick={() => setEditing(true)}
-              className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-600 transition hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
-            >
-              <EditIcon className="h-3.5 w-3.5" />
-              <span>编辑</span>
-            </button>
-            <ConfirmAction
-              testId="delete-project-btn"
-              label="删除项目"
-              icon={<TrashIcon className="h-3.5 w-3.5" />}
-              message={`删除「${project.name}」？来源的项目归属会被移除，仅属于此项目的知识会被清理，会话保留但不再关联此项目。`}
-              onConfirm={onDeleteProject}
-            />
-            <button
-              type="button"
-              data-testid="create-project-conversation-btn"
-              onClick={onCreateConversation}
-              disabled={isCreatingConv}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white shadow-xs transition-all hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500"
-              title="为此知识库项目新建一个专有会话"
-            >
-              <PlusIcon className="h-4 w-4" />
-              <span>{isCreatingConv ? '正在创建会话…' : '新建项目会话'}</span>
-            </button>
-          </div>
-        </div>
-        )}
-
-        {actionError && !editing && (
-          <div
-            role="alert"
-            data-testid="project-action-error"
-            className="mt-3 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
-          >
-            <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
-            <span>{actionError}</span>
-          </div>
-        )}
-
-        {createConvError && (
-          <div
-            role="alert"
-            className="mt-3 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
-          >
-            <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
-            <span>{createConvError}</span>
-          </div>
-        )}
-      </div>
-
-      <ProjectKnowledgeExplorer explorer={explorer} />
-
-      <ProjectImportJobPanel
-        job={importJob.job}
-        busy={importJob.busy}
-        actionError={importJob.actionError}
-        onCancel={() => void importJob.cancel()}
-        onRetry={() => void importJob.retry()}
-      />
-
-      {/* Sources List Section */}
-      <div className="space-y-3" data-testid="project-sources-section">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <VideoIcon className="h-4 w-4 text-neutral-500 dark:text-neutral-400" />
-            <h3 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">
-              关联来源视频
-            </h3>
-            <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
-              {sources.length}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onRefreshSources}
-            disabled={loadingSources}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-neutral-500 transition hover:bg-neutral-100 hover:text-neutral-700 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-            title="刷新来源列表"
-          >
-            <RefreshIcon className={`h-3.5 w-3.5 ${loadingSources ? 'animate-spin' : ''}`} />
-            <span>刷新</span>
-          </button>
-        </div>
-
-        {sourcesError && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
-          >
-            <AlertCircleIcon className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />
-            <div>
-              <p className="font-semibold">加载来源失败</p>
-              <p className="mt-0.5 break-words">{sourcesError}</p>
-            </div>
-          </div>
-        )}
-
-        {loadingSources && sources.length === 0 ? (
-          <div className="rounded-xl border border-neutral-200/80 p-8 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500">
-            正在读取该项目的知识来源…
-          </div>
-        ) : sources.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-neutral-200/80 p-8 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500">
-            <VideoIcon className="mx-auto mb-2 h-8 w-8 text-neutral-300 dark:text-neutral-600" />
-            <p className="font-medium text-neutral-600 dark:text-neutral-400">暂无关联的来源视频</p>
-            <p className="mt-1 text-[11px]">可在侧边栏中将当前浏览的视频加入此项目。</p>
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {sources.map((source) => (
-              <div
-                key={source.id}
-                data-testid={`source-item-${source.id}`}
-                className="flex flex-col gap-2 rounded-xl border border-neutral-200/70 bg-neutral-50/40 p-3.5 transition hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-800/30 dark:hover:border-neutral-700 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center gap-1.5">
-                    {source.url ? (
-                      <a
-                        href={source.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        data-testid="source-url-link"
-                        className="group inline-flex min-w-0 items-center gap-1 text-xs font-semibold text-neutral-800 hover:text-blue-600 dark:text-neutral-200 dark:hover:text-blue-400"
-                        title={source.title || source.url}
-                      >
-                        <span className="truncate underline-offset-2 group-hover:underline">
-                          {source.title || source.url}
-                        </span>
-                        <ExternalLinkIcon className="h-3 w-3 shrink-0 opacity-60 transition-opacity group-hover:opacity-100" />
-                      </a>
-                    ) : (
-                      <span className="truncate text-xs font-semibold text-neutral-800 dark:text-neutral-200">
-                        {source.title || '未知来源'}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2.5 font-mono text-[11px] text-neutral-400 dark:text-neutral-500">
-                    <span className="truncate">{source.canonicalKey}</span>
-                    {source.video && (
-                      <span className="rounded bg-neutral-200/60 px-1 py-0.2 text-[10px] text-neutral-600 dark:bg-neutral-700/60 dark:text-neutral-300">
-                        {source.video.tid} : {source.video.vid}
-                      </span>
-                    )}
-                  </div>
-                  <SourceKnowledgeStatusView
-                    sourceId={source.id}
-                    status={knowledge.state?.byId[source.id]}
-                    retryPending={knowledge.pendingRetries.has(source.id)}
-                    retryError={knowledge.retryErrors[source.id]}
-                    onRetry={() => void knowledge.retry(source.id)}
-                  />
-                </div>
-
-                <div className="flex shrink-0 flex-wrap items-center gap-2 text-right text-[11px] text-neutral-400 dark:text-neutral-500 sm:flex-col sm:items-end sm:gap-1">
-                  <span className="inline-flex items-center gap-1">
-                    <ClockIcon className="h-3 w-3" />
-                    <span>{formatDate(source.createdAt)}</span>
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    {knowledge.state?.byId[source.id]?.readiness === 'ready' && (
-                      <button
-                        type="button"
-                        data-testid={`browse-source-knowledge-${source.id}`}
-                        onClick={() => void explorer.openSource(source.id, source.title || source.url)}
-                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-neutral-500 transition hover:bg-neutral-100 hover:text-blue-600 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-blue-400"
-                      >
-                        <span>查看知识</span>
-                      </button>
-                    )}
-                    {source.url && (
-                      <a
-                        href={source.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        data-testid={`open-source-${source.id}`}
-                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-neutral-500 transition hover:bg-neutral-100 hover:text-blue-600 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-blue-400"
-                      >
-                        <ExternalLinkIcon className="h-3 w-3" />
-                        <span>打开原视频</span>
-                      </a>
-                    )}
-                    <ConfirmAction
-                      testId={`remove-source-${source.id}`}
-                      label="移除"
-                      message="仅从当前项目移除；其他项目中的同一来源与知识不受影响。"
-                      confirmLabel="确认移除"
-                      onConfirm={async () => {
-                        await onRemoveSource(source.id);
-                        // Results read before the removal may include this Source.
-                        if (explorer.browse.sourceId === source.id) explorer.closeSource();
-                        if (explorer.search.query) void explorer.runSearch(explorer.search.query);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-neutral-500 transition hover:bg-red-50 hover:text-red-600 dark:text-neutral-400 dark:hover:bg-red-950/40 dark:hover:text-red-300"
-                    />
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/* ----------------------------------------------------------------- Conversation Detail */
-
-function ConversationDetail({
-  conversation,
-  allProjects,
-  onOpenScopeDrawer,
-  actionError,
-  onRename,
-  onDelete,
-  onExport,
-}: {
-  conversation: Conversation;
-  allProjects: Project[];
-  onOpenScopeDrawer: () => void;
-  actionError: string | null;
-  onRename: (title: string) => Promise<boolean>;
-  onDelete: () => Promise<void>;
-  onExport: () => Promise<void>;
-}) {
-  const [renaming, setRenaming] = useState(false);
-  const [titleDraft, setTitleDraft] = useState('');
-  const [savingTitle, setSavingTitle] = useState(false);
-  // A project removed from the durable list no longer resolves to a name; it
-  // is dropped rather than rendered as a raw id.
-  const scopedProjectNames = conversation.projectIds
-    .map((pid) => allProjects.find((p) => p.id === pid)?.name ?? (allProjects.length ? null : pid))
-    .filter((name): name is string => Boolean(name));
-
-  const submitRename = async () => {
-    if (savingTitle) return;
-    setSavingTitle(true);
-    const ok = await onRename(titleDraft);
-    setSavingTitle(false);
-    if (ok) setRenaming(false);
-  };
-
-  return (
-    <div className="max-w-4xl space-y-6" data-testid="conversation-detail">
-      {/* Header */}
-      <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/50 p-5 dark:border-neutral-800 dark:bg-neutral-800/40">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
-            <span className="rounded-md bg-purple-100 p-1.5 text-purple-600 dark:bg-purple-950/60 dark:text-purple-400">
-              <MessageSquareIcon className="h-5 w-5" />
-            </span>
-            <div className="min-w-0 flex-1">
-              {renaming ? (
-                <form
-                  data-testid="rename-conversation-form"
-                  className="flex items-center gap-2"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void submitRename();
-                  }}
-                >
-                  <input
-                    type="text"
-                    data-testid="rename-conversation-input"
-                    value={titleDraft}
-                    disabled={savingTitle}
-                    onChange={(e) => setTitleDraft(e.target.value)}
-                    className="min-w-0 flex-1 rounded-md border border-blue-400 bg-white px-2 py-1 text-sm text-neutral-900 outline-none dark:bg-neutral-800 dark:text-neutral-100"
-                  />
-                  <button
-                    type="submit"
-                    data-testid="rename-conversation-submit"
-                    disabled={savingTitle || !titleDraft.trim()}
-                    className="rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-                  >
-                    保存
-                  </button>
-                  <button
-                    type="button"
-                    disabled={savingTitle}
-                    onClick={() => setRenaming(false)}
-                    className="rounded px-2 py-1 text-xs text-neutral-500 hover:bg-neutral-200/60 dark:hover:bg-neutral-700/60"
-                  >
-                    取消
-                  </button>
-                </form>
-              ) : (
-                <h2 className="truncate text-lg font-bold text-neutral-900 dark:text-neutral-100">
-                  {conversation.title || '未命名会话'}
-                </h2>
-              )}
-              <div className="mt-1 font-mono text-xs text-neutral-400 dark:text-neutral-500">
-                ID: {conversation.id}
-              </div>
-            </div>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-            <button
-              type="button"
-              data-testid="rename-conversation-btn"
-              onClick={() => {
-                setTitleDraft(conversation.title);
-                setRenaming(true);
-              }}
-              className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-600 transition hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
-            >
-              <EditIcon className="h-3.5 w-3.5" />
-              <span>重命名</span>
-            </button>
-            <button
-              type="button"
-              data-testid="export-conversation-btn"
-              onClick={() => void onExport()}
-              className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-600 transition hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
-            >
-              <DownloadIcon className="h-3.5 w-3.5" />
-              <span>导出 Markdown</span>
-            </button>
-            <ConfirmAction
-              testId="delete-conversation-btn"
-              label="删除"
-              icon={<TrashIcon className="h-3.5 w-3.5" />}
-              message={`删除会话「${conversation.title || '未命名会话'}」及其全部消息？`}
-              onConfirm={onDelete}
-            />
-          <button
-            type="button"
-            data-testid="edit-conversation-scope-btn"
-            onClick={onOpenScopeDrawer}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 shadow-xs transition hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
-            title="修改该会话关联的知识库项目"
-          >
-            <FolderIcon className="h-3.5 w-3.5 text-neutral-500 dark:text-neutral-400" />
-            <span>编辑知识范围</span>
-          </button>
-          </div>
-        </div>
-        {actionError && (
-          <div
-            role="alert"
-            data-testid="conversation-action-error"
-            className="mt-3 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
-          >
-            <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
-            <span>{actionError}</span>
-          </div>
-        )}
-      </div>
-
-      {/* Metadata Grid */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div className="rounded-xl border border-neutral-200/70 p-4 dark:border-neutral-800">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
-              知识项目范围
-            </span>
-            <span className="rounded-full bg-neutral-100 px-1.5 py-0.2 text-[10px] font-medium text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
-              {conversation.projectIds.length} 个项目
-            </span>
-          </div>
-          <div className="mt-2">
-            {scopedProjectNames.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5">
-                {scopedProjectNames.map((name, idx) => (
-                  <span
-                    key={idx}
-                    className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
-                  >
-                    <FolderIcon className="h-3 w-3" />
-                    <span>{name}</span>
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <span className="text-xs text-amber-600 dark:text-amber-400">
-                未关联知识项目（对话已停用）
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-neutral-200/70 p-4 dark:border-neutral-800">
-          <div className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
-            关联视频
-          </div>
-          <div className="mt-2 text-xs font-mono text-neutral-700 dark:text-neutral-300">
-            {conversation.video ? (
-              <span className="inline-flex items-center gap-1.5 rounded-md bg-neutral-100 px-2 py-0.5 dark:bg-neutral-800">
-                <VideoIcon className="h-3.5 w-3.5 text-neutral-500" />
-                <span>
-                  {conversation.video.tid}:{conversation.video.vid}
-                </span>
-              </span>
-            ) : (
-              <span className="text-neutral-500 dark:text-neutral-400">无视频关联 (独立项目会话)</span>
-            )}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-neutral-200/70 p-4 dark:border-neutral-800">
-          <div className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
-            会话状态
-          </div>
-          <div className="mt-2 flex items-center gap-2">
-            <span
-              className={`inline-block h-2 w-2 rounded-full ${
-                conversation.status === 'active' ? 'bg-emerald-500' : 'bg-neutral-400'
-              }`}
-            />
-            <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
-              {conversation.status === 'active'
-                ? '活跃'
-                : conversation.status === 'archived'
-                  ? '已归档'
-                  : '已删除'}
-            </span>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-neutral-200/70 p-4 dark:border-neutral-800">
-          <div className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
-            时间记录
-          </div>
-          <div className="mt-2 space-y-0.5 text-xs text-neutral-600 dark:text-neutral-400">
-            <div>创建: {formatDate(conversation.createdAt)}</div>
-            <div>最近更新: {formatDate(conversation.updatedAt)}</div>
-          </div>
-        </div>
-      </div>
-
-      {/* Workspace No-Video Chat */}
-      <div className="space-y-2">
-        <h3 className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
-          项目知识对话
-        </h3>
-        <WorkspaceConversationChat conversation={conversation} />
-      </div>
-    </div>
   );
 }
 

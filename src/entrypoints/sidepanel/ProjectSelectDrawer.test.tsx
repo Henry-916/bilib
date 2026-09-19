@@ -105,6 +105,7 @@ function createMockProjectState(overrides: Partial<UseProjectsResult> = {}): Use
     loadingProjects: false,
     loadingMemberships: false,
     loading: false,
+    hasLoadedProjects: true,
     actionLoadingProjectId: null,
     isCreating: false,
     error: null,

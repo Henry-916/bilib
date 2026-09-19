@@ -161,10 +161,28 @@ describe('Workspace Entrypoint Component', () => {
   let ports: FakePort[] = [];
   let deterministicUuidCounter = 0;
 
-  beforeEach(() => {
+    beforeEach(() => {
     nextCreatedConvId = 100;
     ports = [];
     deterministicUuidCounter = 0;
+
+    mockProjects.length = 0;
+    mockProjects.push(
+      {
+        id: 'p-1',
+        name: '全栈架构演进',
+        description: '微服务与分布式系统设计',
+        createdAt: 10000,
+        updatedAt: 10000,
+      },
+      {
+        id: 'p-2',
+        name: '大语言模型实战',
+        description: 'Agent 与知识库开发',
+        createdAt: 20000,
+        updatedAt: 20000,
+      },
+    );
 
     mockConversations = [
       {
@@ -207,7 +225,19 @@ describe('Workspace Entrypoint Component', () => {
         case 'GET_SETTINGS':
           return { theme: 'light' };
         case 'GET_PROJECTS':
-          return mockProjects;
+          return [...mockProjects];
+        case 'CREATE_PROJECT': {
+          const id = `p-created-${++deterministicUuidCounter}`;
+          const newProj: Project = {
+            id,
+            name: typeof message.name === 'string' ? message.name : '新项目',
+            description: typeof message.description === 'string' ? message.description : '',
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          };
+          mockProjects.push(newProj);
+          return newProj;
+        }
         case 'GET_CONVERSATIONS':
           return mockConversations;
         case 'GET_CONVERSATION_MESSAGES':
@@ -259,20 +289,86 @@ describe('Workspace Entrypoint Component', () => {
           mockConversations = mockConversations.map((c) => (c.id === targetId ? updated : c));
           return updated;
         }
+        case 'DELETE_PROJECT':
+          return { ok: true };
+        case 'DELETE_CONVERSATION':
+          mockConversations = mockConversations.filter((c) => c.id !== message.conversationId);
+          return { ok: true };
         default:
           return null;
       }
     });
 
+    let currentHash = '#/';
+    let hashChangeListeners: (() => void)[] = [];
+    let popStateListeners: (() => void)[] = [];
+    const fakeLocation = {
+      get hash() {
+        return currentHash;
+      },
+      set hash(val: string) {
+        currentHash = val.startsWith('#') ? val : '#' + val;
+        for (const l of [...hashChangeListeners]) l();
+      },
+      get href() {
+        return `http://localhost/workspace.html${currentHash}`;
+      },
+      set href(val: string) {
+        try {
+          const u = new URL(val);
+          currentHash = u.hash;
+        } catch {
+          currentHash = val;
+        }
+        for (const l of [...hashChangeListeners]) l();
+      },
+      replace: vi.fn((val: string) => {
+        currentHash = val.startsWith('#') ? val : '#' + val;
+      }),
+    };
+
     vi.stubGlobal('crypto', {
       randomUUID: vi.fn(() => `test-uuid-${++deterministicUuidCounter}`),
     });
     vi.stubGlobal('window', {
+      location: fakeLocation,
+      history: {
+        replaceState: vi.fn((_state: unknown, _title: string, url: string) => {
+          try {
+            const u = new URL(url);
+            currentHash = u.hash;
+          } catch {
+            currentHash = url;
+          }
+        }),
+        pushState: vi.fn((_state: unknown, _title: string, url: string) => {
+          try {
+            const u = new URL(url);
+            currentHash = u.hash;
+          } catch {
+            currentHash = url;
+          }
+        }),
+      },
+      addEventListener: vi.fn((event: string, listener: () => void) => {
+        if (event === 'hashchange') {
+          hashChangeListeners.push(listener);
+        } else if (event === 'popstate') {
+          popStateListeners.push(listener);
+        }
+      }),
+      removeEventListener: vi.fn((event: string, listener: () => void) => {
+        if (event === 'hashchange') {
+          hashChangeListeners = hashChangeListeners.filter((l) => l !== listener);
+        } else if (event === 'popstate') {
+          popStateListeners = popStateListeners.filter((l) => l !== listener);
+        }
+      }),
       matchMedia: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
       setTimeout,
       clearTimeout,
       innerHeight: 900,
-      innerWidth: 1200,
+      innerWidth: 1440,
     });
     vi.stubGlobal('document', {
       documentElement: { classList: { toggle: vi.fn() }, setAttribute: vi.fn() },
@@ -331,13 +427,13 @@ describe('Workspace Entrypoint Component', () => {
     const p1Item = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' });
     expect(p1Item).toBeDefined();
 
-    // Verify conversation items in nav
-    const c1Item = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
-    expect(c1Item).toBeDefined();
+    // Verify conversation items in nav (both under project projection and in root section)
+    expect(projectsSection.findByProps({ 'data-testid': 'conversation-nav-item-c-1' })).toBeDefined();
+    expect(convSection.findByProps({ 'data-testid': 'conversation-nav-item-c-1' })).toBeDefined();
 
-    // Initially nothing selected -> empty detail placeholder
-    const placeholder = renderer.root.findByProps({ 'data-testid': 'empty-detail-placeholder' });
-    expect(placeholder).toBeDefined();
+    // Initially nothing selected -> home dashboard
+    const home = renderer.root.findByProps({ 'data-testid': 'workspace-home' });
+    expect(home).toBeDefined();
   });
 
   it('nav selection: clicking a project shows project detail and triggers source loading', async () => {
@@ -384,7 +480,7 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     // Click on Conversation 1
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
@@ -414,7 +510,7 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     // Select C1
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
@@ -524,7 +620,7 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     // 1. Select C1 (history load fails)
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
@@ -581,33 +677,26 @@ describe('Workspace Entrypoint Component', () => {
 
   /* ------------------------------------------------ P5B: Multi Project Scope Update */
 
-  it('multi project scope update: drawer updates scope to multiple projects and UI reflects them', async () => {
+  it('multi project scope update: rail updates scope to multiple projects and UI reflects them', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<Workspace />);
     });
 
     // Select C1
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
 
-    // Open scope drawer via "编辑知识范围" button
-    const editScopeBtn = renderer.root.findByProps({ 'data-testid': 'edit-conversation-scope-btn' });
-    expect(editScopeBtn).toBeDefined();
-
-    await act(async () => {
-      editScopeBtn.props.onClick();
-    });
-
-    // In the drawer, find button to join '大语言模型实战' (p-2)
-    const joinP2Btn = renderer.root.findByProps({ 'aria-label': '加入 大语言模型实战' });
-    expect(joinP2Btn).toBeDefined();
+    // In ContextRail, find checkbox to join '大语言模型实战' (p-2)
+    const p2Checkbox = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' });
+    expect(p2Checkbox).toBeDefined();
+    expect(p2Checkbox.props.checked).toBe(false);
 
     // Click to add p-2 to scope
     await act(async () => {
-      joinP2Btn.props.onClick();
+      p2Checkbox.props.onChange({ target: { checked: true } });
     });
 
     // Verify UPDATE_CONVERSATION was called with exact patch projectIds: ['p-1', 'p-2']
@@ -618,12 +707,6 @@ describe('Workspace Entrypoint Component', () => {
         patch: { projectIds: ['p-1', 'p-2'] },
       }),
     );
-
-    // Close drawer
-    const closeBtn = renderer.root.findByProps({ 'aria-label': '关闭' });
-    await act(async () => {
-      closeBtn.props.onClick();
-    });
 
     // Assert conversation detail reflects both project associations
     const detail = renderer.root.findByProps({ 'data-testid': 'conversation-detail' });
@@ -640,7 +723,7 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     // 1. Select C1
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
@@ -739,7 +822,7 @@ describe('Workspace Entrypoint Component', () => {
     // Assert prompt is rendered
     const prompt = renderer.root.findByProps({ 'data-testid': 'chat-scope-prompt' });
     expect(prompt.children).toContain(
-      '当前会话尚未关联知识库项目，请先在上方点击「编辑知识范围」选择至少一个项目以开始对话。',
+      '当前会话尚未关联知识库项目，请在右侧勾选至少一个项目以开始对话。',
     );
 
     // Assert textarea is disabled
@@ -771,7 +854,7 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     // Select C1
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
@@ -803,24 +886,64 @@ describe('Workspace Entrypoint Component', () => {
       });
     });
 
-    // Open drawer and alter scope (simulating scope revocation)
-    const editScopeBtn = renderer.root.findByProps({ 'data-testid': 'edit-conversation-scope-btn' });
+    // While streaming, verify scope checkbox constraints in ContextRail
+    const p1Checkbox = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-1' });
+    expect(p1Checkbox).toBeDefined();
+    expect(p1Checkbox.props.checked).toBe(true);
+    // Already-checked project is disabled during streaming
+    expect(p1Checkbox.props.disabled).toBe(true);
+    // Exact Chinese tooltip requirement
+    expect(p1Checkbox.props.title).toBe('回答生成中，无法移除知识范围');
+
+    // Attempting to uncheck is blocked
+    sendMock.mockClear();
     await act(async () => {
-      editScopeBtn.props.onClick();
+      p1Checkbox.props.onChange({ target: { checked: false }, preventDefault: vi.fn() });
+    });
+    expect(sendMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'UPDATE_CONVERSATION',
+      }),
+    );
+
+    // Unchecked project p-2 can still be checked during streaming to expand scope
+    const p2Checkbox = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' });
+    expect(p2Checkbox).toBeDefined();
+    expect(p2Checkbox.props.checked).toBe(false);
+    expect(p2Checkbox.props.disabled).toBe(false);
+
+    // Invoke unchecked project checkbox
+    await act(async () => {
+      p2Checkbox.props.onChange({ target: { checked: true } });
     });
 
-    const removeP1Btn = renderer.root.findByProps({ 'aria-label': '移除 全栈架构演进' });
-    await act(async () => {
-      removeP1Btn.props.onClick();
-    });
+    // Assert exact additive UPDATE_CONVERSATION payload (scope enlargement)
+    expect(sendMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'UPDATE_CONVERSATION',
+        conversationId: 'c-1',
+        patch: { projectIds: ['p-1', 'p-2'] },
+      }),
+    );
 
-    // Close drawer
-    const closeBtn = renderer.root.findByProps({ 'aria-label': '关闭' });
-    await act(async () => {
-      closeBtn.props.onClick();
-    });
+    // Assert stream remains active and unrevoked
+    expect(renderer.root.findAllByProps({ 'data-testid': 'chat-stop-btn' }).length).toBe(1);
 
-    // Server emits terminal error specifically carrying code: 'turn-revoked'
+    // Stream can continue receiving deltas
+    await act(async () => {
+      port.emitMessage({
+        type: 'delta',
+        text: '第二段继续流式。',
+        sessionId: 'c-1',
+        turnId: sendCmd.turnId,
+      });
+    });
+    expect(
+      renderer.root.findAllByProps({ 'data-testid': 'assistant-message-bubble' })
+        .some((b) => b.findAll((n) => n.children.some((c: any) => typeof c === 'string' && c.includes('第二段继续流式。'))).length > 0),
+    ).toBe(true);
+
+    // Now test external turn-revoked server termination
     await act(async () => {
       port.emitMessage({
         type: 'error',
@@ -841,7 +964,7 @@ describe('Workspace Entrypoint Component', () => {
     // 3. User & assistant basic entries remain
     expect(
       renderer.root.findAllByProps({ 'data-testid': 'assistant-message-bubble' })
-        .some((b) => b.findAll((n) => n.children.includes('首段回答内容。')).length > 0),
+        .some((b) => b.findAll((n) => n.children.some((c: any) => typeof c === 'string' && c.includes('首段回答内容。'))).length > 0),
     ).toBe(true);
 
     // 4. A late delta arriving after revocation does not append
@@ -862,7 +985,7 @@ describe('Workspace Entrypoint Component', () => {
 
   /* ------------------------------------------------ Review Requirement 3c: Scope Update Failures & Switch Race */
 
-  it('scope update failure: UPDATE_CONVERSATION returning null/rejecting leaves scope unchanged and shows drawer error', async () => {
+  it('scope update failure: UPDATE_CONVERSATION returning null/rejecting leaves scope unchanged and shows rail error', async () => {
     sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
       if (message.type === 'GET_SETTINGS') return { theme: 'light' };
       if (message.type === 'GET_PROJECTS') return mockProjects;
@@ -880,31 +1003,22 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     // Select C1 (scope is ['p-1'])
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
 
-    // Open scope drawer
-    const editScopeBtn = renderer.root.findByProps({ 'data-testid': 'edit-conversation-scope-btn' });
-    await act(async () => {
-      editScopeBtn.props.onClick();
-    });
+    // In ContextRail, find checkbox for p-2
+    const p2Checkbox = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' });
+    expect(p2Checkbox).toBeDefined();
 
     // Click to add p-2
-    const joinP2Btn = renderer.root.findByProps({ 'aria-label': '加入 大语言模型实战' });
     await act(async () => {
-      joinP2Btn.props.onClick();
+      p2Checkbox.props.onChange({ target: { checked: true } });
     });
 
-    // Drawer displays error
+    // Rail displays error
     expect(renderer.root.findAll((n) => n.children?.includes('网络更新失败')).length).toBeGreaterThan(0);
-
-    // Close drawer
-    const closeBtn = renderer.root.findByProps({ 'aria-label': '关闭' });
-    await act(async () => {
-      closeBtn.props.onClick();
-    });
 
     // Detail scope remains unchanged: only p-1 is associated
     const detail = renderer.root.findByProps({ 'data-testid': 'conversation-detail' });
@@ -912,7 +1026,7 @@ describe('Workspace Entrypoint Component', () => {
     expect(detail.findAll((n) => n.children.includes('大语言模型实战')).length).toBe(0);
   });
 
-  it('pending scope update then conversation switch: stale completion does not alter C2 drawer or detail', async () => {
+  it('pending scope update then conversation switch: stale completion does not alter C2 rail or detail', async () => {
     const updateDeferred = deferred<Conversation | null>();
 
     sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
@@ -932,21 +1046,15 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     // 1. Select C1
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
 
-    // Open drawer on C1
-    const editScopeBtn = renderer.root.findByProps({ 'data-testid': 'edit-conversation-scope-btn' });
-    await act(async () => {
-      editScopeBtn.props.onClick();
-    });
-
     // Start scope mutation on C1 (now pending on updateDeferred)
-    const joinP2Btn = renderer.root.findByProps({ 'aria-label': '加入 大语言模型实战' });
+    const p2Checkbox = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' });
     await act(async () => {
-      joinP2Btn.props.onClick();
+      p2Checkbox.props.onChange({ target: { checked: true } });
     });
 
     // 2. While update is in-flight, switch conversation to C2
@@ -969,14 +1077,6 @@ describe('Workspace Entrypoint Component', () => {
         updatedAt: 40000,
       });
     });
-
-    // Close drawer if still open
-    const closeButtons = renderer.root.findAllByProps({ 'aria-label': '关闭' });
-    if (closeButtons.length > 0) {
-      await act(async () => {
-        closeButtons[0]!.props.onClick();
-      });
-    }
 
     // Assert C2 detail does NOT have p-2 added to its scope
     const detail = renderer.root.findByProps({ 'data-testid': 'conversation-detail' });
@@ -1208,7 +1308,7 @@ describe('Workspace Entrypoint Component', () => {
 
   /* ------------------------------------------------ Review Requirement 3d: Unmount source-load with spy */
 
-  it('source loader: unmount during pending source request does not mutate state or cause warnings', async () => {
+  it('source loader: unmount during pending source request ensures resolved stale completion cannot update or render guarded state paths', async () => {
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const pendingSources = deferred<Source[]>();
 
@@ -1233,21 +1333,82 @@ describe('Workspace Entrypoint Component', () => {
       p1Btn.props.onClick();
     });
 
-    // Unmount while request is pending
+    // Unmount while source request is pending
     act(() => {
       renderer.unmount();
     });
 
-    // Settle promise post-unmount
+    // Verify unmount succeeded and tree is detached
+    expect(renderer.toJSON()).toBeNull();
+    expect(() => renderer.root).toThrow();
+
+    // Settle promise post-unmount with resolved sources
     await act(async () => {
       pendingSources.resolve(mockSourcesP1);
     });
 
-    // Assert no unhandled React state update warnings were emitted
+    // Assert stale completion cannot update or render
+    expect(renderer.toJSON()).toBeNull();
+    expect(() => renderer.root).toThrow();
+
+    // Assert no unhandled React state update warnings or errors were emitted
     const reactWarnings = consoleErrorSpy.mock.calls
       .map((c) => String(c[0]))
       .filter((msg) => msg.includes('unmounted') || msg.includes('React state update'));
     expect(reactWarnings).toHaveLength(0);
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+
+    consoleErrorSpy.mockRestore();
+  });
+
+  it('source loader: unmount during pending source request ensures rejected stale completion cannot update or render guarded state paths', async () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const pendingSources = deferred<Source[]>();
+
+    sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
+      if (message.type === 'GET_SETTINGS') return { theme: 'light' };
+      if (message.type === 'GET_PROJECTS') return mockProjects;
+      if (message.type === 'GET_CONVERSATIONS') return mockConversations;
+      if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
+      if (message.type === 'GET_PROJECT_SOURCES') {
+        return pendingSources.promise;
+      }
+      return [];
+    });
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Workspace />);
+    });
+
+    const p1Btn = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' });
+    await act(async () => {
+      p1Btn.props.onClick();
+    });
+
+    // Unmount while source request is pending
+    act(() => {
+      renderer.unmount();
+    });
+
+    // Verify unmount succeeded and tree is detached
+    expect(renderer.toJSON()).toBeNull();
+    expect(() => renderer.root).toThrow();
+
+    // Settle promise post-unmount with rejection
+    await act(async () => {
+      pendingSources.reject(new Error('Network failure loading sources'));
+    });
+
+    // Assert stale completion cannot update or render guarded state paths
+    expect(renderer.toJSON()).toBeNull();
+    expect(() => renderer.root).toThrow();
+
+    const reactWarnings = consoleErrorSpy.mock.calls
+      .map((c) => String(c[0]))
+      .filter((msg) => msg.includes('unmounted') || msg.includes('React state update'));
+    expect(reactWarnings).toHaveLength(0);
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
 
     consoleErrorSpy.mockRestore();
   });
@@ -1376,7 +1537,7 @@ describe('Workspace Entrypoint Component', () => {
       renderer = create(<Workspace />);
     });
 
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
@@ -1555,7 +1716,7 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     // Select c-with-refs
-    const convBtn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-with-refs' });
+    const convBtn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-with-refs' })[0]!;
     await act(async () => {
       convBtn.props.onClick();
     });
@@ -1665,7 +1826,7 @@ describe('Workspace Entrypoint Component', () => {
       renderer = create(<Workspace />);
     });
 
-    const convBtn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-click-test' });
+    const convBtn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-click-test' })[0]!;
     await act(async () => {
       convBtn.props.onClick();
     });
@@ -1696,5 +1857,668 @@ describe('Workspace Entrypoint Component', () => {
     const port = ports[ports.length - 1]!;
     const postCalls = port.postMessage.mock.calls.map(([c]) => (c as any)?.type);
     expect(postCalls.includes('seek')).toBe(false);
+  });
+
+  describe('useHashRoute integration in Workspace', () => {
+    it('parses initial location.hash into project or conversation route and sets detail view', async () => {
+      // 1. Project initial hash
+      window.location.hash = '#/p/p-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      // Allow async initial effects / fetch to settle
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
+      const p1Item = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' });
+      expect(p1Item.props.className).toContain('bg-blue-50');
+
+      // 2. Conversation initial hash
+      window.location.hash = '#/c/c-1';
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(1);
+      const c1Items = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+      expect(c1Items.length).toBeGreaterThanOrEqual(1);
+      for (const item of c1Items) {
+        expect(item.props.className).toContain('bg-purple-50');
+      }
+    });
+
+    it('renders home view for home route, and falls back safely for source and search routes without crashing', async () => {
+      // Home route
+      window.location.hash = '#/';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
+
+      // Source route (Phase 3 renders Reading mode when valid, or project draft when stale)
+      window.location.hash = `#/p/p-1/s/${encodeURIComponent('source:video:youtube:vid-1')}`;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'reading-mode-root' }).length).toBe(1);
+
+      // Stale source route falls back safely to project draft #/p/p-1
+      window.location.hash = '#/p/p-1/s/s-nonexistent';
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
+
+      // Search route
+      window.location.hash = '#/search?q=test';
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
+    });
+
+    it('clicking nav items updates location.hash to #/p/{id} and #/c/{id}', async () => {
+      window.location.hash = '#/';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      // Click project p-2
+      const p2Item = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-2' });
+      await act(async () => {
+        p2Item.props.onClick();
+      });
+      expect(window.location.hash).toBe('#/p/p-2');
+      expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
+
+      // Click conversation c-1
+      const c1Item = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
+      await act(async () => {
+        c1Item.props.onClick();
+      });
+      expect(window.location.hash).toBe('#/c/c-1');
+      expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(1);
+    });
+
+    it('responds to external hashchange (e.g. browser back/forward) by restoring view', async () => {
+      window.location.hash = '#/p/p-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
+
+      // Simulate browser back: hash changes to #/c/c-1
+      await act(async () => {
+        window.location.hash = '#/c/c-1';
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(1);
+
+      // Simulate browser back to root #/
+      await act(async () => {
+        window.location.hash = '#/';
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
+    });
+
+    it('replaces hash with #/ when active project is deleted or stale', async () => {
+      window.location.hash = '#/p/p-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
+
+      // Delete project p-1
+      const deleteBtn = renderer.root.findByProps({ 'data-testid': 'delete-project-btn' });
+      await act(async () => {
+        deleteBtn.props.onClick();
+      });
+      const confirmBtn = renderer.root.findByProps({ 'data-testid': 'delete-project-btn-confirm-btn' });
+      await act(async () => {
+        await confirmBtn.props.onClick();
+      });
+
+      expect(window.location.hash).toBe('#/');
+      expect(renderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
+    });
+
+    it('replaces hash with #/ when active conversation is deleted or stale', async () => {
+      window.location.hash = '#/c/c-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(1);
+
+      // Delete conversation c-1
+      const deleteBtn = renderer.root.findByProps({ 'data-testid': 'delete-conversation-btn' });
+      await act(async () => {
+        deleteBtn.props.onClick();
+      });
+      const confirmBtn = renderer.root.findByProps({ 'data-testid': 'delete-conversation-btn-confirm-btn' });
+      await act(async () => {
+        await confirmBtn.props.onClick();
+      });
+
+      expect(window.location.hash).toBe('#/');
+      expect(renderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
+    });
+
+    it('navigating to conversation automatically invokes conversations.select to keep activeId in sync', async () => {
+      window.location.hash = '#/c/c-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      // Switch hash to c-2 via hashchange
+      await act(async () => {
+        window.location.hash = '#/c/c-2';
+      });
+
+      expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(1);
+      const c2Detail = renderer.root.findByProps({ 'data-testid': 'conversation-detail' });
+      expect(c2Detail.findByType('h2').children).toContain('视频字幕分析');
+    });
+
+    it('creating project updates location.hash to #/p/{id}', async () => {
+      window.location.hash = '#/';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      const openCreateBtn = renderer.root.findByProps({ 'data-testid': 'open-create-project-btn' });
+      await act(async () => {
+        openCreateBtn.props.onClick();
+      });
+
+      const nameInput = renderer.root.findByProps({ 'data-testid': 'create-project-form-name' });
+      const form = renderer.root.findByProps({ 'data-testid': 'create-project-form' });
+      await act(async () => {
+        nameInput.props.onChange({ target: { value: '新建路由项目' } });
+      });
+      await act(async () => {
+        await form.props.onSubmit({ preventDefault: () => {} });
+      });
+
+      expect(window.location.hash).toMatch(/^#\/p\/p-created-/);
+      expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
+    });
+
+    it('preserves project and conversation hash when initial GET_* rejects, and avoids premature fallback while pending', async () => {
+      let rejectProjects!: (err: unknown) => void;
+      const projectsPromise = new Promise<Project[]>((_, rej) => {
+        rejectProjects = rej;
+      });
+
+      let rejectConversations!: (err: unknown) => void;
+      const convsPromise = new Promise<Conversation[]>((_, rej) => {
+        rejectConversations = rej;
+      });
+
+      sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
+        switch (message.type) {
+          case 'GET_SETTINGS':
+            return { theme: 'light' };
+          case 'GET_PROJECTS':
+            return projectsPromise;
+          case 'GET_CONVERSATIONS':
+            return convsPromise;
+          default:
+            return null;
+        }
+      });
+
+      // 1. Initial project hash
+      window.location.hash = '#/p/p-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      // Pending state: hash unchanged
+      expect(window.location.hash).toBe('#/p/p-1');
+
+      // Rejection: hash MUST still be preserved (NOT replaced to #/)
+      await act(async () => {
+        rejectProjects(new Error('Network error loading projects'));
+      });
+      expect(window.location.hash).toBe('#/p/p-1');
+
+      // 2. Initial conversation hash
+      window.location.hash = '#/c/c-1';
+      let convRenderer!: ReactTestRenderer;
+      await act(async () => {
+        convRenderer = create(<Workspace />);
+      });
+
+      expect(window.location.hash).toBe('#/c/c-1');
+
+      await act(async () => {
+        rejectConversations(new Error('Network error loading conversations'));
+      });
+      expect(window.location.hash).toBe('#/c/c-1');
+    });
+
+    it('recovers project/conversation detail when subsequent retry succeeds with target in same mount cycle', async () => {
+      let failProjects = true;
+      let failConversations = true;
+
+      sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
+        switch (message.type) {
+          case 'GET_SETTINGS':
+            return { theme: 'light' };
+          case 'GET_PROJECTS':
+            if (failProjects) throw new Error('Initial project fetch failed');
+            return [{ id: 'p-1', name: '恢复的项目', createdAt: 1, updatedAt: 1 }];
+          case 'GET_CONVERSATIONS':
+            if (failConversations) throw new Error('Initial conv fetch failed');
+            return [{
+              id: 'c-1',
+              title: '恢复的会话',
+              scope: 'global',
+              video: null,
+              videoKey: null,
+              projectIds: [],
+              status: 'active',
+              createdAt: 1,
+              updatedAt: 1,
+            }];
+          case 'GET_PROJECT_SOURCES':
+            return [];
+          case 'GET_CONVERSATION_MESSAGES':
+            return [];
+          default:
+            return null;
+        }
+      });
+
+      // Project flow: initial failure retains hash
+      window.location.hash = '#/p/p-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(window.location.hash).toBe('#/p/p-1');
+      expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(0);
+
+      // Subsequent successful refresh in same mount restores detail
+      failProjects = false;
+      const refreshProjectBtn = renderer.root.findByProps({ 'aria-label': '刷新项目列表' });
+      await act(async () => {
+        refreshProjectBtn.props.onClick();
+      });
+      expect(window.location.hash).toBe('#/p/p-1');
+      expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
+
+      // Conversation flow: initial failure retains hash
+      window.location.hash = '#/c/c-1';
+      let convRenderer!: ReactTestRenderer;
+      await act(async () => {
+        convRenderer = create(<Workspace />);
+      });
+      expect(window.location.hash).toBe('#/c/c-1');
+      expect(convRenderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(0);
+
+      // Subsequent successful refresh in same mount restores detail
+      failConversations = false;
+      const refreshConvBtn = convRenderer.root.findByProps({ 'aria-label': '刷新会话列表' });
+      await act(async () => {
+        refreshConvBtn.props.onClick();
+      });
+      expect(window.location.hash).toBe('#/c/c-1');
+      expect(convRenderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(1);
+    });
+
+    it('falls back to #/ when initial or subsequent successful load returns an empty list or missing target', async () => {
+      sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
+        switch (message.type) {
+          case 'GET_SETTINGS':
+            return { theme: 'light' };
+          case 'GET_PROJECTS':
+            return [];
+          case 'GET_CONVERSATIONS':
+            return [];
+          default:
+            return null;
+        }
+      });
+
+      // Project: successful empty list falls back to #/
+      window.location.hash = '#/p/non-existent-p';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(window.location.hash).toBe('#/');
+      expect(renderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
+
+      // Conversation: successful empty list falls back to #/
+      window.location.hash = '#/c/non-existent-c';
+      let convRenderer!: ReactTestRenderer;
+      await act(async () => {
+        convRenderer = create(<Workspace />);
+      });
+      expect(window.location.hash).toBe('#/');
+      expect(convRenderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
+    });
+
+    it('verifies no duplicate initial GET_PROJECTS or GET_CONVERSATIONS IPC on Workspace mount', async () => {
+      window.location.hash = '#/';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      const getProjectsCalls = sendMock.mock.calls.filter(([msg]) => msg.type === 'GET_PROJECTS');
+      const getConvsCalls = sendMock.mock.calls.filter(([msg]) => msg.type === 'GET_CONVERSATIONS');
+
+      // Exactly one initial fetch for projects and conversations on mount
+      expect(getProjectsCalls.length).toBe(1);
+      expect(getConvsCalls.length).toBe(1);
+    });
+
+    it('Phase 2 persistent 3-column shell classes: nav is w-[240px] min-w-[240px] shrink-0, main has flex-1 min-w-0 min-h-0 flex-col overflow-hidden, and rail is w-80', async () => {
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      const navAside = renderer.root.findAllByType('aside').find((a) => a.props['data-testid'] !== 'context-rail');
+      expect(navAside).toBeDefined();
+      expect(navAside!.props.className).toContain('w-[240px]');
+      expect(navAside!.props.className).toContain('min-w-[240px]');
+      expect(navAside!.props.className).toContain('shrink-0');
+
+      const mainCenter = renderer.root.findByProps({ 'data-testid': 'workspace-detail-pane' });
+      expect(mainCenter.props.className).toContain('flex-1');
+      expect(mainCenter.props.className).toContain('min-w-0');
+      expect(mainCenter.props.className).toContain('min-h-0');
+      expect(mainCenter.props.className).toContain('flex-col');
+      expect(mainCenter.props.className).toContain('overflow-hidden');
+
+      const rail = renderer.root.findByProps({ 'data-testid': 'context-rail' });
+      expect(rail.props.className).toContain('w-80');
+    });
+
+    it('Project draft does not create an independent scroll container', async () => {
+      window.location.hash = '#/p/p-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      const draftRoot = renderer.root.findByProps({ 'data-testid': 'project-detail' });
+      expect(draftRoot.props.className).toContain('overflow-hidden');
+      expect(draftRoot.props.className).not.toContain('overflow-y-auto');
+
+      const innerCard = draftRoot.props.children;
+      expect(innerCard.props.className).not.toContain('overflow-y-auto');
+    });
+
+    it('prevent source/project mismatch: out-of-order source requests never overwrite newer project focus', async () => {
+      const p1Gate = deferred<Source[]>();
+      sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
+        if (message.type === 'GET_SETTINGS') return { theme: 'light' };
+        if (message.type === 'GET_PROJECTS') return mockProjects;
+        if (message.type === 'GET_CONVERSATIONS') return mockConversations;
+        if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
+        if (message.type === 'GET_PROJECT_SOURCES') {
+          if (message.projectId === 'p-1') {
+            return p1Gate.promise;
+          }
+          if (message.projectId === 'p-2') {
+            return [
+              {
+                id: 'src-p2',
+                type: 'video',
+                canonicalKey: 'video:bilibili:BV2',
+                title: 'P2 Source',
+                url: 'https://bilibili.com/video/BV2',
+                createdAt: 2000,
+                updatedAt: 3000,
+              },
+            ];
+          }
+        }
+        return null;
+      });
+
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      // Select P1 (its source request is held by p1Gate)
+      const p1Btn = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' });
+      await act(async () => {
+        p1Btn.props.onClick();
+      });
+
+      // While P1 is in-flight, switch to P2
+      const p2Btn = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-2' });
+      await act(async () => {
+        p2Btn.props.onClick();
+      });
+
+      // P2 should show its own source
+      expect(renderer.root.findAllByProps({ 'data-testid': 'source-item-src-p2' })).toHaveLength(1);
+
+      // Now resolve P1's delayed response
+      await act(async () => {
+        p1Gate.resolve([
+          {
+            id: 'src-stale-p1',
+            type: 'video',
+            canonicalKey: 'video:bilibili:BV1stale',
+            title: 'Stale P1 Source',
+            url: 'https://bilibili.com/video/BV1stale',
+            createdAt: 1000,
+            updatedAt: 2000,
+          },
+        ]);
+      });
+
+      // P1's stale source must NOT appear or overwrite P2's sources!
+      expect(renderer.root.findAllByProps({ 'data-testid': 'source-item-src-stale-p1' })).toHaveLength(0);
+      expect(renderer.root.findAllByProps({ 'data-testid': 'source-item-src-p2' })).toHaveLength(1);
+    });
+
+    it('selected source identity resets when switching project focus so shared ID cannot falsely highlight', async () => {
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      // Select P1
+      await act(async () => {
+        renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' }).props.onClick();
+      });
+
+      // Click on source in P1 to enter reading mode
+      const s1 = renderer.root.findByProps({ 'data-testid': 'source-item-source:video:youtube:vid-1' });
+      await act(async () => {
+        s1.props.onClick();
+      });
+      // In reading mode, right rail auto-collapses; manually expand to inspect the source list in rail
+      await act(async () => {
+        renderer.root.findByProps({ 'data-testid': 'expand-context-rail-btn' }).props.onClick();
+      });
+      const s1Expanded = renderer.root.findByProps({ 'data-testid': 'source-item-source:video:youtube:vid-1' });
+      expect(s1Expanded.props.className).toContain('border-blue-400');
+
+      // Switch to P2
+      await act(async () => {
+        renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-2' }).props.onClick();
+      });
+
+      // Under P2, no source row is highlighted with border-blue-400
+      const p2Sources = renderer.root.findAll((n) => n.props['data-testid']?.startsWith('source-item-'));
+      for (const s of p2Sources) {
+        expect(s.props.className).not.toContain('border-blue-400');
+      }
+    });
+
+    it('duplicate same-conversation scope click while in-flight is blocked and does not bump operation token or trigger second update', async () => {
+      const updateDeferred = deferred<Conversation>();
+      sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
+        if (message.type === 'GET_SETTINGS') return { theme: 'light' };
+        if (message.type === 'GET_PROJECTS') return mockProjects;
+        if (message.type === 'GET_CONVERSATIONS') return mockConversations;
+        if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
+        if (message.type === 'UPDATE_CONVERSATION') {
+          return updateDeferred.promise;
+        }
+        return null;
+      });
+
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      await act(async () => {
+        renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!.props.onClick();
+      });
+
+      const p2Checkbox = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' });
+
+      // First click dispatches
+      await act(async () => {
+        p2Checkbox.props.onChange({ target: { checked: true } });
+      });
+
+      const updateCallsBefore = sendMock.mock.calls.filter(([m]) => m.type === 'UPDATE_CONVERSATION');
+      expect(updateCallsBefore.length).toBe(1);
+
+      // Second duplicate click while still in-flight is ignored
+      await act(async () => {
+        p2Checkbox.props.onChange({ target: { checked: true } });
+      });
+
+      const updateCallsAfter = sendMock.mock.calls.filter(([m]) => m.type === 'UPDATE_CONVERSATION');
+      expect(updateCallsAfter.length).toBe(1);
+
+      // Resolve update successfully
+      await act(async () => {
+        updateDeferred.resolve({
+          ...mockConversations[0]!,
+          projectIds: ['p-1', 'p-2'],
+        });
+      });
+
+      const detail = renderer.root.findByProps({ 'data-testid': 'conversation-detail' });
+      expect(detail.findAll((n) => n.children.includes('大语言模型实战')).length).toBeGreaterThan(0);
+    });
+
+    it('switch conversation from A to B allows B to mutate immediately while A is pending; late A completion is safely inert', async () => {
+      const aDeferred = deferred<Conversation | null>();
+      const bDeferred = deferred<Conversation | null>();
+
+      sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
+        if (message.type === 'GET_SETTINGS') return { theme: 'light' };
+        if (message.type === 'GET_PROJECTS') return mockProjects;
+        if (message.type === 'GET_CONVERSATIONS') return mockConversations;
+        if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
+        if (message.type === 'UPDATE_CONVERSATION') {
+          if (message.conversationId === 'c-1') return aDeferred.promise;
+          if (message.conversationId === 'c-2') return bDeferred.promise;
+        }
+        return null;
+      });
+
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      // 1. Select C1 and start mutation (held by aDeferred)
+      await act(async () => {
+        renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!.props.onClick();
+      });
+
+      await act(async () => {
+        renderer.root
+          .findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' })
+          .props.onChange({ target: { checked: true } });
+      });
+
+      // 2. Switch to C2 immediately
+      await act(async () => {
+        renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-2' }).props.onClick();
+      });
+
+      // 3. C2 can mutate immediately despite A being unresolved!
+      await act(async () => {
+        renderer.root
+          .findByProps({ 'data-testid': 'context-rail-project-checkbox-p-1' })
+          .props.onChange({ target: { checked: true } });
+      });
+
+      const updateCalls = sendMock.mock.calls.filter(([m]) => m.type === 'UPDATE_CONVERSATION');
+      expect(updateCalls.some(([m]) => m.conversationId === 'c-2')).toBe(true);
+
+      // 4. Resolve A with failure or late result
+      await act(async () => {
+        aDeferred.reject(new Error('A failed late'));
+      });
+
+      // Late A rejection must be safely inert and NOT show on C2!
+      expect(renderer.root.findAllByProps({ 'data-testid': 'scope-action-error' })).toHaveLength(0);
+
+      // 5. Resolve B successfully
+      await act(async () => {
+        bDeferred.resolve({
+          ...mockConversations[1]!,
+          projectIds: ['p-2', 'p-1'],
+        });
+      });
+
+      const detail = renderer.root.findByProps({ 'data-testid': 'conversation-detail' });
+      expect(detail.findAll((n) => n.children.includes('全栈架构演进')).length).toBeGreaterThan(0);
+    });
+
+    it('scope update returns null: displays scopeActionError alert rather than silently succeeding', async () => {
+      sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
+        if (message.type === 'GET_SETTINGS') return { theme: 'light' };
+        if (message.type === 'GET_PROJECTS') return mockProjects;
+        if (message.type === 'GET_CONVERSATIONS') return mockConversations;
+        if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
+        if (message.type === 'UPDATE_CONVERSATION') {
+          // Backend returns null/failure without throwing
+          return null;
+        }
+        return null;
+      });
+
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      await act(async () => {
+        renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!.props.onClick();
+      });
+
+      const p2Checkbox = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' });
+      await act(async () => {
+        p2Checkbox.props.onChange({ target: { checked: true } });
+      });
+
+      // Must display scopeActionError alert rather than silently succeeding!
+      const alert = renderer.root.findByProps({ 'data-testid': 'scope-action-error' });
+      expect(alert).toBeDefined();
+      expect(alert.findByType('span').children).toContain('更新知识范围失败，未返回有效会话记录');
+    });
   });
 });

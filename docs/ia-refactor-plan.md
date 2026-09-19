@@ -1,8 +1,8 @@
 # vSub Agent 信息架构重构 — 执行计划
 
-> Status: Ready for execution
-> Last updated: 2026-09-18
-> 设计依据: `docs/ia-redesign.md`（Decided v1，不可自行改动）
+> Status: Completed（5 / 5 阶段已验收）
+> Last updated: 2026-09-19
+> 设计依据: `docs/ia-redesign.md`（Implemented；执行期间为 Decided v1，仅第 5.2 规则 8 经验收订正）
 > 执行方式: **分 5 阶段**，每阶段独立验收后方可进入下一阶段
 
 ---
@@ -14,7 +14,7 @@
 | 因素 | 数据 | 结论 |
 | --- | --- | --- |
 | 改动面 | 3 个 surface、10 个工作单元、`Workspace.tsx`(1605 行) 与 `App.tsx`(1880 行) 均需大改 | 一次性改完无法定位回归来源 |
-| 测试风险 | 135 处 `data-testid` / 13 个文件，被 88 个测试文件中的 20+ 个 UI 用例依赖 | 需要逐步收敛，每步可回滚 |
+| 测试风险 | 147 处 `data-testid` / 14 个文件，被 88 个测试文件中的 20+ 个 UI 用例依赖 | 需要逐步收敛，每步可回滚 |
 | 端到端保护 | 仓库无 E2E / 浏览器环境测试（Vitest 跑 Node 环境） | 单元测试兜不住布局回归，必须人工分段验收 |
 | 依赖结构 | 原子组件与路由被后续 4 个阶段复用 | 地基必须先独立验证 |
 
@@ -26,9 +26,38 @@
 npm run compile   → 通过，无错误
 npm test          → 88 个测试文件 / 1475 个测试全部通过（11.4s）
 git status        → main 分支干净
+生产 testid       → 147 处 / 14 个文件
 ```
 
 **任何阶段结束时，这两条命令都必须回到同等或更好的状态。**
+
+**阶段基线滚动记录**（每次验收通过后更新）：
+
+| 阶段 | Commit | 测试文件 / 测试数 | 生产 testid | 验收 |
+| --- | --- | --- | --- | --- |
+| 基线 | `9d870a3` | 88 / 1475 | 147 | — |
+| Phase 0 | `c698f74` | 95 / 1545 | 191 | 通过（2026-09-18） |
+| Phase 1 | `ea2d45c` | 96 / 1577 | 192 | 通过（2026-09-19） |
+| Phase 2 | `fe90a5c` | 96 / 1579 | — | 通过（2026-09-19） |
+| Phase 3 | `c575b74` | 97 / 1604 | 零删除 / +26 | 通过（2026-09-19），带 2 项待修 |
+| Phase 4 | `b6070b0` | 98 / 1621 | 零删除 / +25 | 通过（2026-09-19），Phase 3 两项待修已修 |
+
+**全部阶段完成（2026-09-19）**：5 个阶段全部通过人工验收。整条分支相对 `main`
+共 51 个文件、+12133 / −3325 行。`background.ts`、`core/`、`llm/`、`capture/`、
+`asr/`、`mcp/`、`wxt.config.ts` 的 diff 全空 —— §2.1 的边界自始至终未被触碰。
+改动文件中无 TODO / FIXME / `.skip` / `.only` 残留。
+
+> testid 计数方法说明：早期用 `grep -c 'data-testid'`（含模板字符串、含注释行），
+> Phase 2 起改用「`data-testid="…"` 字面量 + `testId="…"` prop」的集合比对。
+> 两种方法的绝对值不可跨阶段比较，**以集合差集为准**：Phase 2 仅
+> `conversation-project-scope-drawer` 与 `edit-conversation-scope-btn` 消失，
+> 均属已批准删除的 Drawer，其余全部保留。
+
+> Phase 1 验收备注：5 个 testid 从 `App.tsx` 消失属**语义宿主迁移**，非删除 ——
+> `current-video-projects` / `video-project-chip` / `video-projects-loading` /
+> `video-projects-unjoined` 随「所属项目」chips 迁入 `ProjectSelectDrawer`（⊕ 面板），
+> `chat-context-project-chip` 改为经 `ContextPill` 的 `testId` prop 传递。
+> 用纯文本 `grep 'data-testid="'` 核对会误报为删除；后续阶段核对需同时匹配 `testId=` prop。
 
 ### 1.3 分支与提交
 
@@ -177,6 +206,13 @@ function useHashRoute(): {
    **不并入 `Settings`**。判定优先级：无字幕且未抓取 → 强制「字幕」tab；`autoFetchOnLoad` 开启且抓取成功 → 恢复记忆值；其余 → 恢复记忆值，缺省「对话」。
 4. **对话 tab 的降级态**：无字幕时顶部显示轻量 Alert Bar + 行内「抓取字幕」按钮，
    **不得禁用输入框**（chat 不强依赖 transcript）。
+5. **Phase 0 验收带入的两项修正**：
+   - **`⧉` 不应重置已打开 Workspace 的位置。** Phase 0 的 `activateTab` 用
+     `tab.url !== workspaceUrl` 判断是否赋值 `url`，而停在 `#/p/xyz` 的标签页 URL 含 fragment、
+     必然不等，于是被重置回无 hash 的首页。**改为：命中任意 `workspace.html*` 标签页时纯聚焦，
+     完全不赋值 `url`**，保住用户原来的位置。（待 Phase 2 之后 `⧉` 需要深链到「当前视频」时，
+     再改为「仅当调用方传入目标 hash 才赋值」。）
+   - **删除 `src/ui/useHashRoute.ts` 中的死代码**：`routeRef` 被赋值但从未读取。
 
 **自验收清单**
 
@@ -250,7 +286,9 @@ durable turn（发一条 terminal stop notice 且不持久化）。交互从「D
 
 1. **投影导航树**（D3）：Project 节点可展开显示其会话；多 Project 会话在**每个关联
    Project 下都出现**，但物理上是同一条记录，全部路由到 `#/c/{id}`。根部保留
-   「全部会话」兜底，装无项目 / 跨项目会话。
+   「全部会话」总览，**不做过滤、显示全部会话**（2026-09-19 订正，见
+   `ia-redesign.md` §5.2 规则 8 的修订说明；初版误写为「装无项目 / 跨项目会话」，
+   导致标签说谎，已在 Phase 4 工作项 2 修正）。
 2. **「全部会话」时间分组**（F1）：`今天 / 昨天 / 7 天内 / 更早`，组内按 `updatedAt` 倒序，分组标题 sticky。
 3. **Reading 模式**（F2）：点右栏 Source → 中栏左右劈开为 `[阅读区 | Chat]`；
    **阅读区内部用 Tab 切换 `[逐字稿] / [知识切片]`，不做上下并置**（避免双层长列表滚动冲突）。
@@ -295,7 +333,23 @@ durable turn（发一条 terminal stop notice 且不持久化）。交互从「D
      Context Pills；来源卡显示视频标题 + 所属 Project + 就绪状态。分别路由到
      `#/c/{id}` 与 `#/p/{pid}/s/{sid}`。**不足 4 张时收缩而非占位补齐；一张都没有时整段隐藏。**
    - 底部「我的项目」卡片网格（名称 / 来源数 / 就绪状态）+ 末位「+」新建卡。
-2. **Options 重组**（D5），`src/entrypoints/options/Options.tsx` 的 `CATEGORIES`（第 45 行）
+2. **Phase 3 验收带入的两项修正**：
+
+   - **设计订正：「全部会话」改为真正显示全部。** 原设计（本文 Phase 3 工作项 1、
+     `ia-redesign.md` §5.2 规则 8）写的是「装无项目 / 跨项目会话」，实现照做了
+     （`Workspace.tsx:536` 过滤 `projectIds.length !== 1`）。**但这让标签说谎** ——
+     叫「全部会话」却只显示子集，且用户失去了「想不起在哪个项目里」时的可靠兜底入口。
+     **改为不过滤，`rootConversations` 直接用 `conversations.conversations`。**
+     单 Project 会话同时出现在其 Project 节点与此处，与 D3 的投影语义一致，不矛盾。
+     时间分组已存在，长列表可控。
+   - **Bug：折叠态左栏的「全部会话」计数与展开态不一致。** 展开态用
+     `rootConversations.length`（`Workspace.tsx:1442`），折叠态 Icon Rail 的角标与
+     tooltip 用 `conversations.conversations.length`（`Workspace.tsx:1205-1206`、`:1211`），
+     同一个导航项在两种状态下显示两个数字。此外折叠态的 onClick 跳到
+     `conversations.conversations[0]`，可能是一条**不属于该分区**的单 Project 会话。
+     上一条订正后两个计数自然一致；onClick 仍需改为跳该分区的第一条。
+
+3. **Options 重组**（D5），`src/entrypoints/options/Options.tsx` 的 `CATEGORIES`（第 45 行）
    由 9 项平铺改为 3 组 10 项，**加分组标题**：
 
    ```text

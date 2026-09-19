@@ -618,7 +618,11 @@ describe('App settings live reaction in sidepanel', () => {
     // Verify chat view behaviors immediately active from live storage change:
     // a) auto-fetch triggered
     expect(fetchTranscriptSpy).toHaveBeenCalled();
-    // b) ASR "语音识别" button rendered in header
+    // b) ASR "语音识别" item rendered in overflow menu
+    const overflowTrigger = renderer.root.findByProps({ 'aria-label': '更多操作' });
+    await act(async () => {
+      overflowTrigger.props.onClick();
+    });
     expect(renderer.root.findAllByType('button').some((b) => getNodeText(b).includes('语音识别'))).toBe(true);
     // c) Quick prompt button "提炼核心要点" rendered in chat pane
     expect(renderer.root.findAllByType('button').some((b) => getNodeText(b) === '提炼核心要点')).toBe(true);

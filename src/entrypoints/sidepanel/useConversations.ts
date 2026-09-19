@@ -62,6 +62,7 @@ export function useConversations(
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [hasLoadedConversations, setHasLoadedConversations] = useState(false);
 
   // Refs make the async guards independent of which render created the
   // promise. This is what prevents a CREATE that started under true from
@@ -78,8 +79,14 @@ export function useConversations(
   const lifecycleKeyRef = useRef(lifecycleKey);
   const generationRef = useRef(0);
 
-  // Invalidate asynchronous work during render, before effects for the new
-  // mode/video have a chance to run.
+  // Invalidate asynchronous work and reset hasLoadedConversations during render,
+  // before effects for the new mode/video have a chance to run.
+  const [prevLifecycleKey, setPrevLifecycleKey] = useState(lifecycleKey);
+  if (prevLifecycleKey !== lifecycleKey) {
+    setPrevLifecycleKey(lifecycleKey);
+    setHasLoadedConversations(false);
+  }
+
   if (lifecycleKeyRef.current !== lifecycleKey) {
     lifecycleKeyRef.current = lifecycleKey;
     generationRef.current += 1;
@@ -164,6 +171,9 @@ export function useConversations(
         }
         conversationsRef.current = list;
         setConversations(list);
+        if (saveHistoryRef.current === true) {
+          setHasLoadedConversations(true);
+        }
         setActiveId((previous) => {
           if (
             previous &&
@@ -490,6 +500,7 @@ export function useConversations(
     activeId,
     activeConversation,
     loading,
+    hasLoadedConversations,
     saveHistory,
     select: setActiveId,
     create,

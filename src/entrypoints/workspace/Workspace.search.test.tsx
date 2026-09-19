@@ -260,10 +260,7 @@ describe('Workspace unified search (P9B)', () => {
     await click(renderer, `ws-source-${srcA.id}`);
     expect(allByTestId(renderer.root, 'workspace-search-source-chooser')).toHaveLength(0);
     expect(byTestId(renderer.root, 'project-detail').findByType('h2').children).toContain('项目A');
-    expect(calls('GET_SOURCE_KNOWLEDGE_CHUNKS')).toEqual([
-      { type: 'GET_SOURCE_KNOWLEDGE_CHUNKS', projectId: 'p-a', sourceId: srcA.id },
-    ]);
-    expect(byTestId(renderer.root, 'source-knowledge-panel')).toBeDefined();
+    expect(byTestId(renderer.root, `source-item-${srcA.id}`)).toBeDefined();
   });
 
   it('a shared Source requires choosing a Project; nothing is opened until the user picks one', async () => {
@@ -273,13 +270,10 @@ describe('Workspace unified search (P9B)', () => {
     const chooser = byTestId(renderer.root, 'workspace-search-source-chooser');
     expect(chooser).toBeDefined();
     expect(allByTestId(renderer.root, 'project-detail')).toHaveLength(0);
-    expect(calls('GET_SOURCE_KNOWLEDGE_CHUNKS')).toHaveLength(0);
 
     await click(renderer, 'workspace-search-choose-p-b');
     expect(byTestId(renderer.root, 'project-detail').findByType('h2').children).toContain('项目B');
-    expect(calls('GET_SOURCE_KNOWLEDGE_CHUNKS')).toEqual([
-      { type: 'GET_SOURCE_KNOWLEDGE_CHUNKS', projectId: 'p-b', sourceId: srcShared.id },
-    ]);
+    expect(byTestId(renderer.root, `source-item-${srcShared.id}`)).toBeDefined();
   });
 
   it('a Project chosen for a shared Source that lost that membership is refused and the search re-runs', async () => {
@@ -390,7 +384,7 @@ describe('Workspace unified search (P9B)', () => {
       gate2.resolve();
     });
     expect(allByTestId(renderer.root, 'project-detail')).toHaveLength(0);
-    expect(byTestId(renderer.root, 'empty-detail-placeholder')).toBeDefined();
+    expect(byTestId(renderer.root, 'workspace-home')).toBeDefined();
   });
 
   it('renders empty and error states, and sidebar navigation closes the search', async () => {

@@ -1,7 +1,7 @@
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Settings, StorageUsageInfo } from "@/core/messaging";
-import { CATEGORIES, Options } from "./Options";
+import { CATEGORIES, CATEGORY_GROUPS, Options } from "./Options";
 
 const initialSettings: Settings = {
   providers: [
@@ -90,6 +90,9 @@ describe("Options component navigation and behaviors", () => {
       if (message.type === "MCP_STATUS") {
         return { authorized: true, toolCount: 0, tools: [] };
       }
+      if (message.type === "UPDATE_SETTINGS") {
+        return { ok: true, settings: { ...initialSettings, ...message.patch } };
+      }
       throw new Error("Unexpected message: " + message.type);
     });
 
@@ -120,7 +123,7 @@ describe("Options component navigation and behaviors", () => {
     vi.unstubAllGlobals();
   });
 
-  it("mounts all 9 categories simultaneously and switches active tab correctly", async () => {
+  it("mounts all 10 categories simultaneously, displays 3 non-tab group headers, and switches active tab correctly", async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<Options />);
@@ -129,13 +132,24 @@ describe("Options component navigation and behaviors", () => {
       await Promise.resolve();
     });
 
-    // Verify all 9 categories exist in nav
+    // Verify all 10 categories exist in nav
     const tabButtons = renderer.root.findAll((node) => node.props.role === "tab");
-    expect(tabButtons).toHaveLength(9);
+    expect(tabButtons).toHaveLength(10);
 
-    // Verify all 9 panels are mounted in DOM
+    // Verify 3 group headers exist and are not role=tab
+    const groupModel = renderer.root.findByProps({ "data-testid": "options-category-group-model" });
+    const groupTranslation = renderer.root.findByProps({ "data-testid": "options-category-group-translation" });
+    const groupApp = renderer.root.findByProps({ "data-testid": "options-category-group-app" });
+    expect(groupModel).toBeDefined();
+    expect(groupTranslation).toBeDefined();
+    expect(groupApp).toBeDefined();
+    expect(groupModel.props.role).toBeUndefined();
+    expect(groupTranslation.props.role).toBeUndefined();
+    expect(groupApp.props.role).toBeUndefined();
+
+    // Verify all 10 panels are mounted in DOM
     const panels = renderer.root.findAll((node) => node.props.role === "tabpanel");
-    expect(panels).toHaveLength(9);
+    expect(panels).toHaveLength(10);
 
     // Initially, providers is active and not hidden; all other panels are hidden
     const providersPanel = panels.find((p) => p.props.id === "panel-providers");
@@ -147,15 +161,24 @@ describe("Options component navigation and behaviors", () => {
       expect(otherPanel?.props.className).toBe("hidden");
     }
 
-    // Switch to asr category
-    const asrTab = tabButtons.find((t) => t.props.id === "tab-asr");
+    // Switch to subtitle category
+    const subtitleTab = tabButtons.find((t) => t.props.id === "tab-subtitle");
     await act(async () => {
-      asrTab?.props.onClick();
+      subtitleTab?.props.onClick();
     });
 
     expect(providersPanel?.props.hidden).toBe(true);
-    const asrPanel = panels.find((p) => p.props.id === "panel-asr");
-    expect(asrPanel?.props.hidden).toBe(false);
+    const subtitlePanel = panels.find((p) => p.props.id === "panel-subtitle");
+    expect(subtitlePanel?.props.hidden).toBe(false);
+
+    // Switch to appearance category
+    const appearanceTab = tabButtons.find((t) => t.props.id === "tab-appearance");
+    await act(async () => {
+      appearanceTab?.props.onClick();
+    });
+    const appearancePanel = panels.find((p) => p.props.id === "panel-appearance");
+    expect(appearancePanel?.props.hidden).toBe(false);
+    expect(subtitlePanel?.props.hidden).toBe(true);
 
     // Switch using responsive dropdown
     const select = renderer.root.findByProps({ id: "category-select" });
@@ -164,7 +187,87 @@ describe("Options component navigation and behaviors", () => {
     });
     const storagePanel = panels.find((p) => p.props.id === "panel-storage");
     expect(storagePanel?.props.hidden).toBe(false);
-    expect(asrPanel?.props.hidden).toBe(true);
+    expect(appearancePanel?.props.hidden).toBe(true);
+  });
+
+  it("supports roving tabindex and keyboard traversal across groups and Home/End", async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Options />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const getTabs = () => renderer.root.findAll((node) => node.props.role === "tab");
+    let tabs = getTabs();
+    expect(tabs).toHaveLength(10);
+    // Initially providers is tabIndex 0, others -1
+    expect(tabs[0]!.props.tabIndex).toBe(0);
+    expect(tabs[1]!.props.tabIndex).toBe(-1);
+
+    // Focus on last item of group 1: mcp (index 2)
+    // Keydown ArrowDown traverses across to first item of group 2: sites (index 3)
+    await act(async () => {
+      tabs[2]!.props.onKeyDown({ key: "ArrowDown", preventDefault: vi.fn() });
+    });
+    tabs = getTabs();
+    const sitesTab = tabs.find((t) => t.props.id === "tab-sites");
+    expect(sitesTab?.props["aria-selected"]).toBe(true);
+    expect(sitesTab?.props.tabIndex).toBe(0);
+
+    // Keydown ArrowUp traverses back across group boundary to mcp (index 2)
+    await act(async () => {
+      sitesTab!.props.onKeyDown({ key: "ArrowUp", preventDefault: vi.fn() });
+    });
+    tabs = getTabs();
+    const mcpTab = tabs.find((t) => t.props.id === "tab-mcp");
+    expect(mcpTab?.props["aria-selected"]).toBe(true);
+
+    // Keydown ArrowDown from knowledge (index 5, last in group 2) to prompts (index 6, first in group 3)
+    const knowledgeTab = tabs.find((t) => t.props.id === "tab-knowledge");
+    await act(async () => {
+      knowledgeTab!.props.onKeyDown({ key: "ArrowDown", preventDefault: vi.fn() });
+    });
+    tabs = getTabs();
+    const promptsTab = tabs.find((t) => t.props.id === "tab-prompts");
+    expect(promptsTab?.props["aria-selected"]).toBe(true);
+
+    // Keydown ArrowUp from prompts (index 6) back to knowledge (index 5)
+    await act(async () => {
+      promptsTab!.props.onKeyDown({ key: "ArrowUp", preventDefault: vi.fn() });
+    });
+    tabs = getTabs();
+    expect(tabs.find((t) => t.props.id === "tab-knowledge")?.props["aria-selected"]).toBe(true);
+
+    // Keydown End navigates to last category (storage, index 9)
+    await act(async () => {
+      tabs[0]!.props.onKeyDown({ key: "End", preventDefault: vi.fn() });
+    });
+    tabs = getTabs();
+    const storageTab = tabs.find((t) => t.props.id === "tab-storage");
+    expect(storageTab?.props["aria-selected"]).toBe(true);
+
+    // Keydown ArrowDown on last category (storage, index 9) wraps to first (providers, index 0)
+    await act(async () => {
+      storageTab!.props.onKeyDown({ key: "ArrowDown", preventDefault: vi.fn() });
+    });
+    tabs = getTabs();
+    expect(tabs[0]!.props["aria-selected"]).toBe(true);
+
+    // Keydown ArrowUp on first category (providers, index 0) wraps to last (storage, index 9)
+    await act(async () => {
+      tabs[0]!.props.onKeyDown({ key: "ArrowUp", preventDefault: vi.fn() });
+    });
+    tabs = getTabs();
+    expect(tabs.find((t) => t.props.id === "tab-storage")?.props["aria-selected"]).toBe(true);
+
+    // Keydown Home navigates to first category (providers, index 0)
+    await act(async () => {
+      storageTab!.props.onKeyDown({ key: "Home", preventDefault: vi.fn() });
+    });
+    tabs = getTabs();
+    expect(tabs[0]!.props["aria-selected"]).toBe(true);
   });
 
   it("preserves form edits across category switches and submits full settings on save", async () => {
@@ -304,7 +407,7 @@ describe("Options component navigation and behaviors", () => {
     expect(errorAlert.children).toContain("知识库正忙");
   });
 
-  it("modifies subtitle and export settings and submits them on save with clear scope descriptions", async () => {
+  it("modifies subtitle settings in panel-subtitle and export settings in panel-sessions separately and submits them on save", async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<Options />);
@@ -313,46 +416,81 @@ describe("Options component navigation and behaviors", () => {
       await Promise.resolve();
     });
 
-    // Navigate to sessions panel (会话与字幕及导出)
-    const sessionsTab = renderer.root.findAll((node) => node.props.role === "tab").find((t) => t.props.id === "tab-sessions");
+    // 1. Navigate to subtitle panel (字幕与翻译)
+    const subtitleTab = renderer.root.findAll((node) => node.props.role === "tab").find((t) => t.props.id === "tab-subtitle");
     await act(async () => {
-      sessionsTab?.props.onClick();
+      subtitleTab?.props.onClick();
     });
 
-    // Verify scope descriptions are rendered
+    // Verify subtitle panel text and scope descriptions
+    const subtitlePanel = renderer.root.findByProps({ id: "panel-subtitle" });
     const allText = JSON.stringify(renderer.toJSON());
+    expect(allText).toContain("首选字幕语言");
     expect(allText).toContain("驱动 AI 翻译请求与译文缓存匹配");
     expect(allText).toContain("实时改变侧栏字幕正文及译文字号");
-    expect(allText).toContain("导出入口提供明确的默认格式快捷操作");
-    expect(allText).toContain("应用于字幕 TXT、Markdown 及双语版本；SRT/VTT 必须保留时轴");
+    expect(allText).toContain("默认双语字幕");
+    expect(allText).toContain("打开侧栏时自动抓取当前视频字幕");
+
+    // Toggle autoFetchOnLoad
+    const autoFetchSpan = subtitlePanel.findAllByType("span").find((s) => s.props.children === "打开侧栏时自动抓取当前视频字幕");
+    const autoFetchCheckbox = autoFetchSpan?.parent?.findByType("input");
+    await act(async () => {
+      autoFetchCheckbox?.props.onChange({ target: { checked: true } });
+    });
 
     // Toggle bilingual checkbox
-    const bilingualSpan = renderer.root.findAllByType("span").find((s) => s.props.children === "默认双语字幕");
+    const bilingualSpan = subtitlePanel.findAllByType("span").find((s) => s.props.children === "默认双语字幕");
     const bilingualCheckbox = bilingualSpan?.parent?.findByType("input");
     await act(async () => {
       bilingualCheckbox?.props.onChange({ target: { checked: true } });
     });
 
+    // Change preferred subtitle language
+    const languageSelect = subtitlePanel.findAllByType("select").find((s) => s.props.value === "zh-CN");
+    await act(async () => {
+      languageSelect?.props.onChange({ target: { value: "en" } });
+    });
+
     // Change target language to Japanese
-    const targetLangSelect = renderer.root.findAllByType("select").find((s) => s.props.value === "zh-CN");
+    const targetLangSelect = subtitlePanel.findAllByType("select").find((s) => s.props.value === "zh-CN");
     await act(async () => {
       targetLangSelect?.props.onChange({ target: { value: "ja" } });
     });
 
     // Change fontSize to lg
-    const fontSizeSelect = renderer.root.findAllByType("select").find((s) => s.props.value === "sm");
+    const fontSizeSelect = subtitlePanel.findAllByType("select").find((s) => s.props.value === "sm");
     await act(async () => {
       fontSizeSelect?.props.onChange({ target: { value: "lg" } });
     });
 
+    // 2. Navigate to sessions panel (会话与导出)
+    const sessionsTab = renderer.root.findAll((node) => node.props.role === "tab").find((t) => t.props.id === "tab-sessions");
+    await act(async () => {
+      sessionsTab?.props.onClick();
+    });
+
+    const sessionsPanel = renderer.root.findByProps({ id: "panel-sessions" });
+    const sessionsText = JSON.stringify(renderer.toJSON());
+    expect(sessionsText).toContain("导出入口提供明确的默认格式快捷操作");
+    expect(sessionsText).toContain("应用于字幕 TXT、Markdown 及双语版本；SRT/VTT 必须保留时轴");
+    expect(sessionsText).toContain("开启会话持久化");
+    expect(sessionsText).toContain("自动根据首次提问生成简短会话标题");
+
+    // Toggle saveHistory to false
+    const saveHistorySpan = sessionsPanel.findAllByType("span").find((s) => s.props.children?.includes("开启会话持久化"));
+    const saveHistoryCheckbox = saveHistorySpan?.parent?.findByType("input");
+    await act(async () => {
+      saveHistoryCheckbox?.props.onChange({ target: { checked: false } });
+    });
+
     // Change default export format to SRT
-    const exportFormatSelect = renderer.root.findAllByType("select").find((s) => s.props.value === "markdown");
+    const exportFormatSelect = sessionsPanel.findAllByType("select").find((s) => s.props.value === "markdown");
     await act(async () => {
       exportFormatSelect?.props.onChange({ target: { value: "srt" } });
     });
 
     // Toggle includeTimestamps to false
-    const tsSpan = renderer.root.findAllByType("span").find((s) => s.props.children === "导出时包含时间戳");
+    const tsSpan = sessionsPanel.findAllByType("span").find((s) => s.props.children === "导出时包含时间戳");
     const tsCheckbox = tsSpan?.parent?.findByType("input");
     await act(async () => {
       tsCheckbox?.props.onChange({ target: { checked: false } });
@@ -368,11 +506,65 @@ describe("Options component navigation and behaviors", () => {
     const setCalls = send.mock.calls.filter(([m]) => m.type === "SET_SETTINGS");
     expect(setCalls).toHaveLength(1);
     const saved: Settings = setCalls[0]![0].settings;
+    expect(saved.language).toBe("en");
+    expect(saved.autoFetchOnLoad).toBe(true);
     expect(saved.subtitle.bilingual).toBe(true);
     expect(saved.subtitle.targetLang).toBe("ja");
     expect(saved.subtitle.fontSize).toBe("lg");
+    expect(saved.chat.saveHistory).toBe(false);
     expect(saved.export.defaultFormat).toBe("srt");
     expect(saved.export.includeTimestamps).toBe(false);
+  });
+
+  it("renders theme in panel-appearance and autoIndex in panel-knowledge and saves them into original Settings keys", async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Options />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 1. Navigate to appearance tab
+    const appearanceTab = renderer.root.findAll((node) => node.props.role === "tab").find((t) => t.props.id === "tab-appearance");
+    await act(async () => {
+      appearanceTab?.props.onClick();
+    });
+
+    const appearancePanel = renderer.root.findByProps({ id: "panel-appearance" });
+    const themeSelect = appearancePanel.findByType("select");
+    expect(themeSelect.props.value).toBe("system");
+    await act(async () => {
+      themeSelect.props.onChange({ target: { value: "dark" } });
+    });
+
+    // 2. Navigate to knowledge tab
+    const knowledgeTab = renderer.root.findAll((node) => node.props.role === "tab").find((t) => t.props.id === "tab-knowledge");
+    await act(async () => {
+      knowledgeTab?.props.onClick();
+    });
+
+    const knowledgePanel = renderer.root.findByProps({ id: "panel-knowledge" });
+    const autoIndexSpan = knowledgePanel.findAllByType("span").find((s) => s.props.children === "获取字幕后自动建立个人知识库索引");
+    expect(autoIndexSpan).toBeDefined();
+    const autoIndexCheckbox = autoIndexSpan?.parent?.findByType("input");
+    expect(autoIndexCheckbox?.props.checked).toBe(false);
+    await act(async () => {
+      autoIndexCheckbox?.props.onChange({ target: { checked: true } });
+    });
+
+    // 3. Click Save
+    const saveButton = renderer.root.findAllByType("button").find((b) => b.props.children === "保存设置");
+    await act(async () => {
+      saveButton?.props.onClick();
+      await Promise.resolve();
+    });
+
+    const setCalls = send.mock.calls.filter(([m]) => m.type === "SET_SETTINGS");
+    expect(setCalls).toHaveLength(1);
+    const saved: Settings = setCalls[0]![0].settings;
+    expect(saved.theme).toBe("dark");
+    expect(saved.knowledgeBase.autoIndex).toBe(true);
   });
 
   it("renders Bailian ASR configuration copy, placeholders, and hints correctly and allows editing", async () => {
@@ -447,4 +639,5 @@ describe("Options component navigation and behaviors", () => {
     expect(lastCall![0].settings.asr.model).toBe("qwen-audio-3.0-asr-flash");
     expect(lastCall![0].settings.asr.language).toBe("zh");
   });
+
 });

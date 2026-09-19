@@ -6,11 +6,10 @@ import { AlertCircleIcon, RefreshIcon } from './icons';
 
 export interface WorkspaceConversationChatProps {
   conversation: Conversation;
+  chat: ReturnType<typeof useChat>;
 }
 
-export function WorkspaceConversationChat({ conversation }: WorkspaceConversationChatProps) {
-  // Never pass a tabId - pure no-video workspace chat
-  const chat = useChat(conversation.id, null);
+export function WorkspaceConversationChat({ conversation, chat }: WorkspaceConversationChatProps) {
   const [draft, setDraft] = useState('');
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -40,12 +39,12 @@ export function WorkspaceConversationChat({ conversation }: WorkspaceConversatio
 
   return (
     <div
-      className="flex h-[520px] flex-col overflow-hidden rounded-xl border border-neutral-200/80 bg-neutral-50/30 dark:border-neutral-800 dark:bg-neutral-900/40"
+      className="flex flex-1 min-h-0 flex-col overflow-hidden rounded-xl border border-neutral-200/80 bg-neutral-50/30 dark:border-neutral-800 dark:bg-neutral-900/40"
       data-testid="workspace-chat-container"
     >
       {/* Chat Messages List */}
       <div
-        className="flex-1 space-y-3 overflow-y-auto p-4"
+        className="flex-1 min-h-0 space-y-3 overflow-y-auto p-4"
         data-testid="workspace-chat-messages"
       >
         {/* Distinct recovery state on history restoration failure */}
@@ -87,7 +86,7 @@ export function WorkspaceConversationChat({ conversation }: WorkspaceConversatio
                 : '请先为当前会话指定知识库项目。'}
             </p>
             <p className="mt-1 text-[11px] text-neutral-400 dark:text-neutral-500">
-              {isScoped ? '输入问题并按回车发送' : '点击上方「编辑知识范围」添加项目'}
+              {isScoped ? '输入问题并按回车发送' : '请在右侧勾选知识库项目以添加范围'}
             </p>
           </div>
         )}
@@ -122,7 +121,7 @@ export function WorkspaceConversationChat({ conversation }: WorkspaceConversatio
           data-testid="chat-scope-prompt"
           className="border-t border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
         >
-          当前会话尚未关联知识库项目，请先在上方点击「编辑知识范围」选择至少一个项目以开始对话。
+          当前会话尚未关联知识库项目，请在右侧勾选至少一个项目以开始对话。
         </div>
       )}
 
@@ -130,13 +129,15 @@ export function WorkspaceConversationChat({ conversation }: WorkspaceConversatio
       <div className="border-t border-neutral-200/80 bg-white p-3 dark:border-neutral-800 dark:bg-neutral-900">
         <div className="rounded-xl border border-neutral-200 bg-neutral-50/90 p-2 transition focus-within:border-blue-500 focus-within:bg-white focus-within:ring-1 focus-within:ring-blue-500/20 dark:border-neutral-700/60 dark:bg-neutral-800/60 dark:focus-within:border-blue-400 dark:focus-within:bg-neutral-800">
           <textarea
+            id="workspace-chat-textarea"
+            name="workspace-chat-draft"
             data-testid="workspace-chat-textarea"
             className="w-full resize-none bg-transparent text-xs leading-relaxed text-neutral-900 placeholder:text-neutral-400 outline-none disabled:cursor-not-allowed disabled:opacity-50 dark:text-neutral-100 dark:placeholder:text-neutral-500"
             rows={2}
             value={draft}
             placeholder={
               !isScoped
-                ? '请先关联知识库项目以开启对话…'
+                ? '请先在右侧关联知识库项目以开启对话…'
                 : isRestorationActive
                   ? '会话历史加载中或加载失败，请稍后…'
                   : '向项目知识库提问… (Enter 发送，Shift+Enter 换行)'
