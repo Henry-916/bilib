@@ -57,7 +57,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
         scope: 'global',
         video: null,
         videoKey: null,
-        projectIds: ['p-1', 'p-2'], // Multi-project -> appears under p-1, p-2, and root fallback
+        projectIds: ['p-1', 'p-2'], // Multi-project -> appears under p-1, p-2, and root
         status: 'active',
         createdAt: todayMs,
         updatedAt: todayMs,
@@ -68,7 +68,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
         scope: 'global',
         video: null,
         videoKey: null,
-        projectIds: ['p-1'], // Single-project -> appears only under p-1, NOT in root fallback
+        projectIds: ['p-1'], // Single-project -> appears under p-1, and also in root (全部会话)
         status: 'active',
         createdAt: yesterdayMs,
         updatedAt: yesterdayMs,
@@ -248,16 +248,16 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       expect(p1Item[0]?.findByType('span').children).toContain('跨项目会话');
       expect(p2Item[0]?.findByType('span').children).toContain('跨项目会话');
 
-      // Also in root fallback
+      // Also in root section (全部会话)
       const rootSection = byTestId(renderer.root, 'nav-conversations-section');
       const rootShared = rootSection.findAllByProps({ 'data-testid': 'conversation-nav-item-c-shared' });
       expect(rootShared.length).toBe(1);
 
-      // Single-project conversation c-yesterday is ONLY under p-1, NOT in root fallback
+      // Single-project conversation c-yesterday is under p-1, AND also appears in root (全部会话)
       const p1Yesterday = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-yesterday', 'data-project-id': 'p-1' });
       expect(p1Yesterday.length).toBe(1);
       const rootYesterday = rootSection.findAllByProps({ 'data-testid': 'conversation-nav-item-c-yesterday' });
-      expect(rootYesterday.length).toBe(0);
+      expect(rootYesterday.length).toBe(1);
     });
 
     it('marks project selected on source routes (#/p/{projectId}/s/{sourceId})', async () => {
@@ -373,7 +373,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       expect(todayGroup.conversations.map((c) => c.title)).toEqual(['今天新', '今天旧']);
     });
 
-    it('renders time group headers with sticky styling in root fallback section', async () => {
+    it('renders time group headers with sticky styling in root conversations section', async () => {
       let renderer!: ReactTestRenderer;
       await act(async () => {
         renderer = create(<Workspace />);
@@ -383,9 +383,10 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       expect(todayHeader.props.className).toContain('sticky');
       expect(todayHeader.children).toContain('今天');
 
-      // Root fallback has 3 items: c-shared (multi-project), c-week, c-earlier
+      // Root section has all 4 items: c-shared (multi-project), c-yesterday (single-project), c-week, c-earlier
       const rootSection = byTestId(renderer.root, 'nav-conversations-section');
       expect(rootSection.findAllByProps({ 'data-testid': 'conversation-nav-item-c-shared' }).length).toBe(1);
+      expect(rootSection.findAllByProps({ 'data-testid': 'conversation-nav-item-c-yesterday' }).length).toBe(1);
       expect(rootSection.findAllByProps({ 'data-testid': 'conversation-nav-item-c-week' }).length).toBe(1);
       expect(rootSection.findAllByProps({ 'data-testid': 'conversation-nav-item-c-earlier' }).length).toBe(1);
     });
@@ -557,7 +558,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       });
 
       expect(window.location.hash).toBe('#/');
-      expect(allByTestId(renderer.root, 'empty-detail-placeholder').length).toBe(1);
+      expect(allByTestId(renderer.root, 'workspace-home').length).toBe(1);
     });
   });
 
@@ -800,6 +801,31 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
 
       expect(allByTestId(renderer.root, 'nav-rail-collapsed').length).toBe(0);
       expect(allByTestId(renderer.root, 'nav-projects-section').length).toBe(1);
+    });
+
+    it('collapsed left icon rail displays rootConversations count and navigates to rootConversations[0] on click', async () => {
+      (window as unknown as { innerWidth: number }).innerWidth = 900;
+      window.location.hash = '#/p/p-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      expect(allByTestId(renderer.root, 'nav-rail-collapsed').length).toBe(1);
+
+      const convRailBtn = renderer.root.findByProps({ 'data-testid': 'nav-collapsed-conversations-btn' });
+      // Total rootConversations count is mockConversations.length (4)
+      expect(convRailBtn.props.title).toBe('全部会话 (4)');
+      expect(convRailBtn.props['aria-label']).toBe('全部会话 (4)');
+      expect(convRailBtn.findByType('span').children).toContain('4');
+
+      // Click collapsed rail button navigates to rootConversations[0]
+      await act(async () => {
+        convRailBtn.props.onClick();
+      });
+
+      expect(window.location.hash).toBe('#/c/c-shared');
+      expect(allByTestId(renderer.root, 'conversation-detail').length).toBe(1);
     });
   });
 });

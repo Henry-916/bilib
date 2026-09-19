@@ -14,7 +14,7 @@ import { McpPanel } from './McpPanel';
 import { KnowledgeRetrievalPanel } from './KnowledgeRetrievalPanel';
 import { buttonClass, inputClass, monoInputClass, panelCardClass, primaryButtonClass } from './styles';
 import {
-  GeneralIcon,
+  AppearanceIcon,
   KnowledgeSearchIcon,
   McpIcon,
   MicIcon,
@@ -23,6 +23,7 @@ import {
   SessionsIcon,
   SitesIcon,
   StorageIcon,
+  SubtitleIcon,
 } from './categoryIcons';
 
 export type CategoryId =
@@ -30,10 +31,11 @@ export type CategoryId =
   | 'asr'
   | 'mcp'
   | 'sites'
+  | 'subtitle'
+  | 'knowledge'
   | 'prompts'
   | 'sessions'
-  | 'knowledge'
-  | 'general'
+  | 'appearance'
   | 'storage';
 
 export interface CategoryDef {
@@ -42,17 +44,48 @@ export interface CategoryDef {
   icon: (props: { className?: string }) => ReactNode;
 }
 
-export const CATEGORIES: CategoryDef[] = [
-  { id: 'providers', label: '模型提供商', icon: ProviderIcon },
-  { id: 'asr', label: '语音识别', icon: MicIcon },
-  { id: 'mcp', label: 'MCP 工具', icon: McpIcon },
-  { id: 'sites', label: '允许的网站', icon: SitesIcon },
-  { id: 'prompts', label: '快捷提示词', icon: PromptsIcon },
-  { id: 'sessions', label: '会话与字幕及导出', icon: SessionsIcon },
-  { id: 'knowledge', label: '知识库检索', icon: KnowledgeSearchIcon },
-  { id: 'general', label: '通用设置', icon: GeneralIcon },
-  { id: 'storage', label: '本地数据', icon: StorageIcon },
+export interface CategoryGroupDef {
+  id: string;
+  label: string;
+  testId: string;
+  categories: CategoryDef[];
+}
+
+export const CATEGORY_GROUPS: CategoryGroupDef[] = [
+  {
+    id: 'model',
+    label: '模型与能力',
+    testId: 'options-category-group-model',
+    categories: [
+      { id: 'providers', label: '模型提供商', icon: ProviderIcon },
+      { id: 'asr', label: '语音识别', icon: MicIcon },
+      { id: 'mcp', label: 'MCP 工具', icon: McpIcon },
+    ],
+  },
+  {
+    id: 'translation',
+    label: '字幕与知识',
+    testId: 'options-category-group-translation',
+    categories: [
+      { id: 'sites', label: '允许的网站', icon: SitesIcon },
+      { id: 'subtitle', label: '字幕与翻译', icon: SubtitleIcon },
+      { id: 'knowledge', label: '知识库检索', icon: KnowledgeSearchIcon },
+    ],
+  },
+  {
+    id: 'app',
+    label: '应用',
+    testId: 'options-category-group-app',
+    categories: [
+      { id: 'prompts', label: '快捷提示词', icon: PromptsIcon },
+      { id: 'sessions', label: '会话与导出', icon: SessionsIcon },
+      { id: 'appearance', label: '外观', icon: AppearanceIcon },
+      { id: 'storage', label: '本地数据', icon: StorageIcon },
+    ],
+  },
 ];
+
+export const CATEGORIES: CategoryDef[] = CATEGORY_GROUPS.flatMap((group) => group.categories);
 
 /** 几个常用起点，每个字段都还能改。 */
 const PRESETS: Array<Pick<Provider, 'name' | 'baseURL' | 'model'>> = [
@@ -317,62 +350,81 @@ export function Options() {
           </label>
           <select
             id="category-select"
+            name="category-select"
             aria-label="设置分类"
             value={activeCategory}
-            onChange={(event) => setActiveCategory(event.target.value as CategoryId)}
+            onChange={(event) => {
+              const value = event.target.value;
+              setActiveCategory((value === 'general' ? 'appearance' : value) as CategoryId);
+            }}
             className="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-medium text-neutral-800 shadow-sm focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
           >
-            {CATEGORIES.map((category) => (
-              <option key={category.id} value={category.id}>
-                {category.label}
-              </option>
+            {CATEGORY_GROUPS.map((group) => (
+              <optgroup key={group.id} label={group.label}>
+                {group.categories.map((category) => (
+                  <option key={category.id} value={category.id}>
+                    {category.label}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </div>
 
         {/* 左侧 220px 分类导航 */}
         <nav
-          className="hidden w-[220px] shrink-0 space-y-1 rounded-xl border border-neutral-200 bg-white p-2 shadow-sm dark:border-neutral-800 dark:bg-neutral-900 md:block"
+          className="hidden w-[220px] shrink-0 space-y-3 rounded-xl border border-neutral-200 bg-white p-2 shadow-sm dark:border-neutral-800 dark:bg-neutral-900 md:block"
           aria-label="设置分类导航"
           role="tablist"
           aria-orientation="vertical"
         >
-          <div className="px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-            设置分类
-          </div>
-          {CATEGORIES.map((category) => {
-            const isActive = activeCategory === category.id;
-            const Icon = category.icon;
-            const categoryIndex = CATEGORIES.indexOf(category);
-            return (
-              <button
-                key={category.id}
-                id={`tab-${category.id}`}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                aria-controls={`panel-${category.id}`}
-                tabIndex={isActive ? 0 : -1}
-                ref={(element) => {
-                  categoryButtonRefs.current[category.id] = element;
-                }}
-                onClick={() => setActiveCategory(category.id)}
-                onKeyDown={(event) => handleCategoryKeyDown(event, categoryIndex)}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition ${
-                  isActive
-                    ? 'bg-blue-50 font-semibold text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
-                    : 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200'
+          {CATEGORY_GROUPS.map((group, groupIndex) => (
+            <div key={group.id} className="space-y-1">
+              <div
+                data-testid={group.testId}
+                className={`px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-neutral-400 dark:text-neutral-500 ${
+                  groupIndex > 0 ? 'pt-2' : ''
                 }`}
               >
-                <Icon
-                  className={`h-4 w-4 shrink-0 ${
-                    isActive ? 'text-blue-600 dark:text-blue-400' : 'text-neutral-400 dark:text-neutral-500'
-                  }`}
-                />
-                <span className="truncate">{category.label}</span>
-              </button>
-            );
-          })}
+                {group.label}
+              </div>
+              {group.categories.map((category) => {
+                const isActive = activeCategory === category.id;
+                const Icon = category.icon;
+                const categoryIndex = CATEGORIES.findIndex((c) => c.id === category.id);
+                return (
+                  <button
+                    key={category.id}
+                    id={`tab-${category.id}`}
+                    data-testid={`tab-${category.id}`}
+                    {...(category.id === 'appearance' ? { 'data-alias': 'tab-general' } : {})}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    aria-controls={`panel-${category.id}`}
+                    tabIndex={isActive ? 0 : -1}
+                    ref={(element) => {
+                      categoryButtonRefs.current[category.id] = element;
+                    }}
+                    onClick={() => setActiveCategory(category.id)}
+                    onKeyDown={(event) => handleCategoryKeyDown(event, categoryIndex)}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition ${
+                      isActive
+                        ? 'bg-blue-50 font-semibold text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                        : 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200'
+                    }`}
+                  >
+                    <Icon
+                      className={`h-4 w-4 shrink-0 ${
+                        isActive ? 'text-blue-600 dark:text-blue-400' : 'text-neutral-400 dark:text-neutral-500'
+                      }`}
+                    />
+                    <span className="truncate">{category.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         {/* 右侧配置区：所有分类保持挂载，切换时不卸载任何表单与状态 */}
@@ -381,6 +433,7 @@ export function Options() {
           <section
             role="tabpanel"
             id="panel-providers"
+            data-testid="panel-providers"
             aria-labelledby="tab-providers"
             hidden={activeCategory !== 'providers'}
             className={activeCategory === 'providers' ? panelCardClass : 'hidden'}
@@ -415,6 +468,7 @@ export function Options() {
                       <label className="flex cursor-pointer items-center gap-2">
                         <input
                           type="radio"
+                          id={`provider-active-${provider.id}`}
                           name="active-provider"
                           checked={isActive}
                           onChange={() => update({ activeProviderId: provider.id })}
@@ -461,6 +515,8 @@ export function Options() {
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                       <Field label="名称">
                         <input
+                          id={`provider-name-${provider.id}`}
+                          name={`provider-name-${provider.id}`}
                           className={inputClass}
                           value={provider.name}
                           onChange={(event) => patchProvider(provider.id, { name: event.target.value })}
@@ -469,6 +525,8 @@ export function Options() {
                       </Field>
                       <Field label="模型 ID">
                         <input
+                          id={`provider-model-${provider.id}`}
+                          name={`provider-model-${provider.id}`}
                           className={monoInputClass}
                           value={provider.model}
                           onChange={(event) => patchProvider(provider.id, { model: event.target.value })}
@@ -480,6 +538,8 @@ export function Options() {
                     {/* 长 URL 整行 */}
                     <Field label="Base URL">
                       <input
+                        id={`provider-base-url-${provider.id}`}
+                        name={`provider-base-url-${provider.id}`}
                         className={monoInputClass}
                         value={provider.baseURL}
                         onChange={(event) => patchProvider(provider.id, { baseURL: event.target.value })}
@@ -491,6 +551,8 @@ export function Options() {
                     <Field label="API 密钥">
                       <input
                         type="password"
+                        id={`provider-api-key-${provider.id}`}
+                        name={`provider-api-key-${provider.id}`}
                         className={monoInputClass}
                         value={provider.apiKey}
                         onChange={(event) => patchProvider(provider.id, { apiKey: event.target.value })}
@@ -501,6 +563,8 @@ export function Options() {
                     <label className="flex cursor-pointer items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400">
                       <input
                         type="checkbox"
+                        id={`provider-vision-${provider.id}`}
+                        name={`provider-vision-${provider.id}`}
                         checked={provider.capabilities?.vision ?? false}
                         onChange={(event) =>
                           patchProvider(provider.id, {
@@ -537,6 +601,7 @@ export function Options() {
           <section
             role="tabpanel"
             id="panel-asr"
+            data-testid="panel-asr"
             aria-labelledby="tab-asr"
             hidden={activeCategory !== 'asr'}
             className={activeCategory === 'asr' ? panelCardClass : 'hidden'}
@@ -549,6 +614,8 @@ export function Options() {
             <label className="flex cursor-pointer items-center gap-2 text-xs">
               <input
                 type="checkbox"
+                id="asr-enabled"
+                name="asr-enabled"
                 checked={settings.asr.enabled}
                 onChange={(event) => update({ asr: { ...settings.asr, enabled: event.target.checked } })}
               />
@@ -563,6 +630,8 @@ export function Options() {
                   hint="请输入阿里云百炼工作空间根地址（例如 https://<WorkspaceId>.cn-beijing.maas.aliyuncs.com）。扩展会自动请求固定的 Qwen Audio 端点 /api/v1/services/aigc/multimodal-generation/generation，请勿输入任何 /audio/transcriptions 路径或接口后缀。"
                 >
                   <input
+                    id="asr-base-url"
+                    name="asr-base-url"
                     className={monoInputClass}
                     value={settings.asr.baseURL}
                     onChange={(event) => update({ asr: { ...settings.asr, baseURL: event.target.value } })}
@@ -574,6 +643,8 @@ export function Options() {
                 <Field label="ASR API 密钥">
                   <input
                     type="password"
+                    id="asr-api-key"
+                    name="asr-api-key"
                     className={monoInputClass}
                     value={settings.asr.apiKey}
                     onChange={(event) => update({ asr: { ...settings.asr, apiKey: event.target.value } })}
@@ -587,6 +658,8 @@ export function Options() {
                     hint="默认推荐使用 qwen-audio-3.0-asr-flash 模型。"
                   >
                     <input
+                      id="asr-model"
+                      name="asr-model"
                       className={monoInputClass}
                       value={settings.asr.model}
                       onChange={(event) => update({ asr: { ...settings.asr, model: event.target.value } })}
@@ -599,6 +672,8 @@ export function Options() {
                     hint="「自动检测」不向接口发送语言提示，由模型自主判断语种；选择「中文」或「English」将作为识别提示发送。"
                   >
                     <select
+                      id="asr-language"
+                      name="asr-language"
                       className={inputClass}
                       value={settings.asr.language ?? 'auto'}
                       onChange={(event) =>
@@ -624,6 +699,7 @@ export function Options() {
           <section
             role="tabpanel"
             id="panel-mcp"
+            data-testid="panel-mcp"
             aria-labelledby="tab-mcp"
             hidden={activeCategory !== 'mcp'}
             className={activeCategory === 'mcp' ? panelCardClass : 'hidden'}
@@ -639,6 +715,7 @@ export function Options() {
           <section
             role="tabpanel"
             id="panel-sites"
+            data-testid="panel-sites"
             aria-labelledby="tab-sites"
             hidden={activeCategory !== 'sites'}
             className={activeCategory === 'sites' ? panelCardClass : 'hidden'}
@@ -650,10 +727,145 @@ export function Options() {
             <SiteList sites={settings.extraSites} onChange={(extraSites) => update({ extraSites })} />
           </section>
 
-          {/* 5. 快捷提示词 */}
+          {/* 5. 字幕与翻译 */}
+          <section
+            role="tabpanel"
+            id="panel-subtitle"
+            data-testid="panel-subtitle"
+            aria-labelledby="tab-subtitle"
+            hidden={activeCategory !== 'subtitle'}
+            className={activeCategory === 'subtitle' ? panelCardClass : 'hidden'}
+          >
+            <PanelHeader
+              title="字幕与翻译"
+              description="配置首选字幕语言、自动抓取行为、双语对照展示与翻译目标语言及排版字号。"
+            />
+
+            {/* 字幕抓取与显示 */}
+            <div className="space-y-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                字幕抓取与显示
+              </h3>
+              <div className="space-y-2.5">
+                <label className="flex cursor-pointer items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    id="auto-fetch-on-load"
+                    name="auto-fetch-on-load"
+                    checked={settings.autoFetchOnLoad}
+                    onChange={(event) => update({ autoFetchOnLoad: event.target.checked })}
+                  />
+                  <span>打开侧栏时自动抓取当前视频字幕</span>
+                </label>
+                <div className="space-y-1">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      id="subtitle-bilingual"
+                      name="subtitle-bilingual"
+                      checked={settings.subtitle.bilingual}
+                      onChange={(event) =>
+                        update({ subtitle: { ...settings.subtitle, bilingual: event.target.checked } })
+                      }
+                    />
+                    <span className="font-medium">默认双语字幕</span>
+                  </label>
+                  <p className="pl-5 text-[11px] leading-relaxed text-neutral-400 dark:text-neutral-500">
+                    有有效译文时默认以双语对照展示；在面板中手动切换后，当前视频与语言内保留选择；无译文时显示原文，不自动发起付费翻译。
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* 语言与排版 */}
+            <div className="space-y-3 border-t border-neutral-200 pt-5 dark:border-neutral-800">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                语言与排版
+              </h3>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <Field
+                  label="首选字幕语言"
+                  hint="视频提供多条字幕轨时优先抓取哪一条；没有匹配的就用第一条。界面始终是中文。"
+                >
+                  <select
+                    id="preferred-language"
+                    name="preferred-language"
+                    className={inputClass}
+                    value={settings.language}
+                    onChange={(event) => update({ language: event.target.value as Settings['language'] })}
+                  >
+                    <option value="zh-CN">中文</option>
+                    <option value="en">English</option>
+                  </select>
+                </Field>
+                <Field
+                  label="字幕翻译目标语言"
+                  hint="驱动 AI 翻译请求与译文缓存匹配，同时作为导出时的目标语言标注。"
+                >
+                  <select
+                    id="subtitle-target-lang"
+                    name="subtitle-target-lang"
+                    className={inputClass}
+                    value={settings.subtitle.targetLang}
+                    onChange={(event) =>
+                      update({ subtitle: { ...settings.subtitle, targetLang: event.target.value } })
+                    }
+                  >
+                    <option value="zh-CN">中文 (zh-CN)</option>
+                    <option value="en">English (en)</option>
+                    <option value="ja">日本語 (ja)</option>
+                    <option value="ko">한국어 (ko)</option>
+                  </select>
+                </Field>
+                <Field
+                  label="字幕字号"
+                  hint="实时改变侧栏字幕正文及译文字号（小 / 中 / 大），保持排版可读。"
+                >
+                  <select
+                    id="subtitle-font-size"
+                    name="subtitle-font-size"
+                    className={inputClass}
+                    value={settings.subtitle.fontSize}
+                    onChange={(event) =>
+                      update({
+                        subtitle: {
+                          ...settings.subtitle,
+                          fontSize: event.target.value as Settings['subtitle']['fontSize'],
+                        },
+                      })
+                    }
+                  >
+                    <option value="sm">小 (sm)</option>
+                    <option value="base">中 (base)</option>
+                    <option value="lg">大 (lg)</option>
+                  </select>
+                </Field>
+              </div>
+            </div>
+          </section>
+
+          {/* 6. 知识库检索 */}
+          <section
+            role="tabpanel"
+            id="panel-knowledge"
+            data-testid="panel-knowledge"
+            aria-labelledby="tab-knowledge"
+            hidden={activeCategory !== 'knowledge'}
+            className={activeCategory === 'knowledge' ? panelCardClass : 'hidden'}
+          >
+            <KnowledgeRetrievalPanel
+              key={saveCount}
+              knowledgeBase={settings.knowledgeBase}
+              active={activeCategory === 'knowledge'}
+              onChange={(knowledgeBase) => update({ knowledgeBase })}
+            />
+          </section>
+
+          {/* 7. 快捷提示词 */}
           <section
             role="tabpanel"
             id="panel-prompts"
+            data-testid="panel-prompts"
             aria-labelledby="tab-prompts"
             hidden={activeCategory !== 'prompts'}
             className={activeCategory === 'prompts' ? panelCardClass : 'hidden'}
@@ -682,6 +894,8 @@ export function Options() {
                     <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-400">
                       <input
                         type="checkbox"
+                        id={`quick-prompt-enabled-${preset.id}`}
+                        name={`quick-prompt-enabled-${preset.id}`}
                         checked={preset.enabled}
                         onChange={(event) => patchPreset(preset.id, { enabled: event.target.checked })}
                         title="在侧栏启用此快捷操作"
@@ -689,6 +903,8 @@ export function Options() {
                       <span>启用</span>
                     </label>
                     <input
+                      id={`quick-prompt-name-${preset.id}`}
+                      name={`quick-prompt-name-${preset.id}`}
                       className="min-w-0 flex-1 basis-40 rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-xs font-medium dark:border-neutral-700 dark:bg-neutral-800"
                       aria-label="快捷提示词名称"
                       value={preset.name}
@@ -696,6 +912,8 @@ export function Options() {
                       placeholder="按钮名称"
                     />
                     <select
+                      id={`quick-prompt-scope-${preset.id}`}
+                      name={`quick-prompt-scope-${preset.id}`}
                       className="min-w-0 max-w-full flex-1 rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-xs dark:border-neutral-700 dark:bg-neutral-800 sm:flex-none"
                       aria-label="快捷提示词范围"
                       value={preset.scope}
@@ -719,6 +937,8 @@ export function Options() {
                   {/* 提示词整行 */}
                   <Field label="指令内容">
                     <textarea
+                      id={`quick-prompt-content-${preset.id}`}
+                      name={`quick-prompt-content-${preset.id}`}
                       rows={3}
                       className={`${inputClass} leading-relaxed font-mono text-xs`}
                       value={preset.prompt}
@@ -731,17 +951,18 @@ export function Options() {
             </div>
           </section>
 
-          {/* 6. 会话与字幕及导出 */}
+          {/* 8. 会话与导出 */}
           <section
             role="tabpanel"
             id="panel-sessions"
+            data-testid="panel-sessions"
             aria-labelledby="tab-sessions"
             hidden={activeCategory !== 'sessions'}
             className={activeCategory === 'sessions' ? panelCardClass : 'hidden'}
           >
             <PanelHeader
-              title="会话与字幕及导出"
-              description="管理会话持久化、双语字幕显示及字幕数据导出参数。"
+              title="会话与导出"
+              description="管理会话持久化与标题生成，以及导出默认格式与时间戳设置。"
             />
 
             {/* 会话配置 */}
@@ -753,6 +974,8 @@ export function Options() {
                 <label className="flex cursor-pointer items-center gap-2 text-xs">
                   <input
                     type="checkbox"
+                    id="chat-save-history"
+                    name="chat-save-history"
                     checked={settings.chat.saveHistory}
                     onChange={(event) =>
                       update({ chat: { ...settings.chat, saveHistory: event.target.checked } })
@@ -763,6 +986,8 @@ export function Options() {
                 <label className="flex cursor-pointer items-center gap-2 text-xs">
                   <input
                     type="checkbox"
+                    id="chat-auto-title"
+                    name="chat-auto-title"
                     checked={settings.chat.autoTitle}
                     onChange={(event) =>
                       update({ chat: { ...settings.chat, autoTitle: event.target.checked } })
@@ -770,83 +995,13 @@ export function Options() {
                   />
                   <span>自动根据首次提问生成简短会话标题</span>
                 </label>
-                <label className="flex cursor-pointer items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={settings.autoFetchOnLoad}
-                    onChange={(event) => update({ autoFetchOnLoad: event.target.checked })}
-                  />
-                  <span>打开侧栏时自动抓取当前视频字幕</span>
-                </label>
               </div>
             </div>
 
-            {/* 字幕配置：宽屏下并排 */}
+            {/* 导出配置 */}
             <div className="space-y-3 border-t border-neutral-200 pt-5 dark:border-neutral-800">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                字幕设置
-              </h3>
-              <div className="space-y-1">
-                <label className="flex cursor-pointer items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={settings.subtitle.bilingual}
-                    onChange={(event) =>
-                      update({ subtitle: { ...settings.subtitle, bilingual: event.target.checked } })
-                    }
-                  />
-                  <span className="font-medium">默认双语字幕</span>
-                </label>
-                <p className="pl-5 text-[11px] leading-relaxed text-neutral-400 dark:text-neutral-500">
-                  有有效译文时默认以双语对照展示；在面板中手动切换后，当前视频与语言内保留选择；无译文时显示原文，不自动发起付费翻译。
-                </p>
-              </div>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <Field
-                  label="字幕翻译目标语言"
-                  hint="驱动 AI 翻译请求与译文缓存匹配，同时作为导出时的目标语言标注。"
-                >
-                  <select
-                    className={inputClass}
-                    value={settings.subtitle.targetLang}
-                    onChange={(event) =>
-                      update({ subtitle: { ...settings.subtitle, targetLang: event.target.value } })
-                    }
-                  >
-                    <option value="zh-CN">中文 (zh-CN)</option>
-                    <option value="en">English (en)</option>
-                    <option value="ja">日本語 (ja)</option>
-                    <option value="ko">한국어 (ko)</option>
-                  </select>
-                </Field>
-                <Field
-                  label="字幕字号"
-                  hint="实时改变侧栏字幕正文及译文字号（小 / 中 / 大），保持排版可读。"
-                >
-                  <select
-                    className={inputClass}
-                    value={settings.subtitle.fontSize}
-                    onChange={(event) =>
-                      update({
-                        subtitle: {
-                          ...settings.subtitle,
-                          fontSize: event.target.value as Settings['subtitle']['fontSize'],
-                        },
-                      })
-                    }
-                  >
-                    <option value="sm">小 (sm)</option>
-                    <option value="base">中 (base)</option>
-                    <option value="lg">大 (lg)</option>
-                  </select>
-                </Field>
-              </div>
-            </div>
-
-            {/* 导出与知识库：宽屏下并排 */}
-            <div className="space-y-3 border-t border-neutral-200 pt-5 dark:border-neutral-800">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                导出与知识库
+                导出设置
               </h3>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <Field
@@ -854,6 +1009,8 @@ export function Options() {
                   hint="导出入口提供明确的默认格式快捷操作，同时保留其他格式选择。"
                 >
                   <select
+                    id="export-default-format"
+                    name="export-default-format"
                     className={inputClass}
                     value={settings.export.defaultFormat}
                     onChange={(event) =>
@@ -880,6 +1037,8 @@ export function Options() {
                     <label className="flex cursor-pointer items-center gap-2 pt-1 text-xs">
                       <input
                         type="checkbox"
+                        id="export-include-timestamps"
+                        name="export-include-timestamps"
                         checked={settings.export.includeTimestamps}
                         onChange={(event) =>
                           update({ export: { ...settings.export, includeTimestamps: event.target.checked } })
@@ -890,70 +1049,28 @@ export function Options() {
                   </Field>
                 </div>
               </div>
-              <div className="space-y-1 pt-1">
-                <label className="flex cursor-pointer items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={settings.knowledgeBase.autoIndex}
-                    onChange={(event) =>
-                      update({
-                        knowledgeBase: { ...settings.knowledgeBase, autoIndex: event.target.checked },
-                      })
-                    }
-                  />
-                  <span className="font-medium">获取字幕后自动建立个人知识库索引</span>
-                </label>
-                <p className="pl-5 text-[11px] leading-relaxed text-neutral-400 dark:text-neutral-500">
-                  在原始字幕成功获取或 ASR 最终成功落库后自动入库；关闭时保留手动存库。
-                </p>
-              </div>
             </div>
           </section>
 
-          {/* 7. 知识库检索 */}
+          {/* 9. 外观 */}
           <section
             role="tabpanel"
-            id="panel-knowledge"
-            aria-labelledby="tab-knowledge"
-            hidden={activeCategory !== 'knowledge'}
-            className={activeCategory === 'knowledge' ? panelCardClass : 'hidden'}
-          >
-            <KnowledgeRetrievalPanel
-              key={saveCount}
-              knowledgeBase={settings.knowledgeBase}
-              active={activeCategory === 'knowledge'}
-              onChange={(knowledgeBase) => update({ knowledgeBase })}
-            />
-          </section>
-
-          {/* 8. 通用设置 */}
-          <section
-            role="tabpanel"
-            id="panel-general"
-            aria-labelledby="tab-general"
-            hidden={activeCategory !== 'general'}
-            className={activeCategory === 'general' ? panelCardClass : 'hidden'}
+            id="panel-appearance"
+            data-testid="panel-appearance"
+            data-alias="panel-general"
+            aria-labelledby="tab-appearance"
+            hidden={activeCategory !== 'appearance'}
+            className={activeCategory === 'appearance' ? panelCardClass : 'hidden'}
           >
             <PanelHeader
-              title="通用设置"
-              description="配置首选字幕语言与明暗主题模式。"
+              title="外观"
+              description="配置界面明暗主题显示模式。"
             />
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field
-                label="首选字幕语言"
-                hint="视频提供多条字幕轨时优先抓取哪一条；没有匹配的就用第一条。界面始终是中文。"
-              >
+            <div className="max-w-xs">
+              <Field label="界面主题" hint="设置插件界面明暗主题显示风格。">
                 <select
-                  className={inputClass}
-                  value={settings.language}
-                  onChange={(event) => update({ language: event.target.value as Settings['language'] })}
-                >
-                  <option value="zh-CN">中文</option>
-                  <option value="en">English</option>
-                </select>
-              </Field>
-              <Field label="界面主题">
-                <select
+                  id="appearance-theme"
+                  name="appearance-theme"
                   className={inputClass}
                   value={settings.theme}
                   onChange={(event) => {
@@ -970,10 +1087,11 @@ export function Options() {
             </div>
           </section>
 
-          {/* 9. 本地数据 */}
+          {/* 10. 本地数据 */}
           <section
             role="tabpanel"
             id="panel-storage"
+            data-testid="panel-storage"
             aria-labelledby="tab-storage"
             hidden={activeCategory !== 'storage'}
             className={activeCategory === 'storage' ? panelCardClass : 'hidden'}
@@ -1152,6 +1270,8 @@ function SiteList({ sites, onChange }: { sites: string[]; onChange: (next: strin
       )}
       <div className="flex gap-2">
         <input
+          id="site-list-add-input"
+          name="site-list-add-input"
           className={`${monoInputClass} flex-1`}
           value={draft}
           placeholder="例如：coursera.org"

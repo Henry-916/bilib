@@ -284,7 +284,7 @@ describe('Workspace lifecycle (Slice A)', () => {
 
     expect(callsOf('DELETE_PROJECT')).toEqual([{ type: 'DELETE_PROJECT', projectId: 'p-1' }]);
     expect(allByTestId(renderer.root, 'project-detail')).toHaveLength(0);
-    expect(byTestId(renderer.root, 'empty-detail-placeholder')).toBeDefined();
+    expect(byTestId(renderer.root, 'workspace-home')).toBeDefined();
     expect(allByTestId(renderer.root, 'project-nav-item-p-1')).toHaveLength(0);
     expect(callsOf('GET_CONVERSATIONS').length).toBeGreaterThan(convRefreshesBefore);
 
@@ -338,7 +338,7 @@ describe('Workspace lifecycle (Slice A)', () => {
     projects = projects.filter((p) => p.id !== 'p-2');
     await click(renderer.root.findByProps({ 'aria-label': '刷新项目列表' }));
     expect(allByTestId(renderer.root, 'project-detail')).toHaveLength(0);
-    expect(byTestId(renderer.root, 'empty-detail-placeholder')).toBeDefined();
+    expect(byTestId(renderer.root, 'workspace-home')).toBeDefined();
   });
 
   it('removes a Source membership only from the current project after confirmation', async () => {
@@ -374,7 +374,7 @@ describe('Workspace lifecycle (Slice A)', () => {
 
   it('renames a conversation through UPDATE_CONVERSATION', async () => {
     const renderer = await render();
-    await click(byTestId(renderer.root, 'conversation-nav-item-c-1'));
+    await click(allByTestId(renderer.root, 'conversation-nav-item-c-1')[0]!);
     await click(byTestId(renderer.root, 'rename-conversation-btn'));
     await type(byTestId(renderer.root, 'rename-conversation-input'), '新的标题');
     await submit(byTestId(renderer.root, 'rename-conversation-form'));
@@ -387,7 +387,7 @@ describe('Workspace lifecycle (Slice A)', () => {
 
   it('deleting the selected conversation requires confirmation and leaves no stale detail or chat', async () => {
     const renderer = await render();
-    await click(byTestId(renderer.root, 'conversation-nav-item-c-1'));
+    await click(allByTestId(renderer.root, 'conversation-nav-item-c-1')[0]!);
     await click(byTestId(renderer.root, 'delete-conversation-btn'));
     expect(callsOf('DELETE_CONVERSATION')).toHaveLength(0);
     await click(byTestId(renderer.root, 'delete-conversation-btn-confirm-btn'));
@@ -396,7 +396,7 @@ describe('Workspace lifecycle (Slice A)', () => {
     expect(allByTestId(renderer.root, 'conversation-detail')).toHaveLength(0);
     expect(allByTestId(renderer.root, 'workspace-chat-container')).toHaveLength(0);
     expect(allByTestId(renderer.root, 'conversation-nav-item-c-1')).toHaveLength(0);
-    expect(byTestId(renderer.root, 'conversation-nav-item-c-2')).toBeDefined();
+    expect(allByTestId(renderer.root, 'conversation-nav-item-c-2').length).toBeGreaterThanOrEqual(1);
   });
 
   it('conversation delete failure keeps it selected and shows the error', async () => {
@@ -404,7 +404,7 @@ describe('Workspace lifecycle (Slice A)', () => {
       throw new Error('删除失败');
     };
     const renderer = await render();
-    await click(byTestId(renderer.root, 'conversation-nav-item-c-2'));
+    await click(allByTestId(renderer.root, 'conversation-nav-item-c-2')[0]!);
     await click(byTestId(renderer.root, 'delete-conversation-btn'));
     await click(byTestId(renderer.root, 'delete-conversation-btn-confirm-btn'));
     expect(byTestId(renderer.root, 'conversation-detail')).toBeDefined();
@@ -413,7 +413,7 @@ describe('Workspace lifecycle (Slice A)', () => {
 
   it('exports the conversation as Markdown from durable messages', async () => {
     const renderer = await render();
-    await click(byTestId(renderer.root, 'conversation-nav-item-c-2'));
+    await click(allByTestId(renderer.root, 'conversation-nav-item-c-2')[0]!);
     await click(byTestId(renderer.root, 'export-conversation-btn'));
 
     expect(downloadFileMock).toHaveBeenCalledTimes(1);

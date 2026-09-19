@@ -131,11 +131,28 @@ export function KnowledgeRetrievalPanel({
         </p>
       </div>
 
+      <div className="space-y-1 rounded-lg border border-neutral-200 p-4 dark:border-neutral-800">
+        <label htmlFor="knowledge-auto-index" className="flex cursor-pointer items-center gap-2 text-xs">
+          <input
+            type="checkbox"
+            id="knowledge-auto-index"
+            name="knowledge-auto-index"
+            checked={knowledgeBase.autoIndex ?? false}
+            onChange={(event) => onChange({ ...knowledgeBase, autoIndex: event.target.checked })}
+          />
+          <span className="font-medium">获取字幕后自动建立个人知识库索引</span>
+        </label>
+        <p className="pl-5 text-[11px] leading-relaxed text-neutral-400 dark:text-neutral-500">
+          在原始字幕成功获取或 ASR 最终成功落库后自动入库；关闭时保留手动存库。
+        </p>
+      </div>
+
       <fieldset className="space-y-2">
         <legend className="mb-1 text-xs font-medium text-neutral-600 dark:text-neutral-400">检索方式</legend>
-        <label className="flex cursor-pointer items-start gap-2 text-xs">
+        <label htmlFor="knowledge-retrieval-mode-lexical" className="flex cursor-pointer items-start gap-2 text-xs">
           <input
             type="radio"
+            id="knowledge-retrieval-mode-lexical"
             name="knowledge-retrieval-mode"
             value="lexical"
             checked={mode === 'lexical'}
@@ -146,9 +163,10 @@ export function KnowledgeRetrievalPanel({
             <span className="block text-[11px] text-neutral-400 dark:text-neutral-500">完全在本地运行，不会发送任何内容。</span>
           </span>
         </label>
-        <label className="flex cursor-pointer items-start gap-2 text-xs">
+        <label htmlFor="knowledge-retrieval-mode-hybrid" className="flex cursor-pointer items-start gap-2 text-xs">
           <input
             type="radio"
+            id="knowledge-retrieval-mode-hybrid"
             name="knowledge-retrieval-mode"
             value="hybrid"
             checked={mode === 'hybrid'}
@@ -197,8 +215,10 @@ export function KnowledgeRetrievalPanel({
           </div>
         )}
         <p className="text-[11px] text-neutral-400 dark:text-neutral-500">测试连接只发送一句固定的测试文本，不包含知识库内容。</p>
-        <LabeledField label="Base URL">
+        <LabeledField label="Base URL" htmlFor="embedding-base-url">
           <input
+            id="embedding-base-url"
+            name="embedding-base-url"
             aria-label="Embedding Base URL"
             className={monoInputClass}
             value={embedding.baseURL}
@@ -207,8 +227,10 @@ export function KnowledgeRetrievalPanel({
           />
         </LabeledField>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <LabeledField label="模型 ID">
+          <LabeledField label="模型 ID" htmlFor="embedding-model">
             <input
+              id="embedding-model"
+              name="embedding-model"
               aria-label="Embedding 模型"
               className={monoInputClass}
               value={embedding.model}
@@ -216,8 +238,10 @@ export function KnowledgeRetrievalPanel({
               onChange={(event) => patchEmbedding({ model: event.target.value })}
             />
           </LabeledField>
-          <LabeledField label="API 密钥">
+          <LabeledField label="API 密钥" htmlFor="embedding-api-key">
             <input
+              id="embedding-api-key"
+              name="embedding-api-key"
               aria-label="Embedding API 密钥"
               type="password"
               className={monoInputClass}
@@ -228,8 +252,10 @@ export function KnowledgeRetrievalPanel({
           </LabeledField>
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <LabeledField label="向量维度" hint="0 表示使用模型默认维度。">
+          <LabeledField label="向量维度" hint="0 表示使用模型默认维度。" htmlFor="embedding-dimensions">
             <input
+              id="embedding-dimensions"
+              name="embedding-dimensions"
               aria-label="向量维度"
               type="number"
               min={0}
@@ -238,8 +264,10 @@ export function KnowledgeRetrievalPanel({
               onChange={(event) => patchEmbedding({ dimensions: numberOr(event.target.value, 0) })}
             />
           </LabeledField>
-          <LabeledField label="每批文本数" hint="部分服务限制单次请求条数。">
+          <LabeledField label="每批文本数" hint="部分服务限制单次请求条数。" htmlFor="embedding-batch-size">
             <input
+              id="embedding-batch-size"
+              name="embedding-batch-size"
               aria-label="每批文本数"
               type="number"
               min={1}
@@ -250,8 +278,10 @@ export function KnowledgeRetrievalPanel({
               }
             />
           </LabeledField>
-          <LabeledField label="相关性阈值" hint="余弦相似度低于此值的片段不算相关，不同模型尺度不同。">
+          <LabeledField label="相关性阈值" hint="余弦相似度低于此值的片段不算相关，不同模型尺度不同。" htmlFor="embedding-min-similarity">
             <input
+              id="embedding-min-similarity"
+              name="embedding-min-similarity"
               aria-label="相关性阈值"
               type="number"
               min={-1}
@@ -336,9 +366,19 @@ export function KnowledgeRetrievalPanel({
   );
 }
 
-function LabeledField({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+function LabeledField({
+  label,
+  hint,
+  htmlFor,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  htmlFor?: string;
+  children: ReactNode;
+}) {
   return (
-    <label className="block">
+    <label htmlFor={htmlFor} className="block">
       <span className="mb-1 block text-xs font-medium text-neutral-600 dark:text-neutral-400">{label}</span>
       {children}
       {hint && <span className="mt-1 block text-[11px] leading-relaxed text-neutral-400 dark:text-neutral-500">{hint}</span>}

@@ -1,7 +1,7 @@
 # vSub Agent 信息架构与 UI 重构方案
 
-> Status: Decided v1
-> Last updated: 2026-09-18
+> Status: Implemented（经 `docs/ia-refactor-plan.md` 分 5 阶段落地，2026-09-19 完成）
+> Last updated: 2026-09-19
 > Scope: Sidepanel / Workspace / Options 三个 surface 的信息架构与布局重构
 > Relationship: 本文是 `product-spec.md` 第 13 节 Open Question #2（Workspace 导航结构）
 > 与 #5（Conversation 在两处如何共享）的产品层答案，不改变 `architecture.md` 的数据模型。

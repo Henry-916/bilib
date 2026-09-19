@@ -129,6 +129,8 @@ export function WorkspaceConversationChat({ conversation, chat }: WorkspaceConve
       <div className="border-t border-neutral-200/80 bg-white p-3 dark:border-neutral-800 dark:bg-neutral-900">
         <div className="rounded-xl border border-neutral-200 bg-neutral-50/90 p-2 transition focus-within:border-blue-500 focus-within:bg-white focus-within:ring-1 focus-within:ring-blue-500/20 dark:border-neutral-700/60 dark:bg-neutral-800/60 dark:focus-within:border-blue-400 dark:focus-within:bg-neutral-800">
           <textarea
+            id="workspace-chat-textarea"
+            name="workspace-chat-draft"
             data-testid="workspace-chat-textarea"
             className="w-full resize-none bg-transparent text-xs leading-relaxed text-neutral-900 placeholder:text-neutral-400 outline-none disabled:cursor-not-allowed disabled:opacity-50 dark:text-neutral-100 dark:placeholder:text-neutral-500"
             rows={2}

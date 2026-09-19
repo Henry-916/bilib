@@ -1,8 +1,8 @@
 # vSub Agent 信息架构重构 — 执行计划
 
-> Status: Ready for execution
-> Last updated: 2026-09-18
-> 设计依据: `docs/ia-redesign.md`（Decided v1，不可自行改动）
+> Status: Completed（5 / 5 阶段已验收）
+> Last updated: 2026-09-19
+> 设计依据: `docs/ia-redesign.md`（Implemented；执行期间为 Decided v1，仅第 5.2 规则 8 经验收订正）
 > 执行方式: **分 5 阶段**，每阶段独立验收后方可进入下一阶段
 
 ---
@@ -39,7 +39,13 @@ git status        → main 分支干净
 | Phase 0 | `c698f74` | 95 / 1545 | 191 | 通过（2026-09-18） |
 | Phase 1 | `ea2d45c` | 96 / 1577 | 192 | 通过（2026-09-19） |
 | Phase 2 | `fe90a5c` | 96 / 1579 | — | 通过（2026-09-19） |
-| Phase 3 | `b769339` | 97 / 1604 | 零删除 / +26 | 通过（2026-09-19），带 2 项待修 |
+| Phase 3 | `c575b74` | 97 / 1604 | 零删除 / +26 | 通过（2026-09-19），带 2 项待修 |
+| Phase 4 | `b6070b0` | 98 / 1621 | 零删除 / +25 | 通过（2026-09-19），Phase 3 两项待修已修 |
+
+**全部阶段完成（2026-09-19）**：5 个阶段全部通过人工验收。整条分支相对 `main`
+共 51 个文件、+12133 / −3325 行。`background.ts`、`core/`、`llm/`、`capture/`、
+`asr/`、`mcp/`、`wxt.config.ts` 的 diff 全空 —— §2.1 的边界自始至终未被触碰。
+改动文件中无 TODO / FIXME / `.skip` / `.only` 残留。
 
 > testid 计数方法说明：早期用 `grep -c 'data-testid'`（含模板字符串、含注释行），
 > Phase 2 起改用「`data-testid="…"` 字面量 + `testId="…"` prop」的集合比对。

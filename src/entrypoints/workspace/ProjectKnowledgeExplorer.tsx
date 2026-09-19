@@ -99,9 +99,15 @@ export function ProjectKnowledgeExplorer({
         }}
       >
         <div className="relative flex min-w-0 flex-1 items-center">
+          <label htmlFor="knowledge-search-input" className="sr-only">
+            在此项目的知识中搜索
+          </label>
           <SearchIcon className="absolute left-2.5 h-3.5 w-3.5 text-neutral-400" />
           <input
             type="search"
+            id="knowledge-search-input"
+            name="knowledge-search-input"
+            aria-label="在此项目的知识中搜索"
             data-testid="knowledge-search-input"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}

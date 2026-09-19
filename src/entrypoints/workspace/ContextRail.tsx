@@ -312,6 +312,8 @@ export function ContextRail({
                     {/* Project Checkbox */}
                     <input
                       type="checkbox"
+                      id={`context-rail-project-checkbox-${project.id}`}
+                      name={`project-scope-${project.id}`}
                       data-testid={`context-rail-project-checkbox-${project.id}`}
                       checked={isChecked}
                       disabled={isCheckboxDisabled}
@@ -364,24 +366,40 @@ export function ContextRail({
                           className="mb-2 space-y-2 rounded-lg border border-neutral-200 bg-white p-2 dark:border-neutral-800 dark:bg-neutral-900"
                           onSubmit={(e) => void handleSubmitEdit(e)}
                         >
-                          <input
-                            type="text"
-                            data-testid="edit-project-form-name"
-                            placeholder="项目名称"
-                            value={editName}
-                            disabled={editPending}
-                            onChange={(e) => setEditName(e.target.value)}
-                            className="w-full rounded-md border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
-                          />
-                          <input
-                            type="text"
-                            data-testid="edit-project-form-description"
-                            placeholder="项目描述（选填）"
-                            value={editDesc}
-                            disabled={editPending}
-                            onChange={(e) => setEditDesc(e.target.value)}
-                            className="w-full rounded-md border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
-                          />
+                          <div>
+                            <label htmlFor={`edit-project-name-${project.id}`} className="sr-only">
+                              项目名称
+                            </label>
+                            <input
+                              type="text"
+                              id={`edit-project-name-${project.id}`}
+                              name={`edit-project-name-${project.id}`}
+                              aria-label="项目名称"
+                              data-testid="edit-project-form-name"
+                              placeholder="项目名称"
+                              value={editName}
+                              disabled={editPending}
+                              onChange={(e) => setEditName(e.target.value)}
+                              className="w-full rounded-md border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor={`edit-project-description-${project.id}`} className="sr-only">
+                              项目描述（选填）
+                            </label>
+                            <input
+                              type="text"
+                              id={`edit-project-description-${project.id}`}
+                              name={`edit-project-description-${project.id}`}
+                              aria-label="项目描述（选填）"
+                              data-testid="edit-project-form-description"
+                              placeholder="项目描述（选填）"
+                              value={editDesc}
+                              disabled={editPending}
+                              onChange={(e) => setEditDesc(e.target.value)}
+                              className="w-full rounded-md border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
+                            />
+                          </div>
                           {editError && (
                             <p role="alert" className="text-[11px] text-red-600 dark:text-red-400">
                               {editError}

@@ -384,7 +384,7 @@ describe('Workspace unified search (P9B)', () => {
       gate2.resolve();
     });
     expect(allByTestId(renderer.root, 'project-detail')).toHaveLength(0);
-    expect(byTestId(renderer.root, 'empty-detail-placeholder')).toBeDefined();
+    expect(byTestId(renderer.root, 'workspace-home')).toBeDefined();
   });
 
   it('renders empty and error states, and sidebar navigation closes the search', async () => {

@@ -427,13 +427,13 @@ describe('Workspace Entrypoint Component', () => {
     const p1Item = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' });
     expect(p1Item).toBeDefined();
 
-    // Verify conversation items in nav
-    const c1Item = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
-    expect(c1Item).toBeDefined();
+    // Verify conversation items in nav (both under project projection and in root section)
+    expect(projectsSection.findByProps({ 'data-testid': 'conversation-nav-item-c-1' })).toBeDefined();
+    expect(convSection.findByProps({ 'data-testid': 'conversation-nav-item-c-1' })).toBeDefined();
 
-    // Initially nothing selected -> empty detail placeholder
-    const placeholder = renderer.root.findByProps({ 'data-testid': 'empty-detail-placeholder' });
-    expect(placeholder).toBeDefined();
+    // Initially nothing selected -> home dashboard
+    const home = renderer.root.findByProps({ 'data-testid': 'workspace-home' });
+    expect(home).toBeDefined();
   });
 
   it('nav selection: clicking a project shows project detail and triggers source loading', async () => {
@@ -480,7 +480,7 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     // Click on Conversation 1
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
@@ -510,7 +510,7 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     // Select C1
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
@@ -620,7 +620,7 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     // 1. Select C1 (history load fails)
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
@@ -684,7 +684,7 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     // Select C1
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
@@ -723,7 +723,7 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     // 1. Select C1
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
@@ -854,7 +854,7 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     // Select C1
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
@@ -1003,7 +1003,7 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     // Select C1 (scope is ['p-1'])
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
@@ -1046,7 +1046,7 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     // 1. Select C1
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
@@ -1212,12 +1212,11 @@ describe('Workspace Entrypoint Component', () => {
       renderer = create(<Workspace />);
     });
 
-    const rootFallbackConvs = mockConversations.filter((c) => c.projectIds.length !== 1);
     const initialConvButtons = renderer.root
       .findByProps({ 'data-testid': 'nav-conversations-section' })
       .findAllByType('button')
       .filter((btn) => btn.props['data-testid']?.startsWith('conversation-nav-item-'));
-    expect(initialConvButtons).toHaveLength(rootFallbackConvs.length);
+    expect(initialConvButtons).toHaveLength(mockConversations.length);
 
     // Select Project 1
     const p1Btn = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' });
@@ -1245,7 +1244,7 @@ describe('Workspace Entrypoint Component', () => {
       .findByProps({ 'data-testid': 'nav-conversations-section' })
       .findAllByType('button')
       .filter((btn) => btn.props['data-testid']?.startsWith('conversation-nav-item-'));
-    expect(finalConvButtons).toHaveLength(rootFallbackConvs.length);
+    expect(finalConvButtons).toHaveLength(mockConversations.length);
   });
 
   it('source loader: deterministic out-of-order responses across P1 -> P2 prevents P1 from overwriting P2', async () => {
@@ -1538,7 +1537,7 @@ describe('Workspace Entrypoint Component', () => {
       renderer = create(<Workspace />);
     });
 
-    const c1Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
     await act(async () => {
       c1Btn.props.onClick();
     });
@@ -1717,7 +1716,7 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     // Select c-with-refs
-    const convBtn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-with-refs' });
+    const convBtn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-with-refs' })[0]!;
     await act(async () => {
       convBtn.props.onClick();
     });
@@ -1827,7 +1826,7 @@ describe('Workspace Entrypoint Component', () => {
       renderer = create(<Workspace />);
     });
 
-    const convBtn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-click-test' });
+    const convBtn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-click-test' })[0]!;
     await act(async () => {
       convBtn.props.onClick();
     });
@@ -1887,18 +1886,21 @@ describe('Workspace Entrypoint Component', () => {
       });
 
       expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(1);
-      const c1Item = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
-      expect(c1Item.props.className).toContain('bg-purple-50');
+      const c1Items = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+      expect(c1Items.length).toBeGreaterThanOrEqual(1);
+      for (const item of c1Items) {
+        expect(item.props.className).toContain('bg-purple-50');
+      }
     });
 
-    it('falls back to empty detail placeholder for home, source, and search routes without crashing', async () => {
+    it('renders home view for home route, and falls back safely for source and search routes without crashing', async () => {
       // Home route
       window.location.hash = '#/';
       let renderer!: ReactTestRenderer;
       await act(async () => {
         renderer = create(<Workspace />);
       });
-      expect(renderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
+      expect(renderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
 
       // Source route (Phase 3 renders Reading mode when valid, or project draft when stale)
       window.location.hash = `#/p/p-1/s/${encodeURIComponent('source:video:youtube:vid-1')}`;
@@ -1938,7 +1940,7 @@ describe('Workspace Entrypoint Component', () => {
       expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
 
       // Click conversation c-1
-      const c1Item = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+      const c1Item = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
       await act(async () => {
         c1Item.props.onClick();
       });
@@ -1964,7 +1966,7 @@ describe('Workspace Entrypoint Component', () => {
       await act(async () => {
         window.location.hash = '#/';
       });
-      expect(renderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
+      expect(renderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
     });
 
     it('replaces hash with #/ when active project is deleted or stale', async () => {
@@ -1986,7 +1988,7 @@ describe('Workspace Entrypoint Component', () => {
       });
 
       expect(window.location.hash).toBe('#/');
-      expect(renderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
+      expect(renderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
     });
 
     it('replaces hash with #/ when active conversation is deleted or stale', async () => {
@@ -2008,7 +2010,7 @@ describe('Workspace Entrypoint Component', () => {
       });
 
       expect(window.location.hash).toBe('#/');
-      expect(renderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
+      expect(renderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
     });
 
     it('navigating to conversation automatically invokes conversations.select to keep activeId in sync', async () => {
@@ -2199,7 +2201,7 @@ describe('Workspace Entrypoint Component', () => {
         renderer = create(<Workspace />);
       });
       expect(window.location.hash).toBe('#/');
-      expect(renderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
+      expect(renderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
 
       // Conversation: successful empty list falls back to #/
       window.location.hash = '#/c/non-existent-c';
@@ -2208,7 +2210,7 @@ describe('Workspace Entrypoint Component', () => {
         convRenderer = create(<Workspace />);
       });
       expect(window.location.hash).toBe('#/');
-      expect(convRenderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
+      expect(convRenderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
     });
 
     it('verifies no duplicate initial GET_PROJECTS or GET_CONVERSATIONS IPC on Workspace mount', async () => {
@@ -2368,7 +2370,7 @@ describe('Workspace Entrypoint Component', () => {
     });
 
     it('duplicate same-conversation scope click while in-flight is blocked and does not bump operation token or trigger second update', async () => {
-      const updateDeferred = deferred<Conversation | null>();
+      const updateDeferred = deferred<Conversation>();
       sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
         if (message.type === 'GET_SETTINGS') return { theme: 'light' };
         if (message.type === 'GET_PROJECTS') return mockProjects;
@@ -2386,7 +2388,7 @@ describe('Workspace Entrypoint Component', () => {
       });
 
       await act(async () => {
-        renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' }).props.onClick();
+        renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!.props.onClick();
       });
 
       const p2Checkbox = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' });
@@ -2442,7 +2444,7 @@ describe('Workspace Entrypoint Component', () => {
 
       // 1. Select C1 and start mutation (held by aDeferred)
       await act(async () => {
-        renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' }).props.onClick();
+        renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!.props.onClick();
       });
 
       await act(async () => {
@@ -2505,7 +2507,7 @@ describe('Workspace Entrypoint Component', () => {
       });
 
       await act(async () => {
-        renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-1' }).props.onClick();
+        renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!.props.onClick();
       });
 
       const p2Checkbox = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' });

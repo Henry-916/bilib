@@ -23,6 +23,7 @@ import { useProjectKnowledgeExplorer } from './useProjectKnowledgeExplorer';
 import { ProjectKnowledgeExplorer } from './ProjectKnowledgeExplorer';
 import { WorkspaceConversationChat } from './WorkspaceConversationChat';
 import { ContextRail } from './ContextRail';
+import { Home } from './Home';
 import {
   AlertCircleIcon,
   ChevronDownIcon,
@@ -93,20 +94,8 @@ export function groupConversationsByTime(convs: Conversation[], nowMs = Date.now
   return list.filter((g) => g.conversations.length > 0);
 }
 
-export function formatDate(timestamp?: number): string {
-  if (!timestamp) return '未知时间';
-  try {
-    return new Date(timestamp).toLocaleString('zh-CN', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return new Date(timestamp).toLocaleString();
-  }
-}
+import { formatDate } from './formatDate';
+export { formatDate };
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -532,12 +521,8 @@ export function Workspace() {
     }));
   }, []);
 
-  // Root fallback list renders conversations with no project or multiple projects (projectIds.length !== 1)
-  const rootConversations = useMemo(() => {
-    return conversations.conversations.filter(
-      (c) => !Array.isArray(c.projectIds) || c.projectIds.length !== 1,
-    );
-  }, [conversations.conversations]);
+  // Root list renders all conversations (全部会话)
+  const rootConversations = conversations.conversations;
 
   const timeGroups = useMemo(() => {
     return groupConversationsByTime(rootConversations);
@@ -1118,6 +1103,8 @@ export function Workspace() {
         >
           <input
             type="search"
+            id="workspace-search-input"
+            name="workspace-search"
             data-testid="workspace-search-input"
             aria-label="搜索工作区"
             value={searchDraft}
@@ -1193,21 +1180,21 @@ export function Workspace() {
                 type="button"
                 data-testid="nav-collapsed-conversations-btn"
                 onClick={() => {
-                  if (conversations.conversations[0]) {
+                  if (rootConversations[0]) {
                     closeSearch();
-                    conversations.select(conversations.conversations[0].id);
-                    navigate({ type: 'conversation', id: conversations.conversations[0].id });
+                    conversations.select(rootConversations[0].id);
+                    navigate({ type: 'conversation', id: rootConversations[0].id });
                   } else {
                     setUserNavOverride('expanded');
                   }
                 }}
                 className="relative flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800"
-                title={`全部会话 (${conversations.conversations.length})`}
-                aria-label={`全部会话 (${conversations.conversations.length})`}
+                title={`全部会话 (${rootConversations.length})`}
+                aria-label={`全部会话 (${rootConversations.length})`}
               >
                 <MessageSquareIcon className="h-4 w-4 text-purple-600 dark:text-purple-400" />
                 <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-neutral-200 px-1 text-[9px] font-bold text-neutral-700 dark:bg-neutral-700 dark:text-neutral-200">
-                  {conversations.conversations.length}
+                  {rootConversations.length}
                 </span>
               </button>
             </div>
@@ -1553,6 +1540,22 @@ export function Workspace() {
               onChooseSourceProject={(id) => void chooseSourceProject(id)}
               onCancelChooser={() => setSourceChooser(null)}
             />
+          ) : route.type === 'home' ? (
+            <Home
+              projects={projects.projects}
+              conversations={conversations.conversations}
+              onNavigate={navigate}
+              onCreateProject={() => {
+                setProjectFormError(null);
+                setProjectFormOpen(true);
+              }}
+              onRefresh={() => {
+                void projects.refresh();
+                void conversations.refresh();
+              }}
+              focusedProjectId={effectiveProjectId}
+              currentKnowledge={knowledge}
+            />
           ) : route.type === 'source' ? (
             /* Reading Mode Split Pane (F2) */
             <div className="flex flex-1 min-h-0 flex-row overflow-hidden" data-testid="reading-mode-root">
@@ -1828,6 +1831,8 @@ export function Workspace() {
                       >
                         <input
                           type="text"
+                          id="rename-conversation-input"
+                          name="conversation-title"
                           data-testid="rename-conversation-input"
                           value={conversationTitleDraft}
                           disabled={savingConversationTitle}
@@ -2027,6 +2032,8 @@ function ProjectForm({
     >
       <input
         type="text"
+        id={`${testId}-name`}
+        name="project-name"
         data-testid={`${testId}-name`}
         placeholder="项目名称"
         value={name}
@@ -2036,6 +2043,8 @@ function ProjectForm({
       />
       <input
         type="text"
+        id={`${testId}-description`}
+        name="project-description"
         data-testid={`${testId}-description`}
         placeholder="项目描述（选填）"
         value={description}
