@@ -37,7 +37,6 @@ import {
 } from '@/core/export';
 import { useTheme } from '@/ui/useTheme';
 import { ConversationDrawer } from './ConversationDrawer';
-import { ConversationProjectScopeDrawer } from './ConversationProjectScopeDrawer';
 import { ChatMessageBubble } from '@/entrypoints/shared/ChatMessageBubble';
 import { ProjectSelectDrawer } from './ProjectSelectDrawer';
 import { handleReferenceTimeAction, isCurrentVideoReference, openExternalUrl, ExternalLinkIcon } from './ReferenceList';
@@ -127,7 +126,6 @@ export function App() {
   const [exportSettings, setExportSettings] = useState<ExportSettings>(DEFAULT_SETTINGS.export);
   const [showHistory, setShowHistory] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
-  const [showScopeDrawer, setShowScopeDrawer] = useState(false);
   const projects = useProjects(state.video, { mutationActive: showProjects });
   const prevShowProjectsRef = useRef(showProjects);
   useEffect(() => {
@@ -1097,30 +1095,6 @@ export function App() {
               </span>
             ) : null}
 
-            <button
-              type="button"
-              onClick={() => setShowScopeDrawer(true)}
-              disabled={Boolean(conversations.loading) || saveHistory === false || !conversations.activeConversation}
-              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs transition ${
-                conversations.loading || saveHistory === false || !conversations.activeConversation
-                  ? 'cursor-not-allowed opacity-40 text-neutral-400 dark:text-neutral-500'
-                  : 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100'
-              }`}
-              title={
-                conversations.loading
-                  ? '会话加载中…'
-                  : saveHistory === false
-                    ? '临时会话不保存知识范围（仅在开启保存历史记录时生效）'
-                    : !conversations.activeConversation
-                      ? '当前无活跃会话'
-                      : '知识范围'
-              }
-              aria-label="知识范围"
-            >
-              <FolderIcon className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
-              <span className="font-medium">知识范围</span>
-            </button>
-
             {conversations.activeConversation?.title ? (
               <span
                 className="min-w-0 flex-1 truncate px-1 text-xs text-neutral-500 dark:text-neutral-400"
@@ -1264,13 +1238,6 @@ export function App() {
         onClose={() => setShowProjects(false)}
         video={state.video}
         projectState={projects}
-      />
-      <ConversationProjectScopeDrawer
-        isOpen={showScopeDrawer}
-        onClose={() => setShowScopeDrawer(false)}
-        activeConversation={conversations.activeConversation}
-        saveHistory={conversations.saveHistory ?? saveHistory}
-        setProjectIds={conversations.setProjectIds}
       />
     </div>
   );

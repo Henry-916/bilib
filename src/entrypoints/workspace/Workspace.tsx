@@ -2,24 +2,23 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Source } from '@/core/domain';
 import { send, type Conversation, type Theme } from '@/core/messaging';
 import { downloadFile, exportConversationMarkdown } from '@/core/export';
-import { ConversationProjectScopeDrawer } from '@/entrypoints/sidepanel/ConversationProjectScopeDrawer';
+import { useChat } from '@/entrypoints/sidepanel/useChat';
 import { useConversations } from '@/entrypoints/sidepanel/useConversations';
 import { useProjects, type Project } from '@/entrypoints/sidepanel/useProjects';
 import { DownloadIcon, EditIcon, TrashIcon } from '@/entrypoints/sidepanel/icons';
 import { useTheme } from '@/ui/useTheme';
 import { useHashRoute, type Route } from '@/ui/useHashRoute';
+import { ContextPill } from '@/ui/components/ContextPill';
 import { ConfirmAction } from './ConfirmAction';
-import { ProjectKnowledgeSummaryLine, SourceKnowledgeStatusView } from './SourceKnowledge';
-import { ProjectKnowledgeExplorer } from './ProjectKnowledgeExplorer';
-import { useProjectKnowledgeExplorer } from './useProjectKnowledgeExplorer';
+import { ProjectKnowledgeSummaryLine } from './SourceKnowledge';
 import { useWorkspaceSearch } from './useWorkspaceSearch';
 import { WorkspaceSearchResults, type SourceContextChooser } from './WorkspaceSearchResults';
 import { handleReferenceTimeAction } from '@/entrypoints/sidepanel/ReferenceList';
 import type { WorkspaceSearchKnowledgeHit } from '@/core/messaging';
 import { useProjectKnowledgeStatus } from './useProjectKnowledgeStatus';
-import { ProjectImportJobPanel } from './ProjectImportJobPanel';
 import { useProjectImportJob } from './useProjectImportJob';
 import { WorkspaceConversationChat } from './WorkspaceConversationChat';
+import { ContextRail } from './ContextRail';
 import {
   AlertCircleIcon,
   ClockIcon,
@@ -118,27 +117,9 @@ export function Workspace() {
     }
   }, [route, conversations.select]);
 
-  // Selected project sources state guarded with generation tracking
-  const [sources, setSources] = useState<Source[]>([]);
-  const [loadingSources, setLoadingSources] = useState(false);
-  const [sourcesError, setSourcesError] = useState<string | null>(null);
-  const sourceReqGenRef = useRef(0);
-  const isMountedRef = useRef(true);
-
   // Creating project conversation state
   const [isCreatingConv, setIsCreatingConv] = useState(false);
   const [createConvError, setCreateConvError] = useState<string | null>(null);
-
-  // Scope editing drawer state
-  const [showScopeDrawer, setShowScopeDrawer] = useState(false);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-      sourceReqGenRef.current += 1;
-    };
-  }, []);
 
   const selectedProject =
     navSelection?.type === 'project'
@@ -150,18 +131,65 @@ export function Workspace() {
       ? conversations.conversations.find((c) => c.id === navSelection.id) ?? null
       : null;
 
+  // Single unconditional useChat instance owned by Workspace
+  const chat = useChat(selectedConversation?.id ?? null, null);
+
+  // User-focused project override for right rail sources and project management
+  const [userFocusedProjectId, setUserFocusedProjectId] = useState<string | null>(null);
+  // Source selection bound strictly to project identity to prevent cross-project false highlight
+  const [selectedSource, setSelectedSource] = useState<{ projectId: string; sourceId: string } | null>(null);
+
+  const effectiveProjectId = useMemo(() => {
+    if (navSelection?.type === 'project') {
+      return navSelection.id;
+    }
+    if (userFocusedProjectId && projects.projects.some((p) => p.id === userFocusedProjectId)) {
+      return userFocusedProjectId;
+    }
+    if (selectedConversation?.projectIds?.[0]) {
+      const matched = projects.projects.find((p) => p.id === selectedConversation.projectIds[0]);
+      if (matched) return matched.id;
+    }
+    return projects.projects[0]?.id ?? null;
+  }, [navSelection, userFocusedProjectId, projects.projects, selectedConversation?.projectIds]);
+
+  const activeSelectedSourceId = selectedSource?.projectId === effectiveProjectId ? selectedSource.sourceId : null;
+
   const selectedProjectIdRef = useRef<string | null>(null);
-  selectedProjectIdRef.current = selectedProject?.id ?? null;
+  selectedProjectIdRef.current = effectiveProjectId;
+
+  // Selected project sources state strictly bound to project identity
+  const [sourcesState, setSourcesState] = useState<{ projectId: string; sources: Source[] } | null>(null);
+  const [loadingSources, setLoadingSources] = useState(false);
+  const [sourcesError, setSourcesError] = useState<string | null>(null);
+  const sourceReqGenRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  // Mount lifecycle: track mounted state and invalidate in-flight source requests on unmount
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      sourceReqGenRef.current += 1;
+    };
+  }, []);
+
+  const currentSources = useMemo(() => {
+    if (!effectiveProjectId || sourcesState?.projectId !== effectiveProjectId) {
+      return [];
+    }
+    return sourcesState.sources;
+  }, [effectiveProjectId, sourcesState]);
 
   // The job hook re-reads Sources and readiness once a running job settles.
-  const importJob = useProjectImportJob(selectedProject?.id ?? null, () => {
+  const importJob = useProjectImportJob(effectiveProjectId, () => {
     const projectId = selectedProjectIdRef.current;
     if (!projectId) return;
     void loadProjectSources(projectId);
     void knowledge.refresh();
   });
   const workspaceSearch = useWorkspaceSearch();
-  const knowledge = useProjectKnowledgeStatus(selectedProject?.id ?? null, {
+  const knowledge = useProjectKnowledgeStatus(effectiveProjectId, {
     keepPolling: importJob.active,
   });
 
@@ -172,12 +200,24 @@ export function Workspace() {
     setSourcesError(null);
     try {
       const list = await send({ type: 'GET_PROJECT_SOURCES', projectId });
-      if (!isMountedRef.current || currentGen !== sourceReqGenRef.current) return;
-      setSources(list);
+      if (
+        !isMountedRef.current ||
+        currentGen !== sourceReqGenRef.current ||
+        selectedProjectIdRef.current !== projectId
+      ) {
+        return;
+      }
+      setSourcesState({ projectId, sources: Array.isArray(list) ? list : [] });
     } catch (err) {
-      if (!isMountedRef.current || currentGen !== sourceReqGenRef.current) return;
+      if (
+        !isMountedRef.current ||
+        currentGen !== sourceReqGenRef.current ||
+        selectedProjectIdRef.current !== projectId
+      ) {
+        return;
+      }
       setSourcesError(err instanceof Error ? err.message : String(err));
-      setSources([]);
+      setSourcesState({ projectId, sources: [] });
     } finally {
       if (isMountedRef.current && currentGen === sourceReqGenRef.current) {
         setLoadingSources(false);
@@ -186,15 +226,135 @@ export function Workspace() {
   }, []);
 
   useEffect(() => {
-    if (selectedProject) {
-      void loadProjectSources(selectedProject.id);
+    if (effectiveProjectId) {
+      // Clear/gate immediately on focused Project change so stale old sources never render
+      setSourcesState((prev) => (prev?.projectId === effectiveProjectId ? prev : null));
+      setSourcesError(null);
+      void loadProjectSources(effectiveProjectId);
     } else {
       sourceReqGenRef.current += 1;
-      setSources([]);
+      setSourcesState(null);
       setSourcesError(null);
       setLoadingSources(false);
     }
-  }, [selectedProject?.id, loadProjectSources]);
+  }, [effectiveProjectId, loadProjectSources]);
+
+  // Scope toggle handler with operation token + conversation ownership
+  interface ActiveScopeOperation {
+    conversationId: string;
+    token: number;
+  }
+
+  const activeScopeOpRef = useRef<ActiveScopeOperation | null>(null);
+  const scopeOpCounterRef = useRef(0);
+  const [scopeActionError, setScopeActionError] = useState<string | null>(null);
+  const selectedConversationRef = useRef(selectedConversation);
+  selectedConversationRef.current = selectedConversation;
+
+  const handleToggleProjectScope = useCallback(
+    async (projectId: string, nextChecked: boolean) => {
+      const activeConv = selectedConversationRef.current;
+      if (!activeConv) return;
+      const targetConvId = activeConv.id;
+
+      // 1. If an operation on the SAME conversation is in-flight, ignore duplicate clicks
+      // CRITICAL: DO NOT bump generation / operation counter on blocked duplicate clicks!
+      if (activeScopeOpRef.current?.conversationId === targetConvId) {
+        return;
+      }
+
+      // 2. Bind operation token + conversationId before awaiting.
+      // Switching to a new conversation B immediately allows B to mutate even if A is pending.
+      const opToken = ++scopeOpCounterRef.current;
+      activeScopeOpRef.current = { conversationId: targetConvId, token: opToken };
+      setScopeActionError(null);
+
+      try {
+        // Preserve all current scope IDs without filtering unresolved IDs
+        const currentIds = activeConv.projectIds ?? [];
+        let nextIds: string[];
+        if (nextChecked) {
+          if (currentIds.includes(projectId)) {
+            if (activeScopeOpRef.current?.token === opToken) {
+              activeScopeOpRef.current = null;
+            }
+            return;
+          }
+          nextIds = [...currentIds, projectId];
+        } else {
+          // Guard against removing scope during streaming
+          if (chat.streaming) {
+            if (activeScopeOpRef.current?.token === opToken) {
+              activeScopeOpRef.current = null;
+            }
+            return;
+          }
+          nextIds = currentIds.filter((id) => id !== projectId);
+        }
+
+        const result = await conversations.setProjectIds(targetConvId, nextIds);
+
+        // Check if completing operation still owns the lock and is still current
+        const isStillOwner = activeScopeOpRef.current?.token === opToken;
+        const isStillCurrentConv = selectedConversationRef.current?.id === targetConvId;
+
+        if (!isMountedRef.current || !isStillOwner || !isStillCurrentConv) {
+          // Stale completion (e.g. A finished after switching to B): safely inert!
+          return;
+        }
+
+        // Handle conversations.setProjectIds returning null
+        if (!result) {
+          setScopeActionError('更新知识范围失败，未返回有效会话记录');
+        }
+      } catch (err) {
+        const isStillOwner = activeScopeOpRef.current?.token === opToken;
+        const isStillCurrentConv = selectedConversationRef.current?.id === targetConvId;
+        if (isMountedRef.current && isStillOwner && isStillCurrentConv) {
+          setScopeActionError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        // Release ONLY if the completing operation still owns the lock!
+        if (activeScopeOpRef.current?.token === opToken) {
+          activeScopeOpRef.current = null;
+        }
+      }
+    },
+    [chat.streaming, conversations],
+  );
+
+  // Conversation title rename state
+  const [renamingConversation, setRenamingConversation] = useState(false);
+  const [conversationTitleDraft, setConversationTitleDraft] = useState('');
+  const [savingConversationTitle, setSavingConversationTitle] = useState(false);
+
+  useEffect(() => {
+    setRenamingConversation(false);
+    setConversationTitleDraft('');
+    setScopeActionError(null);
+  }, [selectedConversation?.id]);
+
+  const submitConversationRename = async () => {
+    if (!selectedConversation || savingConversationTitle) return;
+    setSavingConversationTitle(true);
+    const ok = await handleRenameConversation(selectedConversation.id, conversationTitleDraft);
+    setSavingConversationTitle(false);
+    if (ok) setRenamingConversation(false);
+  };
+
+  const scopedProjectNames = useMemo(() => {
+    if (!selectedConversation?.projectIds) return [];
+    return selectedConversation.projectIds
+      .map((pid) => projects.projects.find((p) => p.id === pid)?.name ?? (projects.projects.length ? null : pid))
+      .filter((name): name is string => Boolean(name));
+  }, [selectedConversation?.projectIds, projects.projects]);
+
+  const projectConversations = useMemo(() => {
+    if (!selectedProject) return [];
+    return conversations.conversations.filter(
+      (c) => Array.isArray(c.projectIds) && c.projectIds.includes(selectedProject.id),
+    );
+  }, [selectedProject, conversations.conversations]);
 
   // Create single project-scoped durable conversation via atomic CREATE_CONVERSATION
   const handleCreateProjectConversation = async (project: Project) => {
@@ -363,7 +523,14 @@ export function Workspace() {
     if (!isMountedRef.current) return;
     if (selectedProjectIdRef.current === projectId) {
       // Drop the row immediately, then re-read the durable membership list.
-      setSources((prev) => prev.filter((s) => s.id !== sourceId));
+      setSourcesState((prev) =>
+        prev?.projectId === projectId
+          ? { projectId, sources: prev.sources.filter((s) => s.id !== sourceId) }
+          : prev,
+      );
+      setSelectedSource((prev) =>
+        prev?.projectId === projectId && prev.sourceId === sourceId ? null : prev,
+      );
       await Promise.all([loadProjectSources(projectId), knowledge.refresh()]);
     }
     workspaceSearch.rerun();
@@ -460,7 +627,8 @@ export function Workspace() {
     if (!projects.projects.some((p) => p.id === projectId)) await projects.refresh();
     if (!isCurrent()) return;
     closeSearch();
-    setPendingBrowse({ projectId, sourceId, title, nonce: Date.now() });
+    setUserFocusedProjectId(projectId);
+    setSelectedSource({ projectId, sourceId });
     navigate({ type: 'project', id: projectId });
   };
 
@@ -655,10 +823,10 @@ export function Workspace() {
         </div>
       </header>
 
-      {/* Two-Column Desktop-Responsive Layout */}
-      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+      {/* Three-Column Desktop Shell (Phase 2 Persistent Shell) */}
+      <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
         {/* Left Navigation Sidebar */}
-        <aside className="flex w-full shrink-0 flex-col border-b border-neutral-200/80 bg-neutral-50/50 md:w-80 md:min-w-[280px] md:max-w-xs md:border-b-0 md:border-r dark:border-neutral-800 dark:bg-neutral-900/60">
+        <aside className="flex w-[240px] min-w-[240px] shrink-0 flex-col border-r border-neutral-200/80 bg-neutral-50/50 dark:border-neutral-800 dark:bg-neutral-900/60">
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3 space-y-5">
             {/* Projects List Section */}
             <section data-testid="nav-projects-section">
@@ -881,9 +1049,9 @@ export function Workspace() {
           </div>
         </aside>
 
-        {/* Right Detail Pane */}
+        {/* Middle Main Workspace (Center) */}
         <main
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-white p-6 md:p-8 dark:bg-neutral-900"
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white dark:bg-neutral-900"
           data-testid="workspace-detail-pane"
         >
           {searchActive ? (
@@ -901,42 +1069,196 @@ export function Workspace() {
               onCancelChooser={() => setSourceChooser(null)}
             />
           ) : selectedProject ? (
-            <ProjectDetail
-              key={selectedProject.id}
-              project={selectedProject}
-              sources={sources}
-              loadingSources={loadingSources}
-              sourcesError={sourcesError}
-              onRefreshSources={() => {
-                void loadProjectSources(selectedProject.id);
-                void knowledge.refresh();
-                void importJob.refresh();
-              }}
-              knowledge={knowledge}
-              importJob={importJob}
-              onCreateConversation={() => void handleCreateProjectConversation(selectedProject)}
-              isCreatingConv={isCreatingConv}
-              createConvError={createConvError}
-              actionError={projectActionError}
-              onUpdateProject={(name, description) =>
-                handleUpdateProject(selectedProject.id, name, description)
-              }
-              onDeleteProject={() => handleDeleteProject(selectedProject.id)}
-              onRemoveSource={(sourceId) => handleRemoveSource(selectedProject.id, sourceId)}
-              pendingBrowse={pendingBrowse?.projectId === selectedProject.id ? pendingBrowse : null}
-              onPendingBrowseConsumed={() => setPendingBrowse(null)}
-            />
+            /* Project Draft State (IA §5.2 rule 4) */
+            <div
+              className="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden p-6 md:p-8"
+              data-testid="project-detail"
+            >
+              <div className="mx-auto flex w-full max-w-2xl max-h-full flex-1 min-h-0 flex-col items-center justify-center p-2 text-center">
+                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
+                  <FolderIcon className="h-7 w-7" />
+                </div>
+                <h2 className="mt-4 text-xl font-bold text-neutral-900 dark:text-neutral-100">
+                  {selectedProject.name}
+                </h2>
+                <div className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+                  {selectedProject.description || '暂无项目描述'}
+                </div>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  <span className="rounded-full bg-neutral-100 px-2.5 py-1 text-xs font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
+                    {currentSources.length} 个来源视频
+                  </span>
+                  <ProjectKnowledgeSummaryLine
+                    summary={knowledge.state?.summary ?? null}
+                    error={knowledge.error ?? null}
+                  />
+                </div>
+
+                {projectConversations.length > 0 && (
+                  <div className="mt-5 w-full rounded-xl border border-neutral-200/70 bg-neutral-50/50 p-3 text-left text-xs dark:border-neutral-800 dark:bg-neutral-850/40">
+                    <div className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
+                      最近关联会话
+                    </div>
+                    <div className="mt-1 font-medium text-neutral-800 dark:text-neutral-200">
+                      {projectConversations[0]?.title || '未命名会话'}
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-6 flex flex-col items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="create-project-conversation-btn"
+                    disabled={isCreatingConv}
+                    onClick={() => void handleCreateProjectConversation(selectedProject)}
+                    className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <PlusIcon className="h-4 w-4" />
+                    <span>{isCreatingConv ? '正在创建…' : '开始对话'}</span>
+                  </button>
+                  {createConvError && (
+                    <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                      {createConvError}
+                    </p>
+                  )}
+                  {projectActionError && (
+                    <div
+                      role="alert"
+                      data-testid="project-action-error"
+                      className="mt-2 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                    >
+                      <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
+                      <span>{projectActionError}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
           ) : selectedConversation ? (
-            <ConversationDetail
-              key={selectedConversation.id}
-              conversation={selectedConversation}
-              allProjects={projects.projects}
-              onOpenScopeDrawer={() => setShowScopeDrawer(true)}
-              actionError={conversationActionError}
-              onRename={(title) => handleRenameConversation(selectedConversation.id, title)}
-              onDelete={() => handleDeleteConversation(selectedConversation.id)}
-              onExport={() => handleExportConversation(selectedConversation)}
-            />
+            /* Conversation Chat View (IA §5.2 rule 1, 6) */
+            <div
+              className="flex flex-1 min-h-0 flex-col overflow-hidden p-6 md:p-8 space-y-4"
+              data-testid="conversation-detail"
+            >
+              {/* Header */}
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <span className="rounded-md bg-purple-100 p-1.5 text-purple-600 dark:bg-purple-950/60 dark:text-purple-400">
+                    <MessageSquareIcon className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    {renamingConversation ? (
+                      <form
+                        data-testid="rename-conversation-form"
+                        className="flex items-center gap-2"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void submitConversationRename();
+                        }}
+                      >
+                        <input
+                          type="text"
+                          data-testid="rename-conversation-input"
+                          value={conversationTitleDraft}
+                          disabled={savingConversationTitle}
+                          onChange={(e) => setConversationTitleDraft(e.target.value)}
+                          className="min-w-0 flex-1 rounded-md border border-blue-400 bg-white px-2 py-1 text-sm text-neutral-900 outline-none dark:bg-neutral-800 dark:text-neutral-100"
+                        />
+                        <button
+                          type="submit"
+                          data-testid="rename-conversation-submit"
+                          disabled={savingConversationTitle || !conversationTitleDraft.trim()}
+                          className="rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                        >
+                          保存
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingConversationTitle}
+                          onClick={() => setRenamingConversation(false)}
+                          className="rounded px-2 py-1 text-xs text-neutral-500 hover:bg-neutral-200/60 dark:hover:bg-neutral-700/60"
+                        >
+                          取消
+                        </button>
+                      </form>
+                    ) : (
+                      <h2 className="truncate text-lg font-bold text-neutral-900 dark:text-neutral-100">
+                        {selectedConversation.title || '未命名会话'}
+                      </h2>
+                    )}
+                  </div>
+                </div>
+
+                {/* Title Actions */}
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="rename-conversation-btn"
+                    onClick={() => {
+                      setConversationTitleDraft(selectedConversation.title);
+                      setRenamingConversation(true);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-600 transition hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                  >
+                    <EditIcon className="h-3.5 w-3.5" />
+                    <span>重命名</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="export-conversation-btn"
+                    onClick={() => void handleExportConversation(selectedConversation)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-600 transition hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                  >
+                    <DownloadIcon className="h-3.5 w-3.5" />
+                    <span>导出 Markdown</span>
+                  </button>
+                  <ConfirmAction
+                    testId="delete-conversation-btn"
+                    label="删除"
+                    icon={<TrashIcon className="h-3.5 w-3.5" />}
+                    message={`删除会话「${selectedConversation.title || '未命名会话'}」及其全部消息？`}
+                    onConfirm={() => handleDeleteConversation(selectedConversation.id)}
+                  />
+                </div>
+              </div>
+
+              {conversationActionError && (
+                <div
+                  role="alert"
+                  data-testid="conversation-action-error"
+                  className="flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                >
+                  <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
+                  <span>{conversationActionError}</span>
+                </div>
+              )}
+
+              {/* Context Pills Bar */}
+              <div className="flex flex-wrap items-center gap-1.5" data-testid="conversation-context-pills">
+                <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
+                  知识项目范围:
+                </span>
+                {scopedProjectNames.length > 0 ? (
+                  scopedProjectNames.map((name, idx) => (
+                    <ContextPill
+                      key={idx}
+                      label={name}
+                      tone="primary"
+                      icon={<FolderIcon className="h-3 w-3" />}
+                    />
+                  ))
+                ) : (
+                  <span className="text-xs text-amber-600 dark:text-amber-400">
+                    未关联知识项目（对话已停用）
+                  </span>
+                )}
+              </div>
+
+              {/* Chat Area - flex-1 min-h-0 */}
+              <div className="flex flex-1 min-h-0 flex-col">
+                <WorkspaceConversationChat conversation={selectedConversation} chat={chat} />
+              </div>
+            </div>
           ) : (
             <EmptyDetailPlaceholder
               hasProjects={projects.projects.length > 0}
@@ -947,15 +1269,49 @@ export function Workspace() {
             />
           )}
         </main>
-      </div>
 
-      <ConversationProjectScopeDrawer
-        isOpen={showScopeDrawer}
-        onClose={() => setShowScopeDrawer(false)}
-        activeConversation={selectedConversation}
-        saveHistory={conversations.saveHistory}
-        setProjectIds={conversations.setProjectIds}
-      />
+        {/* Right Column (ContextRail) */}
+        <ContextRail
+          projects={projects.projects}
+          loadingProjects={projects.loading}
+          selectedConversation={selectedConversation}
+          focusedProjectId={effectiveProjectId}
+          onSelectFocusedProject={(id) => setUserFocusedProjectId(id)}
+          sources={currentSources}
+          loadingSources={loadingSources}
+          sourcesError={sourcesError}
+          onRefreshSources={() => {
+            if (effectiveProjectId) {
+              void loadProjectSources(effectiveProjectId);
+              void knowledge.refresh();
+              void importJob.refresh();
+            }
+          }}
+          knowledge={knowledge}
+          importJob={importJob}
+          isStreaming={chat.streaming}
+          onToggleProjectScope={handleToggleProjectScope}
+          scopeActionError={scopeActionError}
+          onUpdateProject={handleUpdateProject}
+          onDeleteProject={handleDeleteProject}
+          onRemoveSource={(sourceId) => {
+            if (effectiveProjectId) {
+              return handleRemoveSource(effectiveProjectId, sourceId);
+            }
+          }}
+          selectedSourceId={activeSelectedSourceId}
+          onSelectSource={(sourceId) => {
+            if (effectiveProjectId) {
+              setSelectedSource({ projectId: effectiveProjectId, sourceId });
+            }
+          }}
+          onCreateProject={() => {
+            setProjectFormError(null);
+            setProjectFormOpen(true);
+          }}
+          projectActionError={projectActionError}
+        />
+      </div>
     </div>
   );
 }
@@ -1038,554 +1394,6 @@ function ProjectForm({
         </button>
       </div>
     </form>
-  );
-}
-
-function ProjectDetail({
-  project,
-  sources,
-  loadingSources,
-  sourcesError,
-  onRefreshSources,
-  onCreateConversation,
-  isCreatingConv,
-  createConvError,
-  actionError,
-  onUpdateProject,
-  onDeleteProject,
-  onRemoveSource,
-  knowledge,
-  importJob,
-  pendingBrowse,
-  onPendingBrowseConsumed,
-}: {
-  project: Project;
-  sources: Source[];
-  loadingSources: boolean;
-  sourcesError: string | null;
-  onRefreshSources: () => void;
-  onCreateConversation: () => void;
-  isCreatingConv: boolean;
-  createConvError: string | null;
-  actionError: string | null;
-  onUpdateProject: (name: string, description: string) => Promise<boolean>;
-  onDeleteProject: () => Promise<void>;
-  onRemoveSource: (sourceId: string) => Promise<void>;
-  knowledge: ReturnType<typeof useProjectKnowledgeStatus>;
-  importJob: ReturnType<typeof useProjectImportJob>;
-  /** A Source to open in the explorer, requested by a Workspace search result. */
-  pendingBrowse?: { sourceId: string; title: string; nonce: number } | null;
-  onPendingBrowseConsumed?: () => void;
-}) {
-  const [editing, setEditing] = useState(false);
-  const explorer = useProjectKnowledgeExplorer(project.id);
-
-  // The chunk read below is scoped to this Project by the worker, so a Source
-  // that left the Project in the meantime shows the not-found error.
-  useEffect(() => {
-    if (!pendingBrowse) return;
-    void explorer.openSource(pendingBrowse.sourceId, pendingBrowse.title);
-    onPendingBrowseConsumed?.();
-  }, [pendingBrowse?.nonce]);
-  const [saving, setSaving] = useState(false);
-
-  return (
-    <div className="max-w-4xl space-y-6" data-testid="project-detail">
-      {/* Project Header */}
-      <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/50 p-5 dark:border-neutral-800 dark:bg-neutral-800/40">
-        {editing ? (
-          <ProjectForm
-            testId="edit-project-form"
-            submitLabel="保存"
-            initialName={project.name}
-            initialDescription={project.description ?? ''}
-            pending={saving}
-            error={actionError}
-            onSubmit={async (name, description) => {
-              setSaving(true);
-              const ok = await onUpdateProject(name, description);
-              setSaving(false);
-              if (ok) setEditing(false);
-              return ok;
-            }}
-            onCancel={() => setEditing(false)}
-          />
-        ) : (
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="rounded-md bg-blue-100 p-1.5 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
-                <FolderIcon className="h-5 w-5" />
-              </span>
-              <h2 className="truncate text-lg font-bold text-neutral-900 dark:text-neutral-100">
-                {project.name}
-              </h2>
-            </div>
-            {project.description ? (
-              <p className="mt-2 text-xs text-neutral-600 dark:text-neutral-400">
-                {project.description}
-              </p>
-            ) : (
-              <p className="mt-2 text-xs italic text-neutral-400 dark:text-neutral-500">
-                暂无项目描述
-              </p>
-            )}
-            <div className="mt-3">
-              <ProjectKnowledgeSummaryLine
-                summary={knowledge.state?.summary ?? null}
-                error={knowledge.error}
-              />
-            </div>
-            <div className="mt-3 flex flex-wrap items-center gap-4 text-[11px] text-neutral-400 dark:text-neutral-500">
-              <span className="font-mono">ID: {project.id}</span>
-              <span>创建时间: {formatDate(project.createdAt)}</span>
-              <span>更新时间: {formatDate(project.updatedAt)}</span>
-            </div>
-          </div>
-
-          {/* Project Action Button */}
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-            <button
-              type="button"
-              data-testid="edit-project-btn"
-              onClick={() => setEditing(true)}
-              className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-600 transition hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
-            >
-              <EditIcon className="h-3.5 w-3.5" />
-              <span>编辑</span>
-            </button>
-            <ConfirmAction
-              testId="delete-project-btn"
-              label="删除项目"
-              icon={<TrashIcon className="h-3.5 w-3.5" />}
-              message={`删除「${project.name}」？来源的项目归属会被移除，仅属于此项目的知识会被清理，会话保留但不再关联此项目。`}
-              onConfirm={onDeleteProject}
-            />
-            <button
-              type="button"
-              data-testid="create-project-conversation-btn"
-              onClick={onCreateConversation}
-              disabled={isCreatingConv}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white shadow-xs transition-all hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500"
-              title="为此知识库项目新建一个专有会话"
-            >
-              <PlusIcon className="h-4 w-4" />
-              <span>{isCreatingConv ? '正在创建会话…' : '新建项目会话'}</span>
-            </button>
-          </div>
-        </div>
-        )}
-
-        {actionError && !editing && (
-          <div
-            role="alert"
-            data-testid="project-action-error"
-            className="mt-3 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
-          >
-            <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
-            <span>{actionError}</span>
-          </div>
-        )}
-
-        {createConvError && (
-          <div
-            role="alert"
-            className="mt-3 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
-          >
-            <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
-            <span>{createConvError}</span>
-          </div>
-        )}
-      </div>
-
-      <ProjectKnowledgeExplorer explorer={explorer} />
-
-      <ProjectImportJobPanel
-        job={importJob.job}
-        busy={importJob.busy}
-        actionError={importJob.actionError}
-        onCancel={() => void importJob.cancel()}
-        onRetry={() => void importJob.retry()}
-      />
-
-      {/* Sources List Section */}
-      <div className="space-y-3" data-testid="project-sources-section">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <VideoIcon className="h-4 w-4 text-neutral-500 dark:text-neutral-400" />
-            <h3 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">
-              关联来源视频
-            </h3>
-            <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
-              {sources.length}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onRefreshSources}
-            disabled={loadingSources}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-neutral-500 transition hover:bg-neutral-100 hover:text-neutral-700 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-            title="刷新来源列表"
-          >
-            <RefreshIcon className={`h-3.5 w-3.5 ${loadingSources ? 'animate-spin' : ''}`} />
-            <span>刷新</span>
-          </button>
-        </div>
-
-        {sourcesError && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
-          >
-            <AlertCircleIcon className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />
-            <div>
-              <p className="font-semibold">加载来源失败</p>
-              <p className="mt-0.5 break-words">{sourcesError}</p>
-            </div>
-          </div>
-        )}
-
-        {loadingSources && sources.length === 0 ? (
-          <div className="rounded-xl border border-neutral-200/80 p-8 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500">
-            正在读取该项目的知识来源…
-          </div>
-        ) : sources.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-neutral-200/80 p-8 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500">
-            <VideoIcon className="mx-auto mb-2 h-8 w-8 text-neutral-300 dark:text-neutral-600" />
-            <p className="font-medium text-neutral-600 dark:text-neutral-400">暂无关联的来源视频</p>
-            <p className="mt-1 text-[11px]">可在侧边栏中将当前浏览的视频加入此项目。</p>
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {sources.map((source) => (
-              <div
-                key={source.id}
-                data-testid={`source-item-${source.id}`}
-                className="flex flex-col gap-2 rounded-xl border border-neutral-200/70 bg-neutral-50/40 p-3.5 transition hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-800/30 dark:hover:border-neutral-700 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center gap-1.5">
-                    {source.url ? (
-                      <a
-                        href={source.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        data-testid="source-url-link"
-                        className="group inline-flex min-w-0 items-center gap-1 text-xs font-semibold text-neutral-800 hover:text-blue-600 dark:text-neutral-200 dark:hover:text-blue-400"
-                        title={source.title || source.url}
-                      >
-                        <span className="truncate underline-offset-2 group-hover:underline">
-                          {source.title || source.url}
-                        </span>
-                        <ExternalLinkIcon className="h-3 w-3 shrink-0 opacity-60 transition-opacity group-hover:opacity-100" />
-                      </a>
-                    ) : (
-                      <span className="truncate text-xs font-semibold text-neutral-800 dark:text-neutral-200">
-                        {source.title || '未知来源'}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2.5 font-mono text-[11px] text-neutral-400 dark:text-neutral-500">
-                    <span className="truncate">{source.canonicalKey}</span>
-                    {source.video && (
-                      <span className="rounded bg-neutral-200/60 px-1 py-0.2 text-[10px] text-neutral-600 dark:bg-neutral-700/60 dark:text-neutral-300">
-                        {source.video.tid} : {source.video.vid}
-                      </span>
-                    )}
-                  </div>
-                  <SourceKnowledgeStatusView
-                    sourceId={source.id}
-                    status={knowledge.state?.byId[source.id]}
-                    retryPending={knowledge.pendingRetries.has(source.id)}
-                    retryError={knowledge.retryErrors[source.id]}
-                    onRetry={() => void knowledge.retry(source.id)}
-                  />
-                </div>
-
-                <div className="flex shrink-0 flex-wrap items-center gap-2 text-right text-[11px] text-neutral-400 dark:text-neutral-500 sm:flex-col sm:items-end sm:gap-1">
-                  <span className="inline-flex items-center gap-1">
-                    <ClockIcon className="h-3 w-3" />
-                    <span>{formatDate(source.createdAt)}</span>
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    {knowledge.state?.byId[source.id]?.readiness === 'ready' && (
-                      <button
-                        type="button"
-                        data-testid={`browse-source-knowledge-${source.id}`}
-                        onClick={() => void explorer.openSource(source.id, source.title || source.url)}
-                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-neutral-500 transition hover:bg-neutral-100 hover:text-blue-600 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-blue-400"
-                      >
-                        <span>查看知识</span>
-                      </button>
-                    )}
-                    {source.url && (
-                      <a
-                        href={source.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        data-testid={`open-source-${source.id}`}
-                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-neutral-500 transition hover:bg-neutral-100 hover:text-blue-600 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-blue-400"
-                      >
-                        <ExternalLinkIcon className="h-3 w-3" />
-                        <span>打开原视频</span>
-                      </a>
-                    )}
-                    <ConfirmAction
-                      testId={`remove-source-${source.id}`}
-                      label="移除"
-                      message="仅从当前项目移除；其他项目中的同一来源与知识不受影响。"
-                      confirmLabel="确认移除"
-                      onConfirm={async () => {
-                        await onRemoveSource(source.id);
-                        // Results read before the removal may include this Source.
-                        if (explorer.browse.sourceId === source.id) explorer.closeSource();
-                        if (explorer.search.query) void explorer.runSearch(explorer.search.query);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-neutral-500 transition hover:bg-red-50 hover:text-red-600 dark:text-neutral-400 dark:hover:bg-red-950/40 dark:hover:text-red-300"
-                    />
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/* ----------------------------------------------------------------- Conversation Detail */
-
-function ConversationDetail({
-  conversation,
-  allProjects,
-  onOpenScopeDrawer,
-  actionError,
-  onRename,
-  onDelete,
-  onExport,
-}: {
-  conversation: Conversation;
-  allProjects: Project[];
-  onOpenScopeDrawer: () => void;
-  actionError: string | null;
-  onRename: (title: string) => Promise<boolean>;
-  onDelete: () => Promise<void>;
-  onExport: () => Promise<void>;
-}) {
-  const [renaming, setRenaming] = useState(false);
-  const [titleDraft, setTitleDraft] = useState('');
-  const [savingTitle, setSavingTitle] = useState(false);
-  // A project removed from the durable list no longer resolves to a name; it
-  // is dropped rather than rendered as a raw id.
-  const scopedProjectNames = conversation.projectIds
-    .map((pid) => allProjects.find((p) => p.id === pid)?.name ?? (allProjects.length ? null : pid))
-    .filter((name): name is string => Boolean(name));
-
-  const submitRename = async () => {
-    if (savingTitle) return;
-    setSavingTitle(true);
-    const ok = await onRename(titleDraft);
-    setSavingTitle(false);
-    if (ok) setRenaming(false);
-  };
-
-  return (
-    <div className="max-w-4xl space-y-6" data-testid="conversation-detail">
-      {/* Header */}
-      <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/50 p-5 dark:border-neutral-800 dark:bg-neutral-800/40">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
-            <span className="rounded-md bg-purple-100 p-1.5 text-purple-600 dark:bg-purple-950/60 dark:text-purple-400">
-              <MessageSquareIcon className="h-5 w-5" />
-            </span>
-            <div className="min-w-0 flex-1">
-              {renaming ? (
-                <form
-                  data-testid="rename-conversation-form"
-                  className="flex items-center gap-2"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void submitRename();
-                  }}
-                >
-                  <input
-                    type="text"
-                    data-testid="rename-conversation-input"
-                    value={titleDraft}
-                    disabled={savingTitle}
-                    onChange={(e) => setTitleDraft(e.target.value)}
-                    className="min-w-0 flex-1 rounded-md border border-blue-400 bg-white px-2 py-1 text-sm text-neutral-900 outline-none dark:bg-neutral-800 dark:text-neutral-100"
-                  />
-                  <button
-                    type="submit"
-                    data-testid="rename-conversation-submit"
-                    disabled={savingTitle || !titleDraft.trim()}
-                    className="rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-                  >
-                    保存
-                  </button>
-                  <button
-                    type="button"
-                    disabled={savingTitle}
-                    onClick={() => setRenaming(false)}
-                    className="rounded px-2 py-1 text-xs text-neutral-500 hover:bg-neutral-200/60 dark:hover:bg-neutral-700/60"
-                  >
-                    取消
-                  </button>
-                </form>
-              ) : (
-                <h2 className="truncate text-lg font-bold text-neutral-900 dark:text-neutral-100">
-                  {conversation.title || '未命名会话'}
-                </h2>
-              )}
-              <div className="mt-1 font-mono text-xs text-neutral-400 dark:text-neutral-500">
-                ID: {conversation.id}
-              </div>
-            </div>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-            <button
-              type="button"
-              data-testid="rename-conversation-btn"
-              onClick={() => {
-                setTitleDraft(conversation.title);
-                setRenaming(true);
-              }}
-              className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-600 transition hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
-            >
-              <EditIcon className="h-3.5 w-3.5" />
-              <span>重命名</span>
-            </button>
-            <button
-              type="button"
-              data-testid="export-conversation-btn"
-              onClick={() => void onExport()}
-              className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-600 transition hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
-            >
-              <DownloadIcon className="h-3.5 w-3.5" />
-              <span>导出 Markdown</span>
-            </button>
-            <ConfirmAction
-              testId="delete-conversation-btn"
-              label="删除"
-              icon={<TrashIcon className="h-3.5 w-3.5" />}
-              message={`删除会话「${conversation.title || '未命名会话'}」及其全部消息？`}
-              onConfirm={onDelete}
-            />
-          <button
-            type="button"
-            data-testid="edit-conversation-scope-btn"
-            onClick={onOpenScopeDrawer}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 shadow-xs transition hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
-            title="修改该会话关联的知识库项目"
-          >
-            <FolderIcon className="h-3.5 w-3.5 text-neutral-500 dark:text-neutral-400" />
-            <span>编辑知识范围</span>
-          </button>
-          </div>
-        </div>
-        {actionError && (
-          <div
-            role="alert"
-            data-testid="conversation-action-error"
-            className="mt-3 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
-          >
-            <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
-            <span>{actionError}</span>
-          </div>
-        )}
-      </div>
-
-      {/* Metadata Grid */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div className="rounded-xl border border-neutral-200/70 p-4 dark:border-neutral-800">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
-              知识项目范围
-            </span>
-            <span className="rounded-full bg-neutral-100 px-1.5 py-0.2 text-[10px] font-medium text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
-              {conversation.projectIds.length} 个项目
-            </span>
-          </div>
-          <div className="mt-2">
-            {scopedProjectNames.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5">
-                {scopedProjectNames.map((name, idx) => (
-                  <span
-                    key={idx}
-                    className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
-                  >
-                    <FolderIcon className="h-3 w-3" />
-                    <span>{name}</span>
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <span className="text-xs text-amber-600 dark:text-amber-400">
-                未关联知识项目（对话已停用）
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-neutral-200/70 p-4 dark:border-neutral-800">
-          <div className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
-            关联视频
-          </div>
-          <div className="mt-2 text-xs font-mono text-neutral-700 dark:text-neutral-300">
-            {conversation.video ? (
-              <span className="inline-flex items-center gap-1.5 rounded-md bg-neutral-100 px-2 py-0.5 dark:bg-neutral-800">
-                <VideoIcon className="h-3.5 w-3.5 text-neutral-500" />
-                <span>
-                  {conversation.video.tid}:{conversation.video.vid}
-                </span>
-              </span>
-            ) : (
-              <span className="text-neutral-500 dark:text-neutral-400">无视频关联 (独立项目会话)</span>
-            )}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-neutral-200/70 p-4 dark:border-neutral-800">
-          <div className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
-            会话状态
-          </div>
-          <div className="mt-2 flex items-center gap-2">
-            <span
-              className={`inline-block h-2 w-2 rounded-full ${
-                conversation.status === 'active' ? 'bg-emerald-500' : 'bg-neutral-400'
-              }`}
-            />
-            <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
-              {conversation.status === 'active'
-                ? '活跃'
-                : conversation.status === 'archived'
-                  ? '已归档'
-                  : '已删除'}
-            </span>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-neutral-200/70 p-4 dark:border-neutral-800">
-          <div className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
-            时间记录
-          </div>
-          <div className="mt-2 space-y-0.5 text-xs text-neutral-600 dark:text-neutral-400">
-            <div>创建: {formatDate(conversation.createdAt)}</div>
-            <div>最近更新: {formatDate(conversation.updatedAt)}</div>
-          </div>
-        </div>
-      </div>
-
-      {/* Workspace No-Video Chat */}
-      <div className="space-y-2">
-        <h3 className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
-          项目知识对话
-        </h3>
-        <WorkspaceConversationChat conversation={conversation} />
-      </div>
-    </div>
   );
 }
 

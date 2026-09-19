@@ -37,7 +37,14 @@ git status        → main 分支干净
 | --- | --- | --- | --- | --- |
 | 基线 | `9d870a3` | 88 / 1475 | 147 | — |
 | Phase 0 | `c698f74` | 95 / 1545 | 191 | 通过（2026-09-18） |
-| Phase 1 | `c131e6c` | 96 / 1577 | 192 | 通过（2026-09-19） |
+| Phase 1 | `ea2d45c` | 96 / 1577 | 192 | 通过（2026-09-19） |
+| Phase 2 | `37f2e51` | 96 / 1579 | — | 通过（2026-09-19） |
+
+> testid 计数方法说明：早期用 `grep -c 'data-testid'`（含模板字符串、含注释行），
+> Phase 2 起改用「`data-testid="…"` 字面量 + `testId="…"` prop」的集合比对。
+> 两种方法的绝对值不可跨阶段比较，**以集合差集为准**：Phase 2 仅
+> `conversation-project-scope-drawer` 与 `edit-conversation-scope-btn` 消失，
+> 均属已批准删除的 Drawer，其余全部保留。
 
 > Phase 1 验收备注：5 个 testid 从 `App.tsx` 消失属**语义宿主迁移**，非删除 ——
 > `current-video-projects` / `video-project-chip` / `video-projects-loading` /

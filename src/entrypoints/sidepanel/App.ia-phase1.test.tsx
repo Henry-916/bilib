@@ -293,7 +293,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     const overflowTrigger = renderer.root.findByProps({ 'data-testid': 'sidepanel-overflow-menu-trigger' });
     expect(overflowTrigger).toBeDefined();
 
-    // Band 2: 范围行 (chat-context-area, scope chips, 知识范围 button, 新会话, 历史会话)
+    // Band 2: 范围行 (chat-context-area, scope chips, 新会话, 历史会话; 知识范围 drawer removed in Phase 2)
     const contextArea = renderer.root.findByProps({ 'data-testid': 'chat-context-area' });
     expect(contextArea).toBeDefined();
 
@@ -306,9 +306,16 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     expect(scopeChips.length).toBe(1);
     expect(scopeChips[0]!.props.title).toBe('项目一');
 
-    // 知识范围 drawer trigger
-    const scopeBtn = renderer.root.findByProps({ 'aria-label': '知识范围' });
-    expect(scopeBtn).toBeDefined();
+    // Phase 2 scope contract: No legacy Drawer opener button or Drawer residue
+    expect(renderer.root.findAllByProps({ 'aria-label': '知识范围' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-project-scope-drawer' })).toHaveLength(0);
+    const scopeOpenerButtons = renderer.root.findAllByType('button').filter(
+      (b) =>
+        b.props['aria-label'] === '知识范围' ||
+        b.props.title === '知识范围' ||
+        b.findAll((n) => typeof n.children?.[0] === 'string' && n.children[0] === '知识范围').length > 0,
+    );
+    expect(scopeOpenerButtons).toHaveLength(0);
 
     // 新会话 & 历史会话 buttons
     const newConvBtn = renderer.root.findByProps({ 'aria-label': '新建会话' });
