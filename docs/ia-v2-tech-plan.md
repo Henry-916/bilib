@@ -1,9 +1,13 @@
 # vSub Agent IA v2 技术实施方案
 
-> Status: Ready for implementation
+> Status: **已全部实施并验收通过**（2026-09-20）
 > Last updated: 2026-09-20
 > 产品与设计依据: `docs/ia-v2.md`（定稿）· 设计稿 https://claude.ai/artifact/D7FypzuWJ7SyoNqx9qh7Kq
-> 执行方式: **分 5 阶段**，每阶段独立可交付、独立验收。不允许跨阶段混合提交。
+>
+> 实际执行方式：Phase 1 单独落地（`d1f6226`，分支 `refactor/ia-v2-phase1`），
+> Phase 2–5 一次性落地（分支 `refactor/ia-v2-rest`，六个 commit）。
+> 下文的阶段划分现在读作**工作分组与验收清单**，不再是交付节奏。
+> 实施结果与遗留见 **附录 E**。
 
 ---
 
@@ -438,7 +442,64 @@ Phase 5.1 和 5.3 与前面完全独立，若想并行可以先做，不影响�
 
 ## 附录 C · 提交规范
 
-- 每阶段一个分支：`refactor/ia-v2-phase{N}`，从 `main` 切出
-- 提交信息用中文，首行 `refactor(ia-v2): Phase {N} — {一句话}`
-- 提交说明中必须列出：本阶段删除的 testid 清单、删除的测试用例清单、新增的测试清单
-- 每阶段结束后停下，等验收，不要自行开始下一阶段
+- 提交信息用中文，首行 `refactor(ia-v2): {阶段或组名} — {一句话}`
+- 每个 commit 的说明中必须列出该组：删除的 testid 清单、删除的测试用例清单、新增的测试清单
+- 按逻辑组分多次提交，保持可 bisect
+
+---
+
+## 附录 E · 实施结果与遗留（2026-09-20 验收）
+
+### E.1 落地情况
+
+| 分组 | commit | 结果 |
+| --- | --- | --- |
+| Phase 1 令牌 + 左栏 | `d1f6226` | 通过 |
+| P2 中栏 | `d7cf95f` | 通过 |
+| P5.1 首页 | `f40e892` | 通过 |
+| P5.3 搜索 | `8adbfa9` | 通过 |
+| P3 右栏 | `3322c83` | 通过 |
+| P4 行内引用 | `c4e52c7` | 通过 |
+| P5.2 侧边栏 | `8f8696b` | 通过 |
+| 验收后修正 | 见 E.3 | — |
+
+最终检查：`npm run compile` 0 error · `npm test` 105 文件 / 1675 项全绿 ·
+`npm run build` 完成（980.74 kB）。
+
+已核实删净：`reading-mode-root`、`activeReadingTab`、`reading-tab-knowledge`、
+`ui.workspace.rightRail`、`viewportWidth < 1280`、`context-rail-project-checkbox`
+在 `src/` 下无任何残留；「切片」二字不出现在非测试源码中；
+`ProjectKnowledgeExplorer.tsx` 与 `useProjectKnowledgeExplorer.ts` 已删除。
+全仓无 `test.skip` / `test.only` / `TODO`。
+
+### E.2 与方案的偏差（已接受）
+
+1. **「未分类」父节点**（`Workspace.tsx` 左栏）是方案外新增：`projectIds` 为空的历史会话
+   在"会话收进项目内部"之后会失去入口，故给它一个兜底桶。它故意**默认展开**，
+   代码内有注释说明，符合 §0.3 的"二选一"要求。
+2. **⌘K 正文检索是有界的**：`WORKSPACE_SEARCH_CONVERSATION_SCAN_LIMIT = 50`，
+   只对最近 50 条会话扫描消息正文，更早的会话仍只能靠标题命中。这是 §5.3 明确允许的
+   实现方式（"限制扫描范围并注明上限"）。
+   **需要留意的后果**：会话查找现在只有三条路——左栏按归属、「最近」8 条、⌘K 按内容——
+   第 51 条及更早的会话因此存在可达性天花板。数据量上来后需重新评估这个常量。
+
+### E.3 验收后修正
+
+1. **引用高亮的取值改为"最近一条 assistant 消息"**（原实现只看 `entries[last]`）。
+   原写法会在用户发出新问题、回答尚未到达时把全部高亮清空，与 §3.3「最近一次回答」
+   的语义不符。现抽出纯函数 `pickLatestAssistantReferences(entries)`（从
+   `Workspace.tsx` 导出），反向扫描取最近一条 assistant 的 `references`，
+   并在 `Workspace.phase3.test.tsx` 新增 5 条单测覆盖：正常取值、待答期间保持、
+   多条 assistant 取最新、空列表与纯 user 列表、最新回答无引用。
+2. `TreeNode.tsx` 计数角标的 `py-0.2`（非法 Tailwind 类，不生成 CSS）已修为 `py-0.5`。
+
+### E.4 唯一未端到端验证的环节
+
+**模型是否真的按 `[[cite:<chunk_id>]]` 格式输出。** 整条行内引用链路依赖模型遵守一个
+新的输出格式，而单元测试只能证明"格式正确会渲染、格式错误会被静默丢弃"，无法证明
+模型会照做。实施时 IndexedDB 中没有消息记录，故未做真实会话验收。
+
+需要一次人工验证：建项目 → 导入两个视频 → 提一个需要跨视频检索的问题 → 看行内 pill
+是否出现。若模型不配合，按附录 B 的预案会退化为消息下方的 `ReferenceList`——
+功能不会坏，但本次改动的收益归零，届时应回到 `src/llm/prompts.ts` 调整指令措辞
+或考虑 few-shot 示例。

@@ -88,4 +88,17 @@ describe('ContextPill', () => {
 
     expect(renderer.root.findByProps({ 'data-testid': 'my-pill' })).toBeDefined();
   });
+
+  it('supports size="sm" with compact 11px normal styling', () => {
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<ContextPill label="小尺寸" size="sm" className="custom-class" />);
+    });
+
+    const pill = renderer.root.findByProps({ 'data-testid': 'context-pill' });
+    expect(pill.props.className).toContain('text-[11px]');
+    expect(pill.props.className).toContain('font-normal');
+    expect(pill.props.className).toContain('px-1.5');
+    expect(pill.props.className).toContain('custom-class');
+  });
 });

@@ -121,6 +121,7 @@ describe('buildSystemPrompt — project lane', () => {
     expect(out).toMatch(/never pass, guess, or ask for project ids/i);
     // No unbounded global knowledge claim.
     expect(out).toContain('Do not claim knowledge beyond');
+    expect(out).toContain('[[cite:<chunk_id>]]');
   });
 
   it('without knowledge scope, tells the model no project tools exist', () => {
@@ -218,5 +219,14 @@ describe('buildSystemPrompt — video + knowledge scope', () => {
     expect(scoped).toContain('get_transcript');
     expect(scoped).toContain('search_knowledge');
     expect(scoped).toContain('get_knowledge_chunk');
+  });
+
+  it('instructs model to format knowledge citations as [[cite:<chunk_id>]]', () => {
+    const scoped = buildSystemPrompt(videoCtx({ hasKnowledgeScope: true }));
+
+    expect(scoped).toContain('[[cite:<chunk_id>]]');
+    expect(scoped).toContain('search_knowledge');
+    expect(scoped).toContain('get_knowledge_chunk');
+    expect(scoped).toMatch(/raw chunk_id/i);
   });
 });

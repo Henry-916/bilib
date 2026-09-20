@@ -380,6 +380,82 @@ describe('ChatMessageBubble & display helpers', () => {
         url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
       });
     });
+
+    it('renders inline citation pill and hides legacy ReferenceList when [[cite:...]] is present in text', () => {
+      const onReferenceTime = vi.fn();
+      const ref: MessageReference = {
+        id: 'knowledge:chunk-inline',
+        chunkId: 'chunk-inline',
+        sourceId: 'source:video:bilibili:BV1xx411c7mD',
+        kind: 'video',
+        title: 'P3 · 核心解析',
+        url: 'https://example.com/watch?v=1',
+        fromMs: 252000,
+        toMs: 270000,
+      };
+
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '这是关于架构的讨论 [[cite:chunk-inline]]。',
+        references: [ref],
+      };
+
+      let renderer!: ReactTestRenderer;
+      act(() => {
+        renderer = create(
+          <ChatMessageBubble
+            entry={entry}
+            onReferenceTime={onReferenceTime}
+          />,
+        );
+      });
+
+      // Inline CitationPill is rendered
+      const pill = renderer.root.findByProps({ 'data-testid': 'citation-pill' });
+      expect(pill).toBeDefined();
+      expect(pill.props.children).toBe('P3 · 04:12');
+
+      // Legacy standalone ReferenceList is NOT rendered
+      const refSection = renderer.root.findAllByProps({ 'data-testid': 'reference-section' });
+      expect(refSection).toHaveLength(0);
+
+      // Clicking pill invokes onReferenceTime
+      act(() => {
+        pill.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+      });
+      expect(onReferenceTime).toHaveBeenCalledWith(ref);
+    });
+
+    it('renders legacy ReferenceList fallback when references exist but text has no [[cite:...]] markers', () => {
+      const ref: MessageReference = {
+        id: 'legacy-ref',
+        sourceId: 'source:video:legacy',
+        kind: 'video',
+        title: '旧会话视频来源',
+        url: 'https://example.com/legacy',
+        fromMs: 10000,
+        toMs: 20000,
+      };
+
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '这是旧会话回复，没有任何行内标记。',
+        references: [ref],
+      };
+
+      let renderer!: ReactTestRenderer;
+      act(() => {
+        renderer = create(<ChatMessageBubble entry={entry} />);
+      });
+
+      // Legacy reference-section MUST be rendered for backward compatibility
+      const refSection = renderer.root.findByProps({ 'data-testid': 'reference-section' });
+      expect(refSection).toBeDefined();
+
+      // No inline citation pills rendered
+      const pills = renderer.root.findAllByProps({ 'data-testid': 'citation-pill' });
+      expect(pills).toHaveLength(0);
+    });
   });
 
   describe('ChatMessageList', () => {

@@ -1,4 +1,4 @@
-export { ContextPill, type ContextPillProps, type ContextPillTone } from './ContextPill';
+export { ContextPill, type ContextPillProps, type ContextPillSize, type ContextPillTone } from './ContextPill';
 export {
   EmptyStateCard,
   type EmptyStateCardProps,
@@ -18,3 +18,13 @@ export {
   type OverflowMenuProps,
   type OverflowMenuItem,
 } from './OverflowMenu';
+export { TreeNode, type TreeNodeProps } from './TreeNode';
+export {
+  CitationPill,
+  shortSourceLabel,
+  type CitationPillProps,
+} from './CitationPill';
+export {
+  CollapsibleSection,
+  type CollapsibleSectionProps,
+} from './CollapsibleSection';
