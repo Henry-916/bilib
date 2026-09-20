@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { create, act, type ReactTestRenderer, type ReactTestInstance } from 'react-test-renderer';
-import { Workspace, groupConversationsByTime } from './Workspace';
+import { Workspace } from './Workspace';
 import type { Conversation, Project } from '@/core/messaging';
 import type { Source } from '@/core/domain';
 import { loadTranscriptFromDB } from '@/core/repositories/transcripts';
@@ -248,16 +248,14 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       expect(p1Item[0]?.findByType('span').children).toContain('跨项目会话');
       expect(p2Item[0]?.findByType('span').children).toContain('跨项目会话');
 
-      // Also in root section (全部会话)
-      const rootSection = byTestId(renderer.root, 'nav-conversations-section');
-      const rootShared = rootSection.findAllByProps({ 'data-testid': 'conversation-nav-item-c-shared' });
-      expect(rootShared.length).toBe(1);
+      // Both projected items are inside their expanded project's conversation section
+      const convSections = allByTestId(renderer.root, 'nav-conversations-section');
+      expect(convSections.length).toBeGreaterThanOrEqual(2);
+      expect(convSections.filter((s) => s.findAllByProps({ 'data-testid': 'conversation-nav-item-c-shared' }).length > 0).length).toBe(2);
 
-      // Single-project conversation c-yesterday is under p-1, AND also appears in root (全部会话)
+      // Single-project conversation c-yesterday is under p-1
       const p1Yesterday = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-yesterday', 'data-project-id': 'p-1' });
       expect(p1Yesterday.length).toBe(1);
-      const rootYesterday = rootSection.findAllByProps({ 'data-testid': 'conversation-nav-item-c-yesterday' });
-      expect(rootYesterday.length).toBe(1);
     });
 
     it('marks project selected on source routes (#/p/{projectId}/s/{sourceId})', async () => {
@@ -268,7 +266,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       });
 
       const p1Item = byTestId(renderer.root, 'project-nav-item-p-1');
-      expect(p1Item.props.className).toContain('bg-blue-50');
+      expect(p1Item.props['data-selected'] || p1Item.props['aria-current']).toBeTruthy();
     });
 
     it('clicking projected conversation item in either project navigates to the same #/c/{id}', async () => {
@@ -318,12 +316,9 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       // Both projected items update immediately
       const p1Updated = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-shared', 'data-project-id': 'p-1' });
       const p2Updated = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-shared', 'data-project-id': 'p-2' });
-      const rootSection = byTestId(renderer.root, 'nav-conversations-section');
-      const rootUpdated = rootSection.findByProps({ 'data-testid': 'conversation-nav-item-c-shared' });
 
       expect(p1Updated.findByType('span').children).toContain('重命名后的会话');
       expect(p2Updated.findByType('span').children).toContain('重命名后的会话');
-      expect(rootUpdated.findByProps({ className: 'truncate text-xs font-medium leading-snug' }).children).toContain('重命名后的会话');
     });
 
     it('project expand/collapse toggle toggles visibility of projected rows', async () => {
@@ -350,45 +345,6 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
         toggleBtn.props.onClick({ stopPropagation: vi.fn() });
       });
       expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-shared', 'data-project-id': 'p-1' }).length).toBe(1);
-    });
-  });
-
-  /* ------------------------------------------------ 2. F1 Time Grouping */
-
-  describe('F1 Time Groups in 全部会话', () => {
-    it('groupConversationsByTime correctly categorizes by updatedAt and sorts descending', () => {
-      const convs: Conversation[] = [
-        { id: '1', title: '更早1', scope: 'global', video: null, videoKey: null, projectIds: [], status: 'active', createdAt: 0, updatedAt: NOW - 10 * 86400000 },
-        { id: '2', title: '今天新', scope: 'global', video: null, videoKey: null, projectIds: [], status: 'active', createdAt: 0, updatedAt: NOW - 1000 },
-        { id: '3', title: '今天旧', scope: 'global', video: null, videoKey: null, projectIds: [], status: 'active', createdAt: 0, updatedAt: NOW - 5000 },
-        { id: '4', title: '昨天', scope: 'global', video: null, videoKey: null, projectIds: [], status: 'active', createdAt: 0, updatedAt: NOW - 86400000 - 1000 },
-        { id: '5', title: '7天内', scope: 'global', video: null, videoKey: null, projectIds: [], status: 'active', createdAt: 0, updatedAt: NOW - 3 * 86400000 },
-      ];
-
-      const groups = groupConversationsByTime(convs, NOW);
-      expect(groups.map((g) => g.label)).toEqual(['今天', '昨天', '7 天内', '更早']);
-
-      // Today group has 2 items sorted descending
-      const todayGroup = groups.find((g) => g.key === 'today')!;
-      expect(todayGroup.conversations.map((c) => c.title)).toEqual(['今天新', '今天旧']);
-    });
-
-    it('renders time group headers with sticky styling in root conversations section', async () => {
-      let renderer!: ReactTestRenderer;
-      await act(async () => {
-        renderer = create(<Workspace />);
-      });
-
-      const todayHeader = renderer.root.findByProps({ 'data-testid': 'conv-group-header-today' });
-      expect(todayHeader.props.className).toContain('sticky');
-      expect(todayHeader.children).toContain('今天');
-
-      // Root section has all 4 items: c-shared (multi-project), c-yesterday (single-project), c-week, c-earlier
-      const rootSection = byTestId(renderer.root, 'nav-conversations-section');
-      expect(rootSection.findAllByProps({ 'data-testid': 'conversation-nav-item-c-shared' }).length).toBe(1);
-      expect(rootSection.findAllByProps({ 'data-testid': 'conversation-nav-item-c-yesterday' }).length).toBe(1);
-      expect(rootSection.findAllByProps({ 'data-testid': 'conversation-nav-item-c-week' }).length).toBe(1);
-      expect(rootSection.findAllByProps({ 'data-testid': 'conversation-nav-item-c-earlier' }).length).toBe(1);
     });
   });
 

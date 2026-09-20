@@ -420,16 +420,16 @@ describe('Workspace Entrypoint Component', () => {
     const projectsSection = renderer.root.findByProps({ 'data-testid': 'nav-projects-section' });
     expect(projectsSection).toBeDefined();
 
-    const convSection = renderer.root.findByProps({ 'data-testid': 'nav-conversations-section' });
-    expect(convSection).toBeDefined();
+    const convSections = renderer.root.findAllByProps({ 'data-testid': 'nav-conversations-section' });
+    expect(convSections.length).toBeGreaterThan(0);
 
     // Verify project items in nav
     const p1Item = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' });
     expect(p1Item).toBeDefined();
 
-    // Verify conversation items in nav (both under project projection and in root section)
+    // Verify conversation items in nav under project
     expect(projectsSection.findByProps({ 'data-testid': 'conversation-nav-item-c-1' })).toBeDefined();
-    expect(convSection.findByProps({ 'data-testid': 'conversation-nav-item-c-1' })).toBeDefined();
+    expect(convSections.some((sec) => sec.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' }).length > 0)).toBe(true);
 
     // Initially nothing selected -> home dashboard
     const home = renderer.root.findByProps({ 'data-testid': 'workspace-home' });
@@ -813,7 +813,7 @@ describe('Workspace Entrypoint Component', () => {
       renderer = create(<Workspace />);
     });
 
-    // Select c-empty (projectIds is [])
+    // Select c-empty (projectIds is []) from the unassociated conversation group.
     const emptyConvBtn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-empty' });
     await act(async () => {
       emptyConvBtn.props.onClick();
@@ -1212,11 +1212,18 @@ describe('Workspace Entrypoint Component', () => {
       renderer = create(<Workspace />);
     });
 
-    const initialConvButtons = renderer.root
-      .findByProps({ 'data-testid': 'nav-conversations-section' })
-      .findAllByType('button')
-      .filter((btn) => btn.props['data-testid']?.startsWith('conversation-nav-item-'));
-    expect(initialConvButtons).toHaveLength(mockConversations.length);
+    const allConvSections = renderer.root.findAllByProps({ 'data-testid': 'nav-conversations-section' });
+    const p1ConvSection = allConvSections.find((sec) =>
+      sec.findAllByType('button').some((btn) => btn.props['data-testid'] === 'conversation-nav-item-c-1'),
+    )!;
+    expect(p1ConvSection).toBeDefined();
+
+    const getConvCount = () =>
+      p1ConvSection
+        .findAllByType('button')
+        .filter((btn) => btn.props['data-testid']?.startsWith('conversation-nav-item-')).length;
+
+    const initialConvCount = getConvCount();
 
     // Select Project 1
     const p1Btn = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' });
@@ -1240,11 +1247,8 @@ describe('Workspace Entrypoint Component', () => {
     const projectDetail = renderer.root.findByProps({ 'data-testid': 'project-detail' });
     expect(projectDetail).toBeDefined();
 
-    const finalConvButtons = renderer.root
-      .findByProps({ 'data-testid': 'nav-conversations-section' })
-      .findAllByType('button')
-      .filter((btn) => btn.props['data-testid']?.startsWith('conversation-nav-item-'));
-    expect(finalConvButtons).toHaveLength(mockConversations.length);
+    const finalConvCount = getConvCount();
+    expect(finalConvCount).toBe(initialConvCount);
   });
 
   it('source loader: deterministic out-of-order responses across P1 -> P2 prevents P1 from overwriting P2', async () => {
@@ -1874,7 +1878,7 @@ describe('Workspace Entrypoint Component', () => {
 
       expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
       const p1Item = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' });
-      expect(p1Item.props.className).toContain('bg-blue-50');
+      expect(p1Item.props['data-selected'] || p1Item.props['aria-current']).toBeTruthy();
 
       // 2. Conversation initial hash
       window.location.hash = '#/c/c-1';
@@ -1889,7 +1893,7 @@ describe('Workspace Entrypoint Component', () => {
       const c1Items = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' });
       expect(c1Items.length).toBeGreaterThanOrEqual(1);
       for (const item of c1Items) {
-        expect(item.props.className).toContain('bg-purple-50');
+        expect(item.props.className).toContain('bg-blue-50');
       }
     });
 

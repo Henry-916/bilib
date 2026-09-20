@@ -18,3 +18,8 @@ export {
   type OverflowMenuProps,
   type OverflowMenuItem,
 } from './OverflowMenu';
+export { TreeNode, type TreeNodeProps } from './TreeNode';
+export {
+  CollapsibleSection,
+  type CollapsibleSectionProps,
+} from './CollapsibleSection';
