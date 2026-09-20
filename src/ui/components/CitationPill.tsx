@@ -137,7 +137,8 @@ function formatTimeRange(fromMs?: number | null, toMs?: number | null): string |
  * Inline citation badge component.
  *
  * Formats: `{短来源名} · {mm:ss}`
- * Styling: inline-block, text-[10px], align-[2px], whitespace-nowrap, blue-50 + blue-700 + 1px border + rounded
+ * Styling: a translucent accent capsule that sits on the text baseline, sized
+ * to ride inside a 13.5px line without stretching it.
  * Tooltip: full title + time range
  * Action: clicking invokes onClick or navigates to canonical reference URL via getReferenceNavigationUrl
  */
@@ -181,7 +182,7 @@ export function CitationPill({
       title={tooltip}
       aria-label={tooltip}
       data-testid={dataTestId}
-      className={`mx-0.5 inline-block align-[2px] whitespace-nowrap rounded border border-blue-200/80 bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-blue-700 transition-colors hover:border-blue-300 hover:bg-blue-100 dark:border-blue-800/60 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-900/60 cursor-pointer ${className}`}
+      className={`mx-0.5 inline-flex cursor-pointer items-center whitespace-nowrap rounded-full border border-accent-soft bg-accent-soft px-1.5 py-[1px] align-[1px] text-[10.5px] font-medium leading-[1.4] tabular-nums text-accent-text transition-colors hover:bg-accent-soft-hover ${className}`}
     >
       {displayText}
     </button>

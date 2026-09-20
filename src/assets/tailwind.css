@@ -2,15 +2,69 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * Design tokens.
+ *
+ * Dark mode swaps the *values* rather than the class names, so a component
+ * written against these tokens carries no `dark:` variant at all. That is the
+ * point: the sidepanel used to spell every colour twice, and every restyle had
+ * to keep the two halves in sync by hand.
+ *
+ * Only the accent family differs between palettes; the neutral ramp is shared.
+ * `palette-emerald` and `palette-cyan` are inert until something sets
+ * `data-palette` on the root. Nothing does yet — the switcher is deliberately a
+ * later change, this is just the seam it will plug into.
+ */
 @layer base {
-  html {
-    background-color: theme('colors.white');
-    color-scheme: light;
+  :root {
+    /* Accent — Electric Indigo */
+    --vsub-accent: #4f46e5;
+    --vsub-accent-hover: #4338ca;
+    --vsub-accent-fg: #ffffff;
+    --vsub-accent-soft: #eef2ff;
+    --vsub-accent-soft-hover: #e0e7ff;
+    --vsub-accent-border: rgba(79, 70, 229, 0.22);
+    --vsub-accent-text: #4338ca;
+
+    /* Neutral ramp — Slate */
+    --vsub-panel: #ffffff;
+    --vsub-surface: #f8fafc;
+    --vsub-surface-hover: #f1f5f9;
+    --vsub-surface-strong: #e2e8f0;
+    /* Sits on top of `surface` — the segmented-control slider and like. It is
+     * not a step on the ramp: it lightens in dark mode where `surface` darkens. */
+    --vsub-raised: #ffffff;
+    --vsub-border: rgba(15, 23, 42, 0.08);
+    --vsub-border-strong: rgba(15, 23, 42, 0.14);
+
+    --vsub-fg: #0f172a;
+    --vsub-fg-body: #1e293b;
+    --vsub-fg-muted: #64748b;
+    --vsub-fg-subtle: #94a3b8;
   }
 
+  /* Stored theme resolved to dark. */
   html.dark {
-    background-color: theme('colors.neutral.900');
-    color-scheme: dark;
+    --vsub-accent: #6366f1;
+    --vsub-accent-hover: #818cf8;
+    --vsub-accent-fg: #ffffff;
+    --vsub-accent-soft: rgba(99, 102, 241, 0.12);
+    --vsub-accent-soft-hover: rgba(99, 102, 241, 0.2);
+    --vsub-accent-border: rgba(129, 140, 248, 0.28);
+    --vsub-accent-text: #a5b4fc;
+
+    --vsub-panel: #0b0f19;
+    --vsub-surface: #131824;
+    --vsub-surface-hover: #1b2130;
+    --vsub-surface-strong: #27303f;
+    --vsub-raised: #2b3446;
+    --vsub-border: rgba(255, 255, 255, 0.07);
+    --vsub-border-strong: rgba(255, 255, 255, 0.12);
+
+    --vsub-fg: #f1f5f9;
+    --vsub-fg-body: #cbd5e1;
+    --vsub-fg-muted: #94a3b8;
+    --vsub-fg-subtle: #64748b;
   }
 
   /*
@@ -18,12 +72,104 @@
    * frame the root carries no class at all. Follow the OS until then —
    * otherwise a dark-themed panel opens as a white flash. `useTheme` stamps
    * data-theme-ready once it has decided, which retires this fallback.
+   *
+   * This repeats the dark values because a media query cannot be folded into
+   * the `html.dark` selector list.
    */
   @media (prefers-color-scheme: dark) {
     html:not([data-theme-ready]) {
-      background-color: theme('colors.neutral.900');
+      --vsub-accent: #6366f1;
+      --vsub-accent-hover: #818cf8;
+      --vsub-accent-soft: rgba(99, 102, 241, 0.12);
+      --vsub-accent-soft-hover: rgba(99, 102, 241, 0.2);
+      --vsub-accent-border: rgba(129, 140, 248, 0.28);
+      --vsub-accent-text: #a5b4fc;
+
+      --vsub-panel: #0b0f19;
+      --vsub-surface: #131824;
+      --vsub-surface-hover: #1b2130;
+      --vsub-surface-strong: #27303f;
+      --vsub-raised: #2b3446;
+      --vsub-border: rgba(255, 255, 255, 0.07);
+      --vsub-border-strong: rgba(255, 255, 255, 0.12);
+
+      --vsub-fg: #f1f5f9;
+      --vsub-fg-body: #cbd5e1;
+      --vsub-fg-muted: #94a3b8;
+      --vsub-fg-subtle: #64748b;
+    }
+  }
+
+  /* --- Reserved palettes. Inert until `data-palette` is set. --- */
+
+  :root[data-palette='emerald'] {
+    --vsub-accent: #059669;
+    --vsub-accent-hover: #047857;
+    --vsub-accent-soft: #ecfdf5;
+    --vsub-accent-soft-hover: #d1fae5;
+    --vsub-accent-border: rgba(5, 150, 105, 0.22);
+    --vsub-accent-text: #047857;
+  }
+
+  html.dark[data-palette='emerald'] {
+    --vsub-accent: #10b981;
+    --vsub-accent-hover: #34d399;
+    --vsub-accent-soft: rgba(16, 185, 129, 0.12);
+    --vsub-accent-soft-hover: rgba(16, 185, 129, 0.2);
+    --vsub-accent-border: rgba(52, 211, 153, 0.28);
+    --vsub-accent-text: #6ee7b7;
+  }
+
+  :root[data-palette='cyan'] {
+    --vsub-accent: #0891b2;
+    --vsub-accent-hover: #0e7490;
+    --vsub-accent-soft: #ecfeff;
+    --vsub-accent-soft-hover: #cffafe;
+    --vsub-accent-border: rgba(8, 145, 178, 0.22);
+    --vsub-accent-text: #0e7490;
+  }
+
+  html.dark[data-palette='cyan'] {
+    --vsub-accent: #22d3ee;
+    --vsub-accent-hover: #67e8f9;
+    --vsub-accent-fg: #062c33;
+    --vsub-accent-soft: rgba(34, 211, 238, 0.12);
+    --vsub-accent-soft-hover: rgba(34, 211, 238, 0.2);
+    --vsub-accent-border: rgba(103, 232, 249, 0.28);
+    --vsub-accent-text: #a5f3fc;
+  }
+
+  html {
+    background-color: var(--vsub-panel);
+    color-scheme: light;
+    /*
+     * Windows falls back to 宋体 for `sans-serif` when the stack has no CJK
+     * entry it recognises, which renders the panel with visible serifs at
+     * 13.5px. PingFang/YaHei ahead of the generic keeps that from happening.
+     */
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue',
+      'PingFang SC', 'Microsoft YaHei', 'Source Han Sans SC', 'Noto Sans CJK SC', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    html:not([data-theme-ready]) {
       color-scheme: dark;
     }
+  }
+
+  /* Timestamps and counters sit in columns; proportional digits make them jitter. */
+  .font-mono,
+  .tabular-nums,
+  time {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'tnum' 1;
   }
 
   /* `color-scheme` handles the native widgets; this is for the panel's own
@@ -31,6 +177,14 @@
   * {
     scrollbar-width: thin;
   }
+}
+
+/* The prompt-chip rail scrolls but must not spend 8px of a 320px panel on a bar. */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 @keyframes dot-bounce {
@@ -56,11 +210,49 @@
   animation-delay: 0.4s;
 }
 
+/*
+ * The playing cue's marker, drawn on the timestamp rather than added as an
+ * element so the row's DOM shape is the same whether or not it is playing.
+ * Idle rows still reserve the dot's width, which is what keeps the text column
+ * from jumping as playback moves down the list.
+ */
+@keyframes cue-pulse {
+  0% {
+    box-shadow: 0 0 0 0 var(--vsub-accent-border);
+  }
+  70% {
+    box-shadow: 0 0 0 4px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.cue-marker::before {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-right: 6px;
+  border-radius: 9999px;
+  background-color: transparent;
+  vertical-align: 1px;
+}
+
+.cue-marker-playing::before {
+  background-color: var(--vsub-accent);
+  animation: cue-pulse 1.8s infinite ease-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-dot-1,
   .animate-dot-2,
   .animate-dot-3 {
     animation: none;
     opacity: 0.7;
+  }
+
+  .cue-marker-playing::before {
+    animation: none;
   }
 }

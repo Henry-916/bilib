@@ -153,7 +153,7 @@ describe('Phase 5.2 Sidebar Visual Refinements', () => {
     vi.unstubAllGlobals();
   });
 
-  it('Refinement 1: video title has text-[15px] font-bold and is the sole font-bold element in sidepanel', async () => {
+  it('Refinement 1: video title uses the 14px title step and is the sole font-bold element in sidepanel', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<App />);
@@ -163,7 +163,7 @@ describe('Phase 5.2 Sidebar Visual Refinements', () => {
     const titleElement = renderer.root.findByProps({ 'data-testid': 'sidepanel-video-title' });
     expect(titleElement).toBeDefined();
     expect(titleElement.props.title).toBe('Phase 5.2 视觉重构视频');
-    expect(titleElement.props.className).toContain('text-[15px]');
+    expect(titleElement.props.className).toContain('text-title');
     expect(titleElement.props.className).toContain('font-bold');
 
     // Sole font-bold element in sidepanel: no other element uses font-bold
@@ -223,41 +223,41 @@ describe('Phase 5.2 Sidebar Visual Refinements', () => {
     expect(popoverChips[0]!.props.title).toBe('项目Beta');
   });
 
-  it('Refinement 3: single blue action emphasis (only 加入项目 retains blue-600, others neutral-400)', async () => {
+  it('Refinement 3: single accent action emphasis (only 加入项目 carries the accent, others recede)', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<App />);
       renderers.push(renderer);
     });
 
-    // 1. 加入项目 retains blue-600
+    // 1. 加入项目 is the one accented action
     const addProjectBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
     expect(addProjectBtn).toBeDefined();
     const folderPlusIcon = addProjectBtn.findByType('svg');
-    expect(folderPlusIcon.props.className).toContain('text-blue-600');
+    expect(folderPlusIcon.props.className).toContain('text-accent');
 
-    // 2. 打开 Workspace uses neutral-400
+    // 2. 打开 Workspace recedes
     const workspaceBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
     const workspaceIcon = workspaceBtn.findByType('svg');
-    expect(workspaceIcon.props.className).toContain('text-neutral-400');
+    expect(workspaceIcon.props.className).toContain('text-fg-subtle');
 
-    // 3. 更多操作 (OverflowMenu) trigger uses neutral-400
+    // 3. 更多操作 (OverflowMenu) trigger recedes
     const overflowMenu = renderer.root.findByProps({ 'data-testid': 'sidepanel-overflow-menu' });
     const overflowIcon = overflowMenu.findByType('svg');
-    expect(overflowIcon.props.className).toContain('text-neutral-400');
+    expect(overflowIcon.props.className).toContain('text-fg-subtle');
 
-    // 4. 新建会话 uses neutral-400
+    // 4. 新建会话 recedes
     const newConvBtn = renderer.root.findByProps({ 'aria-label': '新建会话' });
-    expect(newConvBtn.props.className).toContain('text-neutral-400');
-    expect(newConvBtn.props.className).not.toContain('text-blue-600');
+    expect(newConvBtn.props.className).toContain('text-fg-subtle');
+    expect(newConvBtn.props.className).not.toContain('text-accent');
     const plusIcon = newConvBtn.findByType('svg');
-    expect(plusIcon.props.className).toContain('text-neutral-400');
+    expect(plusIcon.props.className).toContain('text-fg-subtle');
 
-    // 5. 历史会话 uses neutral-400
+    // 5. 历史会话 recedes
     const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
-    expect(historyBtn.props.className).toContain('text-neutral-400');
+    expect(historyBtn.props.className).toContain('text-fg-subtle');
     const historyIcon = historyBtn.findByType('svg');
-    expect(historyIcon.props.className).toContain('text-neutral-400');
+    expect(historyIcon.props.className).toContain('text-fg-subtle');
   });
 
   it('Refinement 4: divider between video row and scope row is removed and grouped with gap', async () => {
@@ -272,10 +272,10 @@ describe('Phase 5.2 Sidebar Visual Refinements', () => {
     expect(contextArea.props.className).not.toContain('border-neutral-100');
 
     const header = renderer.root.findByType('header');
-    expect(header.props.className).toContain('gap-2');
+    expect(header.props.className).toContain('gap-1.5');
   });
 
-  it('Refinement 5: underline tabs with 2px blue-600 underline & font-semibold; inactive font-normal text-neutral-400', async () => {
+  it('Refinement 5: segmented-control tabs — active rides a raised slider & font-semibold; inactive font-normal and subdued', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<App />);
@@ -289,31 +289,31 @@ describe('Phase 5.2 Sidebar Visual Refinements', () => {
     expect(chatTab!.props['aria-selected']).toBe(true);
     expect(transcriptTab!.props['aria-selected']).toBe(false);
 
-    // Active tab (chat) styling
-    expect(chatTab!.props.className).toContain('border-blue-600');
-    expect(chatTab!.props.className).toContain('border-b-2');
+    // Active tab (chat) rides the slider
+    expect(chatTab!.props.className).toContain('bg-surface-raised');
+    expect(chatTab!.props.className).toContain('shadow-pill');
     expect(chatTab!.props.className).toContain('font-semibold');
-    expect(chatTab!.props.className).toContain('text-blue-600');
+    expect(chatTab!.props.className).toContain('text-fg');
 
-    // Inactive tab (transcript) styling
-    expect(transcriptTab!.props.className).toContain('border-transparent');
+    // Inactive tab (transcript) sits flat on the track
+    expect(transcriptTab!.props.className).toContain('bg-transparent');
     expect(transcriptTab!.props.className).toContain('font-normal');
-    expect(transcriptTab!.props.className).toContain('text-neutral-400');
+    expect(transcriptTab!.props.className).toContain('text-fg-muted');
 
-    // Switching tabs updates the underline styling
+    // Switching tabs moves the slider
     await act(async () => {
       transcriptTab!.props.onClick();
     });
 
     expect(chatTab!.props['aria-selected']).toBe(false);
     expect(transcriptTab!.props['aria-selected']).toBe(true);
-    expect(transcriptTab!.props.className).toContain('border-blue-600');
+    expect(transcriptTab!.props.className).toContain('bg-surface-raised');
     expect(transcriptTab!.props.className).toContain('font-semibold');
-    expect(chatTab!.props.className).toContain('border-transparent');
+    expect(chatTab!.props.className).toContain('bg-transparent');
     expect(chatTab!.props.className).toContain('font-normal');
   });
 
-  it('Refinement 7: padding and message spacing +2px (p-3.5 space-y-3.5) and input box rounded-xl', async () => {
+  it('Refinement 7: padding and message spacing +2px (p-3.5 space-y-3.5) and the composer is a rounded-2xl dock', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<App />);
@@ -330,15 +330,17 @@ describe('Phase 5.2 Sidebar Visual Refinements', () => {
     expect(messageContainer).toBeDefined();
     expect(messageContainer.props.className).toContain('p-3.5');
 
-    // Input box container has rounded-xl and p-2.5
+    // The composer floats: rounded-2xl and lifted by a shadow rather than
+    // fenced off by a top divider.
     const inputContainer = renderer.root.find(
       (node) =>
         typeof node.props?.className === 'string' &&
-        node.props.className.includes('focus-within:border-blue-500') &&
-        node.props.className.includes('rounded-xl'),
+        node.props.className.includes('focus-within:border-accent') &&
+        node.props.className.includes('rounded-2xl'),
     );
     expect(inputContainer).toBeDefined();
-    expect(inputContainer.props.className).toContain('rounded-xl');
+    expect(inputContainer.props.className).toContain('rounded-2xl');
     expect(inputContainer.props.className).toContain('p-2.5');
+    expect(inputContainer.props.className).toContain('shadow-dock');
   });
 });

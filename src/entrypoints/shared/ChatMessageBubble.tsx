@@ -61,7 +61,7 @@ export function ChatMessageBubble({
   if (entry.role === 'user') {
     return (
       <div className="flex justify-end text-right" data-testid="user-message-bubble">
-        <div className="inline-block max-w-[85%] break-words rounded-2xl rounded-br-sm bg-blue-600 px-3.5 py-2 text-left text-xs leading-relaxed text-white shadow-sm">
+        <div className="inline-block max-w-[85%] break-words rounded-2xl rounded-br-md bg-accent px-3.5 py-2 text-left text-body text-accent-fg shadow-pill">
           {entry.attachments && entry.attachments.length > 0 ? (
             <>
               {entry.attachments.map((attachment, index) => (
@@ -106,7 +106,7 @@ export function ChatMessageBubble({
       {entry.progress && entry.pending ? <Progress {...entry.progress} /> : null}
       {idle ? <Waiting /> : null}
       {entry.text || hasReferences ? (
-        <div className="inline-block max-w-[92%] break-words rounded-2xl rounded-tl-sm border border-neutral-200/70 bg-neutral-100 px-3 py-2 text-left text-xs leading-relaxed text-neutral-800 shadow-sm dark:border-neutral-700/50 dark:bg-neutral-800 dark:text-neutral-100">
+        <div className="max-w-full break-words text-left text-body text-fg-body" data-testid="assistant-message-body">
           {entry.text ? (
             <MarkdownMessage
               content={entry.text}
@@ -163,13 +163,13 @@ export function ChatMessageList({
 export function Waiting() {
   return (
     <div
-      className="flex items-center gap-2 py-1 text-xs text-neutral-400 dark:text-neutral-500"
+      className="flex items-center gap-2 py-1 text-meta text-fg-subtle"
       data-testid="waiting-indicator"
     >
       <div className="flex items-center gap-1">
-        <span className="h-1.5 w-1.5 animate-dot-1 rounded-full bg-blue-500" />
-        <span className="h-1.5 w-1.5 animate-dot-2 rounded-full bg-blue-500" />
-        <span className="h-1.5 w-1.5 animate-dot-3 rounded-full bg-blue-500" />
+        <span className="h-1.5 w-1.5 animate-dot-1 rounded-full bg-accent" />
+        <span className="h-1.5 w-1.5 animate-dot-2 rounded-full bg-accent" />
+        <span className="h-1.5 w-1.5 animate-dot-3 rounded-full bg-accent" />
       </div>
       <span>正在思考…</span>
     </div>
@@ -187,22 +187,24 @@ export function Reasoning({ text, answering }: { text: string; answering: boolea
 
   return (
     <div
-      className="rounded-xl border border-neutral-200/80 bg-neutral-50/80 text-xs dark:border-neutral-800 dark:bg-neutral-800/60"
+      className="rounded-lg bg-surface text-meta"
       data-testid="reasoning-block"
     >
       <button
         type="button"
-        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
+        className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-fg-muted transition-colors hover:text-fg"
         onClick={() => setOverride(!open)}
         data-testid="reasoning-toggle"
       >
-        <ChevronRightIcon className={`h-3.5 w-3.5 text-neutral-400 ${open ? 'rotate-90' : ''}`} />
+        <ChevronRightIcon
+          className={`h-3.5 w-3.5 text-fg-subtle transition-transform duration-200 motion-reduce:transition-none ${open ? 'rotate-90' : ''}`}
+        />
         <span className="font-medium">{answering ? '思考过程' : '正在思考…'}</span>
       </button>
       {open && (
         <div
           ref={bodyRef}
-          className="max-h-40 overflow-y-auto whitespace-pre-wrap border-t border-neutral-200/60 px-2.5 py-2 font-mono text-xs leading-normal break-all text-neutral-600 dark:border-neutral-800 dark:text-neutral-400"
+          className="max-h-40 overflow-y-auto whitespace-pre-wrap border-t border-subtle px-2.5 py-2 font-mono text-meta leading-normal break-all text-fg-muted"
           data-testid="reasoning-body"
         >
           {text}
@@ -230,7 +232,7 @@ export function ToolStep({
     tool.status === 'error' ? (
       <XIcon className="h-3.5 w-3.5 text-red-500" />
     ) : tool.status === 'running' ? (
-      <span className="h-2 w-2 animate-pulse rounded-full bg-blue-500" />
+      <span className="h-2 w-2 animate-pulse rounded-full bg-accent" />
     ) : waiting ? (
       <AlertCircleIcon className="h-3.5 w-3.5 text-amber-500" />
     ) : (
@@ -239,31 +241,33 @@ export function ToolStep({
 
   return (
     <div
-      className={`rounded-xl border text-xs transition-colors ${
+      className={`rounded-lg text-meta transition-colors ${
         waiting
-          ? 'border-amber-300 bg-amber-50/70 dark:border-amber-700/80 dark:bg-amber-950/40'
-          : 'border-neutral-200/80 bg-neutral-50/80 dark:border-neutral-800 dark:bg-neutral-800/60'
+          ? 'border border-amber-300 bg-amber-50/70 dark:border-amber-700/80 dark:bg-amber-950/40'
+          : 'bg-surface'
       }`}
       data-testid="tool-step"
     >
       <button
         type="button"
-        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left hover:bg-neutral-100/70 dark:hover:bg-neutral-800/60"
+        className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-surface-hover"
         onClick={() => setOpen(!open)}
         data-testid="tool-step-toggle"
       >
         <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">{statusIcon}</span>
-        <span className="truncate font-mono text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
+        <span className="truncate font-mono text-meta font-medium text-fg-body">
           {tool.display ?? tool.name}
         </span>
-        <span className="truncate text-[11px] text-neutral-400 dark:text-neutral-500">
+        <span className="truncate text-meta text-fg-subtle">
           {summarizeArgs(tool.args)}
         </span>
-        <ChevronRightIcon className={`ml-auto h-3 w-3 ${open ? 'rotate-90' : ''}`} />
+        <ChevronRightIcon
+          className={`ml-auto h-3 w-3 shrink-0 text-fg-subtle transition-transform duration-200 motion-reduce:transition-none ${open ? 'rotate-90' : ''}`}
+        />
       </button>
       {open && (
         <div
-          className="space-y-1.5 border-t border-neutral-200/60 px-2.5 py-2 font-mono text-xs leading-normal break-all dark:border-neutral-800"
+          className="space-y-1.5 border-t border-subtle px-2.5 py-2 font-mono text-meta leading-normal break-all"
           data-testid="tool-step-details"
         >
           <Snippet label="参数" body={prettyJson(tool.args)} />
@@ -272,13 +276,13 @@ export function ToolStep({
       )}
       {waiting && (
         <div className="border-t border-amber-200/80 p-2 dark:border-amber-800/80" data-testid="tool-confirm-section">
-          <p className="text-xs leading-snug text-amber-900 dark:text-amber-200">
+          <p className="text-meta leading-snug text-amber-900 dark:text-amber-200">
             {tool.write ? '这个调用会改动对方的数据，确定执行？' : '确定执行这个调用？'}
           </p>
           <div className="mt-2 flex items-center justify-end gap-2">
             <button
               type="button"
-              className="shrink-0 rounded-md border border-neutral-300 px-2.5 py-1 text-xs text-neutral-700 hover:bg-neutral-100 dark:border-neutral-600 dark:text-neutral-300 dark:hover:bg-neutral-800"
+              className="shrink-0 rounded-md border border-strong px-2.5 py-1 text-meta text-fg-body transition-colors hover:bg-surface-hover"
               onClick={() => onConfirm?.(tool.id, false)}
               data-testid="tool-confirm-reject"
             >
@@ -286,7 +290,7 @@ export function ToolStep({
             </button>
             <button
               type="button"
-              className="shrink-0 rounded-md bg-amber-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-amber-500"
+              className="shrink-0 rounded-md bg-amber-600 px-2.5 py-1 text-meta font-medium text-white transition-colors hover:bg-amber-500"
               onClick={() => onConfirm?.(tool.id, true)}
               data-testid="tool-confirm-allow"
             >
@@ -302,8 +306,8 @@ export function ToolStep({
 export function Snippet({ label, body }: { label: string; body: string }) {
   return (
     <div>
-      <div className="text-[10px] uppercase tracking-wide text-neutral-400 dark:text-neutral-500">{label}</div>
-      <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-neutral-600 dark:text-neutral-300">
+      <div className="text-[10px] uppercase tracking-wide text-fg-subtle">{label}</div>
+      <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all font-mono text-meta text-fg-muted">
         {body}
       </pre>
     </div>
@@ -313,10 +317,10 @@ export function Snippet({ label, body }: { label: string; body: string }) {
 export function Progress({ done, total }: { done: number; total: number }) {
   const pct = total === 0 ? 0 : Math.round((done / total) * 100);
   return (
-    <div className="space-y-1 text-xs text-neutral-500 dark:text-neutral-400" data-testid="progress-step">
+    <div className="space-y-1 text-meta text-fg-muted" data-testid="progress-step">
       <div>正在通读字幕 —— 第 {Math.min(done + 1, total)} 段，共 {total} 段</div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-800">
-        <div className="h-full rounded-full bg-blue-500 transition-all" style={{ width: `${pct}%` }} />
+      <div className="h-1.5 overflow-hidden rounded-full bg-surface-strong">
+        <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${pct}%` }} />
       </div>
     </div>
   );

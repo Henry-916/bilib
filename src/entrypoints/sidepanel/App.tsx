@@ -917,7 +917,7 @@ export function App() {
       return (
         <EmptyStateCard
           testId="empty-state-loading"
-          icon={<RefreshIcon className="h-8 w-8 animate-spin text-blue-500 motion-reduce:animate-none" />}
+          icon={<RefreshIcon className="h-8 w-8 animate-spin text-accent motion-reduce:animate-none" />}
           title="正在抓取字幕…"
           description="正在从当前视频提取字幕数据，请稍候…"
         />
@@ -951,7 +951,7 @@ export function App() {
       return (
         <EmptyStateCard
           testId="empty-state-unsupported-site"
-          icon={<AlertCircleIcon className="h-8 w-8 text-neutral-400" />}
+          icon={<AlertCircleIcon className="h-8 w-8 text-fg-subtle" />}
           title="暂不支持此网站"
           description="当前网站尚未被默认识别。如果页面包含标准 HTML5 视频，可在设置中添加该站点。"
           primaryAction={{
@@ -1021,7 +1021,7 @@ export function App() {
       return (
         <EmptyStateCard
           testId="empty-state-no-video"
-          icon={<WorkspaceIcon className="h-8 w-8 text-neutral-400" />}
+          icon={<WorkspaceIcon className="h-8 w-8 text-fg-subtle" />}
           title="未检测到视频"
           description="当前标签页未找到正在播放的视频，可在工作区管理项目与知识。"
           primaryAction={{
@@ -1043,7 +1043,7 @@ export function App() {
     return (
       <EmptyStateCard
         testId="empty-state-unfetched"
-        icon={<RefreshIcon className="h-8 w-8 text-neutral-400" />}
+        icon={<RefreshIcon className="h-8 w-8 text-fg-subtle" />}
         title="尚未获取字幕"
         description="当前视频尚未抓取字幕，获取字幕后可查看逐字稿并与 AI 深入交流。"
         primaryAction={{
@@ -1070,6 +1070,9 @@ export function App() {
   if (hasVideo) {
     allScopeChips.push({
       id: '__video__',
+      // Deliberately still on the neutral scale rather than a token: this chip
+      // sits shoulder to shoulder with `ContextPill`, which the workspace also
+      // renders and which this pass leaves alone. They move together or not at all.
       node: (
         <span
           key="__video__"
@@ -1104,13 +1107,13 @@ export function App() {
   const overflowScopeChips = isScopeFolded ? allScopeChips.slice(2) : [];
 
   return (
-    <div className="relative flex h-screen flex-col bg-white text-sm text-neutral-900 dark:bg-neutral-900 dark:text-neutral-100">
-      <header className="flex flex-col gap-2 border-b border-neutral-200/80 px-3 py-2 dark:border-neutral-800">
+    <div className="relative flex h-screen flex-col bg-panel text-body text-fg">
+      <header className="flex flex-col gap-1.5 border-b border-subtle px-3 py-1.5">
         {/* Band 1: 视频行 */}
         <div className="flex items-center justify-between gap-2">
           <div
             data-testid="sidepanel-video-title"
-            className="min-w-0 flex-1 truncate text-[15px] font-bold text-neutral-800 dark:text-neutral-200"
+            className="min-w-0 flex-1 truncate text-title font-bold text-fg"
             title={state.video?.title ?? '此标签页没有视频'}
           >
             {state.video?.title ?? '此标签页没有视频'}
@@ -1119,7 +1122,7 @@ export function App() {
             <IconButton
               icon={
                 <>
-                  <FolderPlusIcon className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                  <FolderPlusIcon className="h-4 w-4 text-accent" />
                   <span className="sr-only">加入项目</span>
                 </>
               }
@@ -1132,7 +1135,7 @@ export function App() {
               onClick={() => setShowProjects(true)}
             />
             <IconButton
-              icon={<WorkspaceIcon className="h-4 w-4 text-neutral-400 dark:text-neutral-500" />}
+              icon={<WorkspaceIcon className="h-4 w-4 text-fg-subtle" />}
               label="打开 Workspace"
               title="打开 Workspace"
               aria-label="打开 Workspace"
@@ -1144,7 +1147,7 @@ export function App() {
               triggerLabel="更多操作"
               data-testid="sidepanel-overflow-menu"
               triggerIcon={
-                <svg className="h-4 w-4 text-neutral-400 dark:text-neutral-500" viewBox="0 0 16 16" fill="currentColor">
+                <svg className="h-4 w-4 text-fg-subtle" viewBox="0 0 16 16" fill="currentColor">
                   <circle cx="3" cy="8" r="1.5" />
                   <circle cx="8" cy="8" r="1.5" />
                   <circle cx="13" cy="8" r="1.5" />
@@ -1157,15 +1160,15 @@ export function App() {
 
         {/* Band 2: 范围行 */}
         <div
-          className="flex items-center justify-between gap-2 text-xs"
+          className="flex items-center justify-between gap-2 text-meta"
           data-testid="chat-context-area"
         >
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-neutral-500 dark:text-neutral-400">
-            <span className="shrink-0 text-[11px] text-neutral-400 dark:text-neutral-500">范围:</span>
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-fg-muted">
+            <span className="shrink-0 text-[11px] text-fg-subtle">范围:</span>
             {isScopeProjectsPending ? (
               <span
                 data-testid="chat-context-scope-loading"
-                className="text-[11px] text-neutral-400 dark:text-neutral-500"
+                className="text-[11px] text-fg-subtle"
               >
                 项目加载中…
               </span>
@@ -1181,14 +1184,14 @@ export function App() {
                       aria-label={`展开更多 ${overflowScopeChips.length} 个范围`}
                       title={`展开更多 ${overflowScopeChips.length} 个范围`}
                       data-testid="chat-context-overflow-trigger"
-                      className="inline-flex shrink-0 items-center rounded-md bg-neutral-100 px-1.5 py-0.5 text-[11px] font-normal text-neutral-600 transition hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700"
+                      className="inline-flex shrink-0 items-center rounded-full bg-surface px-1.5 py-0.5 text-[11px] font-normal text-fg-muted transition hover:bg-surface-hover"
                     >
                       +{overflowScopeChips.length}
                     </button>
                     {scopeOverflowOpen && (
                       <div
                         data-testid="chat-context-overflow-popover"
-                        className="absolute left-0 top-full z-50 mt-1 flex max-w-[260px] flex-wrap gap-1.5 rounded-lg border border-neutral-200 bg-white p-2 shadow-lg dark:border-neutral-700 dark:bg-neutral-800"
+                        className="absolute left-0 top-full z-50 mt-1 flex max-w-[260px] flex-wrap gap-1.5 rounded-xl border border-subtle bg-panel p-2 shadow-lg"
                       >
                         {overflowScopeChips.map((c) => c.node)}
                       </div>
@@ -1197,14 +1200,14 @@ export function App() {
                 )}
               </>
             ) : !hasVideo ? (
-              <span data-testid="chat-context-empty" className="text-[11px] text-neutral-400 dark:text-neutral-500">
+              <span data-testid="chat-context-empty" className="text-[11px] text-fg-subtle">
                 无上下文
               </span>
             ) : null}
 
             {conversations.activeConversation?.title ? (
               <span
-                className="min-w-0 flex-1 truncate px-1 text-xs text-neutral-500 dark:text-neutral-400"
+                className="min-w-0 flex-1 truncate px-1 text-meta text-fg-muted"
                 title={conversations.activeConversation.title}
               >
                 {conversations.activeConversation.title}
@@ -1221,21 +1224,21 @@ export function App() {
                   setQueueError(error instanceof Error ? error.message : String(error));
                 });
               }}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-normal text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-600 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-300"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-meta font-normal text-fg-subtle transition hover:bg-surface-hover hover:text-fg-muted"
               title="新建会话"
               aria-label="新建会话"
             >
-              <PlusIcon className="h-3.5 w-3.5 shrink-0 text-neutral-400 dark:text-neutral-500" />
+              <PlusIcon className="h-3.5 w-3.5 shrink-0 text-fg-subtle" />
               <span>新会话</span>
             </button>
             <button
               type="button"
               onClick={() => setShowHistory(true)}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs font-normal text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-600 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-300"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-meta font-normal text-fg-subtle transition hover:bg-surface-hover hover:text-fg-muted"
               title="历史会话"
               aria-label="历史会话"
             >
-              <HistoryIcon className="h-3.5 w-3.5 shrink-0 text-neutral-400 dark:text-neutral-500" />
+              <HistoryIcon className="h-3.5 w-3.5 shrink-0 text-fg-subtle" />
               <span>历史会话</span>
             </button>
           </div>
@@ -1245,9 +1248,10 @@ export function App() {
         {asr.stage && <Note kind="info">{asr.stage}</Note>}
       </header>
 
-      {/* Band 3: Tabs */}
-      <nav className="px-3">
-        <div className="flex border-b border-neutral-200/80 dark:border-neutral-800" role="tablist">
+      {/* Band 3: Tabs — a segmented control, so the two panes read as one
+          switch rather than as two sections of the page. */}
+      <nav className="px-3 pb-1.5 pt-1">
+        <div className="flex gap-0.5 rounded-lg bg-surface p-0.5" role="tablist">
           {(['chat', 'transcript'] as const).map((name) => {
             const active = tab === name;
             return (
@@ -1256,10 +1260,10 @@ export function App() {
                 key={name}
                 role="tab"
                 aria-selected={active}
-                className={`flex-1 -mb-px border-b-2 py-2 text-center text-xs transition-colors ${
+                className={`flex-1 rounded-[6px] py-1 text-center text-control transition-colors ${
                   active
-                    ? 'border-blue-600 font-semibold text-blue-600 dark:border-blue-500 dark:text-blue-400'
-                    : 'border-transparent font-normal text-neutral-400 hover:text-neutral-600 dark:text-neutral-500 dark:hover:text-neutral-300'
+                    ? 'bg-surface-raised font-semibold text-fg shadow-pill'
+                    : 'bg-transparent font-normal text-fg-muted hover:text-fg'
                 }`}
                 onClick={() => handleSelectTab(name)}
               >
@@ -1276,7 +1280,7 @@ export function App() {
           {hasVideo && !state.transcript && (
             <div
               role="alert"
-              className="flex items-center justify-between gap-2 border-b border-amber-200/80 bg-amber-50/80 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+              className="flex items-center justify-between gap-2 border-b border-amber-200/80 bg-amber-50/80 px-3 py-1.5 text-meta text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
             >
               <div className="flex items-center gap-1.5 min-w-0">
                 <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
@@ -1357,7 +1361,7 @@ function ThemeToggle({ theme, onChange }: { theme: Theme; onChange: (next: Theme
   return (
     <button
       type="button"
-      className="flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+      className="flex h-7 w-7 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
       title={`主题：${THEME_LABEL[theme]}，点击切换`}
       aria-label={`主题：${THEME_LABEL[theme]}`}
       onClick={() => onChange(THEME_CYCLE[theme])}
@@ -1397,8 +1401,8 @@ function Note({ children, kind = 'info' }: { children: ReactNode; kind?: NoteKin
     },
     info: {
       container:
-        'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-300',
-      icon: <InfoIcon className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />,
+        'border-accent-soft bg-accent-soft text-accent-text',
+      icon: <InfoIcon className="h-3.5 w-3.5 shrink-0 text-accent" />,
     },
   };
   const style = styles[kind];
@@ -1462,29 +1466,29 @@ function ChatPane({
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex-1 space-y-3.5 overflow-y-auto p-3.5">
         {chat.entries.length === 0 && (
-          <div className="space-y-3.5 p-2 text-neutral-500 dark:text-neutral-400">
+          <div className="space-y-3.5 p-2 text-fg-muted">
             {hasVideo ? (
-              <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/70 p-4 text-center dark:border-neutral-800 dark:bg-neutral-800/40">
-                <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+              <div className="rounded-2xl border border-subtle bg-surface p-4 text-center">
+                <p className="text-body font-semibold text-fg">
                   关于这个视频，问点什么。
                 </p>
-                <p className="mt-1 text-[11px] text-neutral-400 dark:text-neutral-500">
+                <p className="mt-1 text-meta text-fg-subtle">
                   从下方输入问题，或选择快捷提示词开始对话
                 </p>
               </div>
             ) : isProjectScoped ? (
-              <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/70 p-4 text-center dark:border-neutral-800 dark:bg-neutral-800/40">
-                <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+              <div className="rounded-2xl border border-subtle bg-surface p-4 text-center">
+                <p className="text-body font-semibold text-fg">
                   关于已关联项目，问点什么。
                 </p>
-                <p className="mt-1 text-[11px] text-neutral-400 dark:text-neutral-500">
+                <p className="mt-1 text-meta text-fg-subtle">
                   从下方输入问题，开始与项目知识对话
                 </p>
               </div>
             ) : (
               <EmptyStateCard
                 testId="empty-state-no-video"
-                icon={<WorkspaceIcon className="h-8 w-8 text-neutral-400" />}
+                icon={<WorkspaceIcon className="h-8 w-8 text-fg-subtle" />}
                 title="未检测到视频"
                 description="请在当前标签页打开支持的视频，或进入工作区浏览已有项目与知识库。"
                 primaryAction={{
@@ -1517,7 +1521,7 @@ function ChatPane({
         {chat.error && (
           <div
             role="alert"
-            className="flex items-start justify-between gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+            className="flex items-start justify-between gap-1.5 rounded-xl border border-red-200 bg-red-50 p-2 text-meta text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
           >
             <div className="flex min-w-0 flex-1 items-start gap-1.5">
               <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
@@ -1541,7 +1545,7 @@ function ChatPane({
         {queueError && (
           <div
             role="alert"
-            className="flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+            className="flex items-start gap-1.5 rounded-xl border border-amber-200 bg-amber-50 p-2 text-meta text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
           >
             <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-amber-500" />
             <span className="min-w-0 flex-1 break-words">{queueError}</span>
@@ -1681,16 +1685,18 @@ function ChatInput({
       ? draft.trim().length > 0 || attachment != null
       : isProjectScoped && draft.trim().length > 0 && attachment == null);
 
+  // A floating dock: the card carries the edge, so the pane above needs no
+  // divider and the conversation reads as scrolling underneath it.
   return (
-    <div className="border-t border-neutral-200/80 p-2.5 dark:border-neutral-800">
-      <div className="relative rounded-xl border border-neutral-200 bg-neutral-50/90 p-2.5 transition-all focus-within:border-blue-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500/20 dark:border-neutral-700/60 dark:bg-neutral-800/60 dark:focus-within:border-blue-500 dark:focus-within:bg-neutral-800">
+    <div className="px-2.5 pb-2.5 pt-1">
+      <div className="relative rounded-2xl border border-subtle bg-panel p-2.5 shadow-dock transition-all focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft">
         {quickPrompts.length > 0 && !chat.streaming && (
-          <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+          <div className="no-scrollbar -mx-0.5 mb-2 flex items-center gap-1.5 overflow-x-auto px-0.5 pb-0.5">
             {quickPrompts.map((prompt) => (
               <button
                 type="button"
                 key={prompt.id}
-                className="rounded-full border border-neutral-200 bg-white px-2 py-0.5 text-[10px] font-medium text-neutral-600 transition hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700"
+                className="shrink-0 whitespace-nowrap rounded-full border border-subtle bg-surface px-2.5 py-1 text-[12px] font-medium text-fg-muted transition hover:bg-surface-hover hover:text-fg disabled:opacity-40"
                 disabled={isPromptDisabled(prompt, hasVideo, tabId, isProjectScoped)}
                 onClick={() => runPrompt(chat, hasVideo, tabId, prompt, onSend, onSummarize, isProjectScoped)}
               >
@@ -1702,7 +1708,7 @@ function ChatInput({
         {captureError && (
           <div
             role="alert"
-            className="mb-1.5 flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+            className="mb-1.5 flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-meta text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
           >
             <span className="min-w-0 flex-1 break-words">{captureError}</span>
             <button
@@ -1720,12 +1726,12 @@ function ChatInput({
             <img
               src={attachment.dataUrl}
               alt="视频画面截图"
-              className="h-16 max-w-[120px] rounded-lg border border-neutral-200 object-cover dark:border-neutral-700"
+              className="h-16 max-w-[120px] rounded-lg border border-subtle object-cover"
             />
             <button
               type="button"
               onClick={() => setAttachment(null)}
-              className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-neutral-800 text-[10px] text-white"
+              className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-fg text-[10px] text-panel"
               title="移除截图"
             >
               ×
@@ -1733,7 +1739,7 @@ function ChatInput({
           </div>
         )}
         <textarea
-          className="w-full resize-none bg-transparent pr-8 text-xs leading-relaxed text-neutral-800 placeholder:text-neutral-400 outline-none dark:text-neutral-100 dark:placeholder:text-neutral-500"
+          className="w-full resize-none bg-transparent pr-8 text-body text-fg-body outline-none placeholder:text-fg-subtle"
           rows={2}
           value={draft}
           placeholder={
@@ -1753,24 +1759,24 @@ function ChatInput({
         />
         <div className="flex items-center justify-between pt-1">
           <div className="flex items-center gap-1.5">
-            <span className="text-[10px] text-neutral-400 dark:text-neutral-500">
+            <span className="text-[10.5px] text-fg-subtle">
               Enter 发送 · Shift+Enter 换行
             </span>
             <button
               type="button"
               onClick={() => void captureFrame()}
               disabled={!hasVideo || tabId == null || capturing}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-neutral-500 disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent"
               title="截取当前播放的视频帧画面"
             >
-              <CameraIcon className={`h-3 w-3 ${capturing ? 'animate-pulse text-blue-500' : ''}`} />
+              <CameraIcon className={`h-3 w-3 ${capturing ? 'animate-pulse text-accent' : ''}`} />
               <span>{capturing ? '截图中…' : '截图'}</span>
             </button>
           </div>
           {chat.streaming ? (
             <button
               type="button"
-              className="flex h-6 w-6 items-center justify-center rounded-full bg-neutral-800 text-white transition-transform hover:bg-neutral-900 dark:bg-neutral-200 dark:text-neutral-900"
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-fg text-panel transition-colors hover:opacity-90"
               onClick={chat.abort}
               aria-label="停止"
               title="停止"
@@ -1780,10 +1786,10 @@ function ChatInput({
           ) : (
             <button
               type="button"
-              className={`flex h-6 w-6 items-center justify-center rounded-full transition-all ${
+              className={`flex h-7 w-7 items-center justify-center rounded-full transition-all ${
                 canSubmit
-                  ? 'bg-blue-600 text-white shadow-sm hover:bg-blue-500'
-                  : 'cursor-not-allowed bg-neutral-200 text-neutral-400 dark:bg-neutral-700 dark:text-neutral-500'
+                  ? 'bg-accent text-accent-fg shadow-pill hover:bg-accent-hover'
+                  : 'cursor-not-allowed bg-surface-strong text-fg-subtle'
               }`}
               onClick={submit}
               disabled={!canSubmit}
@@ -1820,10 +1826,10 @@ function Switch({
           onChange={(event) => onChange(event.target.checked)}
           className="peer sr-only"
         />
-        <span className="h-4 w-7 rounded-full bg-neutral-300 transition-colors peer-checked:bg-blue-600 dark:bg-neutral-700 dark:peer-checked:bg-blue-500" />
-        <span className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white transition-transform peer-checked:translate-x-3 dark:bg-neutral-100" />
+        <span className="h-4 w-7 rounded-full bg-surface-strong transition-colors peer-checked:bg-accent" />
+        <span className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow-pill transition-transform peer-checked:translate-x-3" />
       </span>
-      <span className="text-xs text-neutral-600 dark:text-neutral-400">{label}</span>
+      <span className="text-control text-fg-muted">{label}</span>
     </label>
   );
 }
@@ -1959,11 +1965,11 @@ function ExportTranscriptMenu({
   const defaultMeta = DEFAULT_FORMAT_MAP[defaultFormat] || DEFAULT_FORMAT_MAP.markdown;
 
   return (
-    <div className="relative inline-flex items-center rounded border border-neutral-200 bg-white dark:border-neutral-700 dark:bg-neutral-800" ref={menuRef}>
+    <div className="relative inline-flex items-center rounded-md border border-subtle bg-panel" ref={menuRef}>
       <button
         type="button"
         onClick={() => exportFile(defaultMeta.format)}
-        className="inline-flex items-center gap-1 rounded-l px-1.5 py-0.5 text-xs text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-700 dark:hover:text-white"
+        className="inline-flex items-center gap-1 rounded-l-md px-1.5 py-0.5 text-control text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
         title={`按默认格式导出 (${defaultMeta.label})`}
         aria-label={`按默认格式导出 (${defaultMeta.label})`}
       >
@@ -1973,14 +1979,14 @@ function ExportTranscriptMenu({
       <button
         type="button"
         onClick={() => setOpen(!open)}
-        className="border-l border-neutral-200 px-1 py-0.5 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-600 dark:border-neutral-700 dark:hover:bg-neutral-700 dark:hover:text-neutral-200"
+        className="border-l border-subtle px-1 py-0.5 text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg-muted"
         title="更多导出格式"
         aria-label="更多导出格式"
       >
         <ChevronRightIcon className={`h-3 w-3 transition-transform ${open ? 'rotate-90' : 'rotate-0'}`} />
       </button>
       {open && (
-        <div className="absolute right-0 top-full z-20 mt-1 w-40 rounded-lg border border-neutral-200 bg-white py-1 shadow-lg dark:border-neutral-700 dark:bg-neutral-800">
+        <div className="absolute right-0 top-full z-20 mt-1 w-40 rounded-xl border border-subtle bg-panel py-1 shadow-lg">
           {options.map(([format, label]) => {
             const isDefault = format === defaultMeta.format;
             return (
@@ -1988,18 +1994,18 @@ function ExportTranscriptMenu({
                 type="button"
                 key={format}
                 onClick={() => exportFile(format)}
-                className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs hover:bg-neutral-100 dark:hover:bg-neutral-700 ${
-                  isDefault ? 'font-medium text-blue-600 dark:text-blue-400' : 'text-neutral-700 dark:text-neutral-200'
+                className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-control transition-colors hover:bg-surface-hover ${
+                  isDefault ? 'font-medium text-accent-text' : 'text-fg-body'
                 }`}
               >
                 <span>{label}</span>
-                {isDefault && <span className="text-[10px] text-blue-500">默认</span>}
+                {isDefault && <span className="text-[10px] text-accent">默认</span>}
               </button>
             );
           })}
           {hasTranslation && (
             <>
-              <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
+              <div className="my-1 border-t border-subtle" />
               {(
                 [
                   ['bi-srt', '双语 SRT (.srt)'],
@@ -2011,7 +2017,7 @@ function ExportTranscriptMenu({
                   type="button"
                   key={format}
                   onClick={() => exportFile(format)}
-                  className="flex w-full items-center px-3 py-1.5 text-left text-xs font-medium text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40"
+                  className="flex w-full items-center px-3 py-1.5 text-left text-control font-medium text-accent-text transition-colors hover:bg-accent-soft"
                 >
                   {label}
                 </button>
@@ -2195,17 +2201,17 @@ function TranscriptPane({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="transcript-pane" onMouseUp={handleMouseUp}>
-      <div className="flex items-center justify-between border-b border-neutral-200/80 px-3 py-1.5 text-xs text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
-        <span className="font-medium truncate">
+      <div className="flex items-center justify-between border-b border-subtle px-3 py-1.5 text-meta text-fg-muted">
+        <span className="truncate font-medium tabular-nums">
           {cues.length} 行 · {primaryLang || transcript?.lang || '未知语言'}
         </span>
       </div>
-      <div className="border-b border-neutral-200/80 px-2 py-1.5 dark:border-neutral-800">
+      <div className="border-b border-subtle px-2 py-1.5">
         <div className="relative flex items-center">
-          <SearchIcon className="absolute left-2 h-3.5 w-3.5 text-neutral-400" />
+          <SearchIcon className="absolute left-2.5 h-3.5 w-3.5 text-fg-subtle" />
           <input
             type="search"
-            className="w-full rounded-md border border-neutral-200 bg-neutral-50 py-1 pl-7 pr-7 text-xs outline-none dark:border-neutral-700 dark:bg-neutral-800"
+            className="w-full rounded-lg border border-subtle bg-surface py-1.5 pl-8 pr-7 text-control text-fg-body outline-none transition placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent-soft"
             placeholder="在字幕中搜索关键词…"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -2214,7 +2220,7 @@ function TranscriptPane({
             <button
               type="button"
               onClick={() => setQuery('')}
-              className="absolute right-2 text-neutral-400"
+              className="absolute right-2 text-fg-subtle transition-colors hover:text-fg"
               title="清除搜索"
             >
               <XIcon className="h-3 w-3" />
@@ -2223,20 +2229,20 @@ function TranscriptPane({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-neutral-200/80 px-3 py-1.5 dark:border-neutral-800">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-subtle px-3 py-1.5">
         <div className="flex items-center gap-2">
           <Switch checked={follow} onChange={setFollow} label="跟随播放" />
           {translation.translatedTranscript && (
-            <div className="flex rounded bg-neutral-100 p-0.5 dark:bg-neutral-800">
+            <div className="flex gap-0.5 rounded-lg bg-surface p-0.5">
               {(['original', 'translation', 'bilingual'] as const).map((mode) => (
                 <button
                   type="button"
                   key={mode}
                   onClick={() => translation.setViewMode(mode)}
-                  className={`rounded px-1.5 py-0.5 text-[10px] ${
+                  className={`rounded-[5px] px-2 py-0.5 text-[11px] transition-colors ${
                     translation.viewMode === mode
-                      ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-700 dark:text-neutral-100'
-                      : 'text-neutral-500'
+                      ? 'bg-surface-raised font-medium text-fg shadow-pill'
+                      : 'text-fg-muted hover:text-fg'
                   }`}
                 >
                   {mode === 'original' ? '原文' : mode === 'translation' ? '译文' : '双语'}
@@ -2247,7 +2253,7 @@ function TranscriptPane({
         </div>
         <div className="flex items-center gap-2">
           {translation.translating ? (
-            <div className="flex items-center gap-1 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] text-blue-600">
+            <div className="flex items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] tabular-nums text-accent-text">
               <RefreshIcon className="h-2.5 w-2.5 animate-spin" />
               {translation.progress ? `${translation.progress.done}/${translation.progress.total}` : '翻译中…'}
               <button type="button" onClick={translation.abortTranslate} title="取消翻译">
@@ -2258,7 +2264,7 @@ function TranscriptPane({
             <button
               type="button"
               onClick={() => translation.startTranslate(subtitleSettings.targetLang)}
-              className="inline-flex items-center gap-1 rounded bg-blue-50 px-1.5 py-0.5 text-[11px] font-medium text-blue-600"
+              className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-text transition-colors hover:bg-accent-soft-hover"
               title={`使用当前 AI 模型将字幕翻译为${getTargetLangLabel(subtitleSettings.targetLang)}`}
               disabled={cues.length === 0}
             >
@@ -2271,7 +2277,7 @@ function TranscriptPane({
               data-testid="transcript-index-btn"
               onClick={() => void indexKnowledge()}
               disabled={indexState === 'indexing' || cues.length === 0 || !video || isMembershipPending}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-neutral-700 transition hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-40 dark:text-neutral-300 dark:hover:bg-neutral-800"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-fg-body transition hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-40"
               title={
                 !video
                   ? '当前标签页没有检测到视频'
@@ -2308,7 +2314,7 @@ function TranscriptPane({
               data-testid="transcript-join-project-btn"
               onClick={onOpenProjectSelect}
               disabled={isMembershipPending || !video}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-neutral-700 transition hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-40 dark:text-neutral-300 dark:hover:bg-neutral-800"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-fg-body transition hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-40"
               title={
                 !video
                   ? '当前标签页没有检测到视频'
@@ -2318,11 +2324,11 @@ function TranscriptPane({
               }
               aria-label="加入项目"
             >
-              <FolderPlusIcon className="h-3 w-3 text-neutral-500 dark:text-neutral-400" />
+              <FolderPlusIcon className="h-3 w-3 text-fg-muted" />
               <span>加入项目</span>
             </button>
           )}
-          <span className="text-[11px] text-neutral-400">
+          <span className="text-[11px] tabular-nums text-fg-subtle">
             {searchResults ? `找到 ${searchResults.length} 处匹配` : `共 ${cues.length} 句`}
           </span>
           <ExportTranscriptMenu
@@ -2340,15 +2346,15 @@ function TranscriptPane({
       </div>
 
       {translation.error && (
-        <div className="border-b border-red-200 bg-red-50 px-3 py-1 text-[11px] text-red-600">{translation.error}</div>
+        <div className="border-b border-red-200 bg-red-50 px-3 py-1 text-meta text-red-600 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">{translation.error}</div>
       )}
 
       {displayedCues.length === 0 ? (
-        <p className="flex-1 p-4 text-center text-xs text-neutral-400">
+        <p className="flex-1 p-4 text-center text-meta text-fg-subtle">
           {cues.length === 0 ? '还没有加载字幕。' : `未找到包含 “${query}” 的字幕`}
         </p>
       ) : (
-        <div className="flex-1 overflow-y-auto">
+        <div className="flex-1 space-y-px overflow-y-auto px-2 py-1.5">
           {displayedCues.map((cue) => {
             const isActive = cue.idx === activeIdx;
             const translatedText = translation.alignments[cue.idx]?.translatedCue?.content;
@@ -2359,25 +2365,25 @@ function TranscriptPane({
                 type="button"
                 key={cue.idx}
                 ref={isActive ? activeRef : undefined}
-                className={`flex w-full items-start gap-2.5 border-l-[3px] px-3 py-1.5 text-left transition-colors hover:bg-neutral-100/80 dark:hover:bg-neutral-800/70 ${
-                  isActive
-                    ? 'border-blue-600 bg-blue-50/70 dark:border-blue-400 dark:bg-blue-950/40'
-                    : 'border-transparent'
+                className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
+                  isActive ? 'bg-accent-soft' : 'hover:bg-surface-hover'
                 }`}
                 onClick={() => onSeek(cue.fromMs)}
                 data-cue-idx={cue.idx}
                 data-font-size={subtitleSettings.fontSize}
               >
                 <span
-                  className={`shrink-0 font-mono ${sizeStyle.timestamp} ${
-                    isActive ? 'font-semibold text-blue-600 dark:text-blue-400' : 'text-neutral-400 dark:text-neutral-500'
+                  className={`cue-marker shrink-0 font-mono tabular-nums ${sizeStyle.timestamp} ${
+                    isActive
+                      ? 'cue-marker-playing font-semibold text-accent-text'
+                      : 'text-fg-subtle'
                   }`}
                 >
                   {formatTimestamp(cue.fromMs)}
                 </span>
                 <span
-                  className={`flex min-w-0 flex-1 flex-col ${sizeStyle.cueText} leading-relaxed ${
-                    isActive ? 'font-medium text-neutral-900 dark:text-neutral-100' : 'text-neutral-700 dark:text-neutral-300'
+                  className={`flex min-w-0 flex-1 flex-col ${sizeStyle.cueText} leading-[1.6] ${
+                    isActive ? 'font-medium text-fg' : 'text-fg-body'
                   }`}
                 >
                   {translation.viewMode === 'translation' && translatedText ? (
@@ -2386,7 +2392,7 @@ function TranscriptPane({
                     <>
                       <HighlightedText text={cue.content} matchIndices={matches} />
                       {translation.viewMode === 'bilingual' && translatedText && (
-                        <span className={`mt-0.5 ${sizeStyle.translatedSecondary} text-neutral-500`}>{translatedText}</span>
+                        <span className={`mt-0.5 ${sizeStyle.translatedSecondary} text-fg-muted`}>{translatedText}</span>
                       )}
                     </>
                   )}
@@ -2399,7 +2405,7 @@ function TranscriptPane({
 
       {selection && selectionPos && (
         <div
-          className="fixed z-30 flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-1 shadow-lg dark:border-neutral-700 dark:bg-neutral-800"
+          className="fixed z-30 flex items-center gap-1 rounded-xl border border-subtle bg-panel p-1 shadow-lg"
           style={{
             top: `${Math.min(selectionPos.y, window.innerHeight - 50)}px`,
             left: `${Math.max(10, Math.min(selectionPos.x, window.innerWidth - 140))}px`,
@@ -2414,7 +2420,7 @@ function TranscriptPane({
               setSelection(null);
               setSelectionPos(null);
             }}
-            className="rounded px-2 py-0.5 text-xs font-medium text-blue-600 disabled:cursor-not-allowed disabled:text-neutral-400 dark:disabled:text-neutral-500"
+            className="rounded-md px-2 py-0.5 text-control font-medium text-accent transition-colors hover:bg-accent-soft disabled:cursor-not-allowed disabled:text-fg-subtle disabled:hover:bg-transparent"
             title={!onAskSelection ? '当前标签页没有检测到视频' : undefined}
           >
             提问
@@ -2426,7 +2432,7 @@ function TranscriptPane({
               setSelection(null);
               setSelectionPos(null);
             }}
-            className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs text-neutral-600"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-control text-fg-muted transition-colors hover:bg-surface-hover"
           >
             <CopyIcon className="h-3 w-3" />
             复制

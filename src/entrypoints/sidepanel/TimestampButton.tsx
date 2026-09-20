@@ -13,7 +13,7 @@ export function TimestampButton({ ms, stamp, onSeek, className = '' }: Timestamp
   return (
     <button
       type="button"
-      className={`mx-0.5 inline-flex items-center gap-0.5 rounded-full border border-blue-200/80 bg-blue-50/90 px-1.5 py-0.5 font-mono text-[11px] font-medium text-blue-700 transition-colors hover:bg-blue-100 hover:text-blue-900 motion-safe:hover:scale-[1.03] motion-safe:active:scale-95 motion-reduce:transform-none dark:border-blue-800/80 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/80 align-baseline ${className}`}
+      className={`mx-0.5 inline-flex items-center gap-0.5 rounded-full border border-accent-soft bg-accent-soft px-1.5 py-[1px] align-[1px] font-mono text-[11.5px] font-medium leading-[1.4] tabular-nums text-accent-text transition-colors hover:bg-accent-soft-hover motion-safe:active:scale-95 motion-reduce:transform-none ${className}`}
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();

@@ -78,7 +78,7 @@ export function MarkdownMessage({
         }
         return (
           <span
-            className="mx-0.5 inline-flex items-center font-mono text-[11px] text-neutral-500 dark:text-neutral-400"
+            className="mx-0.5 inline-flex items-center font-mono text-meta text-fg-muted"
             data-testid="non-interactive-timestamp"
           >
             {children}
@@ -91,7 +91,7 @@ export function MarkdownMessage({
           href={href}
           target="_blank"
           rel="noopener noreferrer"
-          className="text-blue-600 underline underline-offset-2 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
+          className="text-accent-text underline decoration-accent-soft underline-offset-2 transition-colors hover:text-accent"
         >
           {children}
         </a>
@@ -118,7 +118,7 @@ export function MarkdownMessage({
     code: ({ children, className }) => {
       return (
         <code
-          className={`rounded bg-neutral-200/80 px-1 py-0.5 font-mono text-[11px] text-pink-600 dark:bg-neutral-700/80 dark:text-pink-400 ${className ?? ''}`}
+          className={`rounded-md bg-surface-strong px-1 py-0.5 font-mono text-[12px] text-pink-600 dark:text-pink-400 ${className ?? ''}`}
         >
           {children}
         </code>
@@ -126,69 +126,69 @@ export function MarkdownMessage({
     },
 
     p: ({ children }) => (
-      <p className="my-1.5 first:mt-0 last:mb-0 leading-relaxed text-neutral-800 dark:text-neutral-200">
+      <p className="my-2 first:mt-0 last:mb-0 text-body text-fg-body">
         {children}
       </p>
     ),
 
     h1: ({ children }) => (
-      <h1 className="mt-2.5 mb-1 text-sm font-semibold text-neutral-900 dark:text-neutral-100 border-b border-neutral-200/60 pb-0.5 dark:border-neutral-800">
+      <h1 className="mt-3.5 mb-1.5 border-b border-subtle pb-1 text-[15px] font-semibold leading-snug text-fg">
         {children}
       </h1>
     ),
 
     h2: ({ children }) => (
-      <h2 className="mt-2 mb-1 text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+      <h2 className="mt-3 mb-1 text-title font-semibold text-fg">
         {children}
       </h2>
     ),
 
     h3: ({ children }) => (
-      <h3 className="mt-1.5 mb-0.5 text-xs font-medium text-neutral-800 dark:text-neutral-200">
+      <h3 className="mt-2.5 mb-0.5 text-body font-semibold text-fg">
         {children}
       </h3>
     ),
 
     ul: ({ children }) => (
-      <ul className="my-1.5 list-disc pl-4 space-y-0.5 text-neutral-800 dark:text-neutral-200">
+      <ul className="my-2 list-disc space-y-1 pl-[18px] text-body text-fg-body marker:text-fg-subtle">
         {children}
       </ul>
     ),
 
     ol: ({ children }) => (
-      <ol className="my-1.5 list-decimal pl-4 space-y-0.5 text-neutral-800 dark:text-neutral-200">
+      <ol className="my-2 list-decimal space-y-1 pl-[18px] text-body text-fg-body marker:text-fg-subtle">
         {children}
       </ol>
     ),
 
-    li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+    li: ({ children }) => <li className="pl-0.5 leading-[1.65]">{children}</li>,
 
     blockquote: ({ children }) => (
-      <blockquote className="my-1.5 border-l-2 border-neutral-300 pl-2.5 italic text-neutral-600 dark:border-neutral-700 dark:text-neutral-400">
+      <blockquote className="my-2 border-l-2 border-accent-soft pl-3 text-body italic text-fg-muted">
         {children}
       </blockquote>
     ),
 
     table: ({ children }) => (
-      <div className="my-2 max-w-full overflow-x-auto rounded border border-neutral-200 dark:border-neutral-700/80">
-        <table className="w-full border-collapse text-left text-xs">{children}</table>
+      <div className="my-2.5 max-w-full overflow-x-auto rounded-lg border border-subtle">
+        <table className="w-full border-collapse text-left text-meta">{children}</table>
       </div>
     ),
 
     thead: ({ children }) => (
-      <thead className="bg-neutral-100 dark:bg-neutral-800/80 text-neutral-700 dark:text-neutral-300">
+      <thead className="bg-surface text-fg-body">
         {children}
       </thead>
     ),
 
     th: ({ children }) => (
-      <th className="border-b border-neutral-200 px-2 py-1 font-semibold dark:border-neutral-700">
+      <th className="border-b border-subtle px-2.5 py-1.5 font-semibold">
         {children}
       </th>
     ),
 
     td: ({ children }) => (
-      <td className="border-b border-neutral-100 px-2 py-1 last:border-b-0 dark:border-neutral-800">
+      <td className="border-b border-subtle px-2.5 py-1.5 last:border-b-0">
         {children}
       </td>
     ),
@@ -208,11 +208,11 @@ export function MarkdownMessage({
       return null;
     },
 
-    hr: () => <hr className="my-2 border-neutral-200 dark:border-neutral-800" />,
+    hr: () => <hr className="my-3 border-subtle" />,
   };
 
   return (
-    <div className="group/markdown relative text-xs">
+    <div className="group/markdown relative text-body">
       <div className="break-words">
         <ReactMarkdown
           skipHtml
@@ -225,10 +225,10 @@ export function MarkdownMessage({
       </div>
 
       {content.trim().length > 0 && (
-        <div className="mt-1.5 flex items-center justify-end border-t border-neutral-200/50 pt-1 text-[11px] text-neutral-400 dark:border-neutral-700/40">
+        <div className="mt-1 flex items-center justify-end text-meta text-fg-subtle opacity-0 transition-opacity focus-within:opacity-100 group-hover/markdown:opacity-100">
           <button
             type="button"
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-neutral-500 transition-colors hover:bg-neutral-200/70 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-700/70 dark:hover:text-neutral-200"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
             onClick={() => void copyMessage(content)}
             title="复制 Markdown 原文"
             aria-label="复制 Markdown 原文"
@@ -257,8 +257,8 @@ function CodeCard({ language, rawCode }: { language: string; rawCode: string }) 
   const { status, copy } = useCopyTimeout();
 
   return (
-    <div className="my-2 overflow-hidden rounded-lg border border-neutral-200/80 bg-neutral-900 text-neutral-100 shadow-sm dark:border-neutral-800 dark:bg-neutral-950">
-      <div className="flex items-center justify-between border-b border-neutral-800 bg-neutral-800/80 px-2.5 py-1 text-[11px] font-mono text-neutral-400">
+    <div className="my-2.5 overflow-hidden rounded-xl bg-[#0f1420] text-neutral-100 shadow-pill ring-1 ring-inset ring-white/5">
+      <div className="flex items-center justify-between border-b border-white/5 bg-white/[0.03] px-2.5 py-1 font-mono text-meta text-neutral-400">
         <span className="lowercase">{language}</span>
         <button
           type="button"
@@ -282,7 +282,7 @@ function CodeCard({ language, rawCode }: { language: string; rawCode: string }) 
           )}
         </button>
       </div>
-      <div className="overflow-x-auto p-2.5 font-mono text-[11px] leading-relaxed">
+      <div className="overflow-x-auto p-3 font-mono text-[12px] leading-[1.6]">
         <pre className="!m-0 !bg-transparent !p-0">
           <code>{rawCode}</code>
         </pre>
