@@ -97,6 +97,34 @@ type InFlightChatAction = {
   observedStreaming: boolean;
 };
 
+export function useIsNarrow(maxWidth = 380): boolean {
+  const [isNarrow, setIsNarrow] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia(`(max-width: ${maxWidth}px)`);
+    setIsNarrow(Boolean(mql.matches));
+
+    const handler = (e: MediaQueryListEvent | MediaQueryList) => {
+      setIsNarrow(Boolean(e.matches));
+    };
+
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', handler);
+      return () => {
+        mql.removeEventListener('change', handler);
+      };
+    } else if (typeof (mql as unknown as { addListener?: (cb: unknown) => void }).addListener === 'function') {
+      (mql as unknown as { addListener: (cb: unknown) => void }).addListener(handler);
+      return () => {
+        (mql as unknown as { removeListener?: (cb: unknown) => void }).removeListener?.(handler);
+      };
+    }
+  }, [maxWidth]);
+
+  return isNarrow;
+}
+
 export function App() {
   const { tabId, state, loading, failure, refresh, fetchTranscript, seek } = useVideoState();
   const asr = useAsr(refresh);
@@ -126,6 +154,31 @@ export function App() {
   const [exportSettings, setExportSettings] = useState<ExportSettings>(DEFAULT_SETTINGS.export);
   const [showHistory, setShowHistory] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
+  const isNarrow = useIsNarrow(380);
+  const [scopeOverflowOpen, setScopeOverflowOpen] = useState(false);
+  const scopeOverflowRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!scopeOverflowOpen) return;
+    function handleClickOutside(e: MouseEvent | TouchEvent) {
+      if (scopeOverflowRef.current && !scopeOverflowRef.current.contains(e.target as Node)) {
+        setScopeOverflowOpen(false);
+      }
+    }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setScopeOverflowOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('touchstart', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('touchstart', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [scopeOverflowOpen]);
   const projects = useProjects(state.video, { mutationActive: showProjects });
   const prevShowProjectsRef = useRef(showProjects);
   useEffect(() => {
@@ -1013,13 +1066,51 @@ export function App() {
     );
   };
 
+  const allScopeChips: Array<{ id: string; node: ReactNode }> = [];
+  if (hasVideo) {
+    allScopeChips.push({
+      id: '__video__',
+      node: (
+        <span
+          key="__video__"
+          data-testid="chat-context-video"
+          className="inline-flex shrink-0 items-center gap-1 rounded-md bg-neutral-100 px-1.5 py-0.5 text-[11px] font-normal text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300"
+          title={state.video?.title ?? '当前视频'}
+        >
+          <span>当前视频</span>
+        </span>
+      ),
+    });
+  }
+  if (resolvedScopeProjects.length > 0) {
+    for (const p of resolvedScopeProjects) {
+      allScopeChips.push({
+        id: p.id,
+        node: (
+          <ContextPill
+            key={p.id}
+            label={p.name}
+            size="sm"
+            testId="chat-context-project-chip"
+            icon={<FolderIcon className="h-2.5 w-2.5 shrink-0 opacity-60" />}
+          />
+        ),
+      });
+    }
+  }
+
+  const isScopeFolded = isNarrow && allScopeChips.length > 2;
+  const visibleScopeChips = isScopeFolded ? allScopeChips.slice(0, 2) : allScopeChips;
+  const overflowScopeChips = isScopeFolded ? allScopeChips.slice(2) : [];
+
   return (
     <div className="relative flex h-screen flex-col bg-white text-sm text-neutral-900 dark:bg-neutral-900 dark:text-neutral-100">
-      <header className="border-b border-neutral-200/80 px-3 py-2 dark:border-neutral-800">
+      <header className="flex flex-col gap-2 border-b border-neutral-200/80 px-3 py-2 dark:border-neutral-800">
         {/* Band 1: 视频行 */}
         <div className="flex items-center justify-between gap-2">
           <div
-            className="min-w-0 flex-1 truncate text-xs font-semibold text-neutral-800 dark:text-neutral-200"
+            data-testid="sidepanel-video-title"
+            className="min-w-0 flex-1 truncate text-[15px] font-bold text-neutral-800 dark:text-neutral-200"
             title={state.video?.title ?? '此标签页没有视频'}
           >
             {state.video?.title ?? '此标签页没有视频'}
@@ -1028,7 +1119,7 @@ export function App() {
             <IconButton
               icon={
                 <>
-                  <FolderPlusIcon className="h-4 w-4 text-neutral-500 dark:text-neutral-400" />
+                  <FolderPlusIcon className="h-4 w-4 text-blue-600 dark:text-blue-400" />
                   <span className="sr-only">加入项目</span>
                 </>
               }
@@ -1041,7 +1132,7 @@ export function App() {
               onClick={() => setShowProjects(true)}
             />
             <IconButton
-              icon={<WorkspaceIcon className="h-4 w-4" />}
+              icon={<WorkspaceIcon className="h-4 w-4 text-neutral-400 dark:text-neutral-500" />}
               label="打开 Workspace"
               title="打开 Workspace"
               aria-label="打开 Workspace"
@@ -1052,6 +1143,13 @@ export function App() {
             <OverflowMenu
               triggerLabel="更多操作"
               data-testid="sidepanel-overflow-menu"
+              triggerIcon={
+                <svg className="h-4 w-4 text-neutral-400 dark:text-neutral-500" viewBox="0 0 16 16" fill="currentColor">
+                  <circle cx="3" cy="8" r="1.5" />
+                  <circle cx="8" cy="8" r="1.5" />
+                  <circle cx="13" cy="8" r="1.5" />
+                </svg>
+              }
               items={overflowMenuItems}
             />
           </div>
@@ -1059,20 +1157,11 @@ export function App() {
 
         {/* Band 2: 范围行 */}
         <div
-          className="mt-1.5 flex items-center justify-between gap-2 border-t border-neutral-100 pt-1.5 text-xs dark:border-neutral-800/60"
+          className="flex items-center justify-between gap-2 text-xs"
           data-testid="chat-context-area"
         >
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-neutral-500 dark:text-neutral-400">
             <span className="shrink-0 text-[11px] text-neutral-400 dark:text-neutral-500">范围:</span>
-            {hasVideo && (
-              <span
-                data-testid="chat-context-video"
-                className="inline-flex shrink-0 items-center gap-1 rounded-md bg-blue-50 px-1.5 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
-                title={state.video?.title ?? '当前视频'}
-              >
-                <span>当前视频</span>
-              </span>
-            )}
             {isScopeProjectsPending ? (
               <span
                 data-testid="chat-context-scope-loading"
@@ -1080,15 +1169,33 @@ export function App() {
               >
                 项目加载中…
               </span>
-            ) : resolvedScopeProjects.length > 0 ? (
-              resolvedScopeProjects.map((p) => (
-                <ContextPill
-                  key={p.id}
-                  label={p.name}
-                  testId="chat-context-project-chip"
-                  icon={<FolderIcon className="h-2.5 w-2.5 shrink-0 opacity-60" />}
-                />
-              ))
+            ) : allScopeChips.length > 0 ? (
+              <>
+                {visibleScopeChips.map((c) => c.node)}
+                {overflowScopeChips.length > 0 && (
+                  <div className="relative inline-flex" ref={scopeOverflowRef}>
+                    <button
+                      type="button"
+                      onClick={() => setScopeOverflowOpen((prev) => !prev)}
+                      aria-expanded={scopeOverflowOpen}
+                      aria-label={`展开更多 ${overflowScopeChips.length} 个范围`}
+                      title={`展开更多 ${overflowScopeChips.length} 个范围`}
+                      data-testid="chat-context-overflow-trigger"
+                      className="inline-flex shrink-0 items-center rounded-md bg-neutral-100 px-1.5 py-0.5 text-[11px] font-normal text-neutral-600 transition hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700"
+                    >
+                      +{overflowScopeChips.length}
+                    </button>
+                    {scopeOverflowOpen && (
+                      <div
+                        data-testid="chat-context-overflow-popover"
+                        className="absolute left-0 top-full z-50 mt-1 flex max-w-[260px] flex-wrap gap-1.5 rounded-lg border border-neutral-200 bg-white p-2 shadow-lg dark:border-neutral-700 dark:bg-neutral-800"
+                      >
+                        {overflowScopeChips.map((c) => c.node)}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
             ) : !hasVideo ? (
               <span data-testid="chat-context-empty" className="text-[11px] text-neutral-400 dark:text-neutral-500">
                 无上下文
@@ -1114,22 +1221,22 @@ export function App() {
                   setQueueError(error instanceof Error ? error.message : String(error));
                 });
               }}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-blue-600 transition hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-normal text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-600 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-300"
               title="新建会话"
               aria-label="新建会话"
             >
-              <PlusIcon className="h-3.5 w-3.5" />
+              <PlusIcon className="h-3.5 w-3.5 shrink-0 text-neutral-400 dark:text-neutral-500" />
               <span>新会话</span>
             </button>
             <button
               type="button"
               onClick={() => setShowHistory(true)}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-neutral-700 transition hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs font-normal text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-600 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-300"
               title="历史会话"
               aria-label="历史会话"
             >
-              <HistoryIcon className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
-              <span className="font-medium">历史会话</span>
+              <HistoryIcon className="h-3.5 w-3.5 shrink-0 text-neutral-400 dark:text-neutral-500" />
+              <span>历史会话</span>
             </button>
           </div>
         </div>
@@ -1139,8 +1246,8 @@ export function App() {
       </header>
 
       {/* Band 3: Tabs */}
-      <nav className="p-2">
-        <div className="flex rounded-lg bg-neutral-100 p-0.5 dark:bg-neutral-800/80" role="tablist">
+      <nav className="px-3">
+        <div className="flex border-b border-neutral-200/80 dark:border-neutral-800" role="tablist">
           {(['chat', 'transcript'] as const).map((name) => {
             const active = tab === name;
             return (
@@ -1149,10 +1256,10 @@ export function App() {
                 key={name}
                 role="tab"
                 aria-selected={active}
-                className={`flex-1 rounded-md py-1 text-xs font-medium transition-all ${
+                className={`flex-1 -mb-px border-b-2 py-2 text-center text-xs transition-colors ${
                   active
-                    ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-700 dark:text-neutral-100'
-                    : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
+                    ? 'border-blue-600 font-semibold text-blue-600 dark:border-blue-500 dark:text-blue-400'
+                    : 'border-transparent font-normal text-neutral-400 hover:text-neutral-600 dark:text-neutral-500 dark:hover:text-neutral-300'
                 }`}
                 onClick={() => handleSelectTab(name)}
               >
@@ -1353,9 +1460,9 @@ function ChatPane({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex-1 space-y-3 overflow-y-auto p-3">
+      <div className="flex-1 space-y-3.5 overflow-y-auto p-3.5">
         {chat.entries.length === 0 && (
-          <div className="space-y-3 p-2 text-neutral-500 dark:text-neutral-400">
+          <div className="space-y-3.5 p-2 text-neutral-500 dark:text-neutral-400">
             {hasVideo ? (
               <div className="rounded-xl border border-neutral-200/80 bg-neutral-50/70 p-4 text-center dark:border-neutral-800 dark:bg-neutral-800/40">
                 <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
@@ -1575,8 +1682,8 @@ function ChatInput({
       : isProjectScoped && draft.trim().length > 0 && attachment == null);
 
   return (
-    <div className="border-t border-neutral-200/80 p-2 dark:border-neutral-800">
-      <div className="relative rounded-2xl border border-neutral-200 bg-neutral-50/90 p-2 transition-all focus-within:border-blue-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500/20 dark:border-neutral-700/60 dark:bg-neutral-800/60 dark:focus-within:border-blue-500 dark:focus-within:bg-neutral-800">
+    <div className="border-t border-neutral-200/80 p-2.5 dark:border-neutral-800">
+      <div className="relative rounded-xl border border-neutral-200 bg-neutral-50/90 p-2.5 transition-all focus-within:border-blue-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500/20 dark:border-neutral-700/60 dark:bg-neutral-800/60 dark:focus-within:border-blue-500 dark:focus-within:bg-neutral-800">
         {quickPrompts.length > 0 && !chat.streaming && (
           <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
             {quickPrompts.map((prompt) => (

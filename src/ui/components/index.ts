@@ -1,4 +1,4 @@
-export { ContextPill, type ContextPillProps, type ContextPillTone } from './ContextPill';
+export { ContextPill, type ContextPillProps, type ContextPillSize, type ContextPillTone } from './ContextPill';
 export {
   EmptyStateCard,
   type EmptyStateCardProps,

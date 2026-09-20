@@ -1,14 +1,17 @@
 import React from 'react';
 
 export type ContextPillTone = 'neutral' | 'primary' | 'success' | 'warning' | 'danger';
+export type ContextPillSize = 'sm' | 'md';
 
 export interface ContextPillProps {
   label: string;
   tone?: ContextPillTone;
+  size?: ContextPillSize;
   onRemove?: () => void;
   icon?: React.ReactNode;
   testId?: string;
   'data-testid'?: string;
+  className?: string;
 }
 
 const TONE_CLASSES: Record<ContextPillTone, string> = {
@@ -19,13 +22,20 @@ const TONE_CLASSES: Record<ContextPillTone, string> = {
   danger: 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300',
 };
 
+const SIZE_CLASSES: Record<ContextPillSize, string> = {
+  sm: 'px-1.5 py-0.5 text-[11px] font-normal',
+  md: 'px-2 py-0.5 text-xs font-medium',
+};
+
 export function ContextPill({
   label,
   tone = 'neutral',
+  size = 'md',
   onRemove,
   icon,
   testId,
   'data-testid': dataTestId,
+  className = '',
 }: ContextPillProps) {
   const containerTestId = dataTestId || testId || 'context-pill';
 
@@ -33,7 +43,7 @@ export function ContextPill({
     <span
       data-testid={containerTestId}
       title={label}
-      className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium ${TONE_CLASSES[tone]}`}
+      className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-md ${SIZE_CLASSES[size]} ${TONE_CLASSES[tone]} ${className}`.trim()}
     >
       {icon && (
         <span data-testid={`${containerTestId}-icon`} className="inline-flex shrink-0 items-center">
