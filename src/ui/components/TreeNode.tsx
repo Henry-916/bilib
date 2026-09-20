@@ -91,7 +91,7 @@ export function TreeNode({
               )}
             </div>
             {count != null && (
-              <span className="shrink-0 rounded-full bg-neutral-200/70 px-1.5 py-0.2 text-[10px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
+              <span className="shrink-0 rounded-full bg-neutral-200/70 px-1.5 py-0.5 text-[10px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
                 {count}
               </span>
             )}

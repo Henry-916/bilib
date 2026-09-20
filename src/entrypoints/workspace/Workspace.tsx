@@ -547,6 +547,100 @@ export function Workspace() {
       .slice(0, 8);
   }, [conversations.conversations]);
 
+  // Project Overview state (Phase 2 §2.3)
+  const [overviewDraft, setOverviewDraft] = useState('');
+  const [isCreatingOverviewConv, setIsCreatingOverviewConv] = useState(false);
+  const [overviewComposerError, setOverviewComposerError] = useState<string | null>(null);
+  const [overviewSummaries, setOverviewSummaries] = useState<Record<string, string>>({});
+  const pendingInitialMessageRef = useRef<{ conversationId: string; text: string } | null>(null);
+
+  // Top 5 project conversations
+  const recentProjectConvs = useMemo(() => {
+    if (!selectedProject) return [];
+    return projectConversations.slice(0, 5);
+  }, [projectConversations, selectedProject]);
+
+  // Load first-message summary for top 5 project conversations using existing protocol
+  useEffect(() => {
+    let isMounted = true;
+    for (const conv of recentProjectConvs) {
+      if (!overviewSummaries[conv.id]) {
+        void send({ type: 'GET_CONVERSATION_MESSAGES', conversationId: conv.id })
+          .then((msgs) => {
+            if (!isMounted || !Array.isArray(msgs) || msgs.length === 0) return;
+            const firstUser = msgs.find((m) => m.role === 'user');
+            const first = firstUser ?? msgs[0];
+            if (first?.content) {
+              const summary = first.content.split('\n')[0]?.trim() || first.content.trim();
+              setOverviewSummaries((prev) => ({ ...prev, [conv.id]: summary }));
+            }
+          })
+          .catch(() => {});
+      }
+    }
+    return () => {
+      isMounted = false;
+    };
+  }, [recentProjectConvs, overviewSummaries]);
+
+  // Handle first message from overview composer: create -> select -> navigate -> send
+  const handleOverviewComposerSend = async () => {
+    const text = overviewDraft.trim();
+    if (!text || !selectedProject || isCreatingOverviewConv) return;
+    setIsCreatingOverviewConv(true);
+    setOverviewComposerError(null);
+    try {
+      const title = text.slice(0, 30);
+      const created = await send({
+        type: 'CREATE_CONVERSATION',
+        title,
+        projectIds: [selectedProject.id],
+      });
+      if (!created || !created.id) {
+        throw new Error('创建会话失败，未返回有效会话记录。');
+      }
+      setOverviewDraft('');
+      pendingInitialMessageRef.current = { conversationId: created.id, text };
+      try {
+        await conversations.refresh();
+      } catch {
+        // Swallowed refresh error
+      }
+      conversations.select(created.id);
+      navigate({ type: 'conversation', id: created.id }, { replace: true });
+    } catch (err) {
+      setOverviewComposerError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsCreatingOverviewConv(false);
+    }
+  };
+
+  // Dispatch initial message queued from Project Overview composer once conversation chat is restored
+  useEffect(() => {
+    if (
+      pendingInitialMessageRef.current &&
+      activeChatConversation?.id === pendingInitialMessageRef.current.conversationId &&
+      chat.ready
+    ) {
+      const messageText = pendingInitialMessageRef.current.text;
+      pendingInitialMessageRef.current = null;
+      chat.send(null, messageText);
+    }
+  }, [activeChatConversation?.id, chat.ready, chat.send]);
+
+  const overviewTotalSources = currentSources.length;
+  const overviewIndexedSources = knowledge.state?.summary
+    ? knowledge.state.summary.ready
+    : currentSources.filter((s) => knowledge.state?.byId[s.id]?.readiness === 'ready').length;
+  const overviewPendingSources = currentSources.filter((s) => {
+    const readiness = knowledge.state?.byId[s.id]?.readiness;
+    return readiness !== 'ready';
+  });
+  const overviewPendingCount = knowledge.state?.summary
+    ? knowledge.state.summary.indexing + knowledge.state.summary.pending + knowledge.state.summary.failed
+    : overviewPendingSources.length;
+  const firstPendingSource = overviewPendingSources[0] ?? null;
+
   // Scope toggle handler with operation token + conversation ownership
   interface ActiveScopeOperation {
     conversationId: string;
@@ -1398,6 +1492,7 @@ export function Workspace() {
                         level="parent"
                         label="未分类"
                         count={unassociatedConvs.length}
+                        // Intentionally defaults to expanded as a fallback bucket so unassociated conversations remain immediately discoverable
                         expanded={expandedProjects['__unassociated'] ?? true}
                         icon={<FolderIcon className="h-4 w-4 text-neutral-400 dark:text-neutral-500 shrink-0" />}
                         childrenTestId="nav-conversations-section"
@@ -1681,17 +1776,22 @@ export function Workspace() {
                 {/* Context Pills Bar */}
                 <div className="flex flex-wrap items-center gap-1.5" data-testid="conversation-context-pills">
                   <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
-                    知识项目范围:
+                    知识范围
                   </span>
                   {scopedProjectNames.length > 0 ? (
-                    scopedProjectNames.map((name, idx) => (
-                      <ContextPill
-                        key={idx}
-                        label={name}
-                        tone="primary"
-                        icon={<FolderIcon className="h-3 w-3" />}
-                      />
-                    ))
+                    <>
+                      {scopedProjectNames.map((name, idx) => (
+                        <ContextPill
+                          key={idx}
+                          label={name}
+                          tone="primary"
+                          icon={<FolderIcon className="h-3 w-3" />}
+                        />
+                      ))}
+                      <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                        整个项目的来源都在检索范围内
+                      </span>
+                    </>
                   ) : (
                     <span className="text-xs text-amber-600 dark:text-amber-400">
                       未关联知识项目（对话已停用）
@@ -1727,67 +1827,214 @@ export function Workspace() {
               </div>
             </div>
           ) : selectedProject ? (
-            /* Project Draft State (IA §5.2 rule 4) */
+            /* Project Overview State (Phase 2 §2.3) */
             <div
-              className="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden p-6 md:p-8"
+              className="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden"
               data-testid="project-detail"
             >
-              <div className="mx-auto flex w-full max-w-2xl max-h-full flex-1 min-h-0 flex-col items-center justify-center p-2 text-center">
-                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
-                  <FolderIcon className="h-7 w-7" />
-                </div>
-                <h2 className="mt-4 text-xl font-bold text-neutral-900 dark:text-neutral-100">
-                  {selectedProject.name}
-                </h2>
-                <div className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
-                  {selectedProject.description || '暂无项目描述'}
-                </div>
-                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                  <span className="rounded-full bg-neutral-100 px-2.5 py-1 text-xs font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
-                    {currentSources.length} 个来源视频
-                  </span>
-                  <ProjectKnowledgeSummaryLine
-                    summary={knowledge.state?.summary ?? null}
-                    error={knowledge.error ?? null}
-                  />
-                </div>
-
-                {projectConversations.length > 0 && (
-                  <div className="mt-5 w-full rounded-xl border border-neutral-200/70 bg-neutral-50/50 p-3 text-left text-xs dark:border-neutral-800 dark:bg-neutral-850/40">
-                    <div className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
-                      最近关联会话
+              <div
+                className="flex flex-1 min-h-0 flex-col overflow-hidden p-6 md:p-8 space-y-6"
+                data-testid="project-overview-root"
+              >
+                {/* Header with Project Title, Description, and Actions */}
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2.5">
+                      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
+                        <FolderIcon className="h-5 w-5" />
+                      </span>
+                      <h2 className="truncate text-xl font-bold text-neutral-900 dark:text-neutral-100">
+                        {selectedProject.name}
+                      </h2>
                     </div>
-                    <div className="mt-1 font-medium text-neutral-800 dark:text-neutral-200">
-                      {projectConversations[0]?.title || '未命名会话'}
+                    <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+                      {selectedProject.description || '暂无项目描述'}
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <ProjectKnowledgeSummaryLine
+                        summary={knowledge.state?.summary ?? null}
+                        error={knowledge.error ?? null}
+                      />
                     </div>
                   </div>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="create-project-conversation-btn"
+                      disabled={isCreatingConv}
+                      onClick={() => void handleCreateProjectConversation(selectedProject)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60 transition-colors"
+                    >
+                      <PlusIcon className="h-3.5 w-3.5" />
+                      <span>{isCreatingConv ? '创建中…' : '新会话'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {projectActionError && (
+                  <div
+                    role="alert"
+                    data-testid="project-action-error"
+                    className="flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                  >
+                    <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
+                    <span>{projectActionError}</span>
+                  </div>
+                )}
+                {createConvError && (
+                  <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                    {createConvError}
+                  </p>
                 )}
 
-                <div className="mt-6 flex flex-col items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="create-project-conversation-btn"
-                    disabled={isCreatingConv}
-                    onClick={() => void handleCreateProjectConversation(selectedProject)}
-                    className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <PlusIcon className="h-4 w-4" />
-                    <span>{isCreatingConv ? '正在创建…' : '开始对话'}</span>
-                  </button>
-                  {createConvError && (
-                    <p role="alert" className="text-xs text-red-600 dark:text-red-400">
-                      {createConvError}
-                    </p>
-                  )}
-                  {projectActionError && (
+                {/* Section 1: 来源概况 (Three Stats Cards) */}
+                <div>
+                  <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                    来源概况
+                  </h3>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    {/* Card 1: Sources */}
                     <div
-                      role="alert"
-                      data-testid="project-action-error"
-                      className="mt-2 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                      data-testid="project-overview-stat-sources"
+                      className="flex flex-col justify-between rounded-xl border border-neutral-200/80 bg-white p-4 shadow-xs dark:border-neutral-800 dark:bg-neutral-850/60"
                     >
-                      <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
-                      <span>{projectActionError}</span>
+                      <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">来源总数</span>
+                      <div className="mt-2 flex items-baseline gap-1.5">
+                        <span className="text-2xl font-bold text-neutral-900 dark:text-neutral-100">{overviewTotalSources}</span>
+                        <span className="text-xs text-neutral-500">个来源</span>
+                      </div>
                     </div>
+
+                    {/* Card 2: Indexed & searchable */}
+                    <div
+                      data-testid="project-overview-stat-indexed"
+                      className="flex flex-col justify-between rounded-xl border border-neutral-200/80 bg-white p-4 shadow-xs dark:border-neutral-800 dark:bg-neutral-850/60"
+                    >
+                      <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">知识索引</span>
+                      <div className="mt-2 flex items-baseline gap-1.5">
+                        <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">{overviewIndexedSources}</span>
+                        <span className="text-xs text-neutral-500">已索引，可检索</span>
+                      </div>
+                    </div>
+
+                    {/* Card 3: Pending or All Ready */}
+                    <div
+                      data-testid="project-overview-stat-pending"
+                      className="flex flex-col justify-between rounded-xl border border-neutral-200/80 bg-white p-4 shadow-xs dark:border-neutral-800 dark:bg-neutral-850/60"
+                    >
+                      <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">就绪状态</span>
+                      <div className="mt-2 flex items-center justify-between gap-2">
+                        {overviewPendingCount > 0 ? (
+                          <>
+                            <div className="min-w-0 flex-1">
+                              <span className="text-sm font-bold text-amber-600 dark:text-amber-400">
+                                {overviewPendingCount} 未就绪
+                              </span>
+                              {firstPendingSource && (
+                                <div className="truncate text-[11px] text-neutral-500 dark:text-neutral-400">
+                                  · {firstPendingSource.title}
+                                </div>
+                              )}
+                            </div>
+                            {firstPendingSource && (
+                              <button
+                                type="button"
+                                data-testid={`project-overview-retry-${firstPendingSource.id}`}
+                                onClick={() => void knowledge.retry(firstPendingSource.id)}
+                                className="shrink-0 rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-700 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-900/60 transition-colors"
+                              >
+                                重试
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <span className="text-sm font-semibold text-neutral-600 dark:text-neutral-400">
+                            全部就绪
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Section 2: 最近对话 (Top 5 conversations) */}
+                <div>
+                  <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                    最近对话
+                  </h3>
+                  {recentProjectConvs.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-neutral-200 p-6 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500">
+                      该项目暂无对话，在下方输入框开始第一段对话
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {recentProjectConvs.map((conv) => (
+                        <button
+                          key={conv.id}
+                          type="button"
+                          data-testid={`project-overview-recent-${conv.id}`}
+                          onClick={() => {
+                            closeSearch();
+                            conversations.select(conv.id);
+                            navigate({ type: 'conversation', id: conv.id });
+                          }}
+                          className="flex w-full items-start justify-between gap-3 rounded-xl border border-neutral-200/80 bg-white p-3 text-left shadow-xs transition hover:border-neutral-300 hover:bg-neutral-50/50 dark:border-neutral-800 dark:bg-neutral-850/60 dark:hover:border-neutral-700 dark:hover:bg-neutral-800/60"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+                              {conv.title || '未命名会话'}
+                            </div>
+                            <div className="mt-0.5 truncate text-[11px] text-neutral-500 dark:text-neutral-400">
+                              {overviewSummaries[conv.id] || '无消息记录'}
+                            </div>
+                          </div>
+                          <span className="shrink-0 text-[10px] text-neutral-400 dark:text-neutral-500">
+                            {formatDate(conv.updatedAt)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Section 3: 底部输入框 (Composer) */}
+                <div className="pt-2">
+                  <div className="rounded-xl border border-neutral-200 bg-white p-3 shadow-xs transition focus-within:border-blue-500 focus-within:ring-1 focus-within:ring-blue-500/20 dark:border-neutral-800 dark:bg-neutral-900 dark:focus-within:border-blue-400">
+                    <textarea
+                      data-testid="project-overview-composer"
+                      className="w-full resize-none bg-transparent text-xs leading-relaxed text-neutral-900 placeholder:text-neutral-400 outline-none disabled:cursor-not-allowed disabled:opacity-50 dark:text-neutral-100 dark:placeholder:text-neutral-500"
+                      rows={2}
+                      value={overviewDraft}
+                      disabled={isCreatingOverviewConv}
+                      placeholder="问点什么，开始一段新会话…"
+                      onChange={(e) => setOverviewDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          void handleOverviewComposerSend();
+                        }
+                      }}
+                    />
+                    <div className="flex items-center justify-between pt-2">
+                      <span className="text-[10px] text-neutral-400 dark:text-neutral-500">
+                        Enter 发送 · Shift+Enter 换行
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="project-overview-send-btn"
+                        disabled={!overviewDraft.trim() || isCreatingOverviewConv}
+                        onClick={() => void handleOverviewComposerSend()}
+                        className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500"
+                      >
+                        <span>{isCreatingOverviewConv ? '创建中…' : '发送'}</span>
+                      </button>
+                    </div>
+                  </div>
+                  {overviewComposerError && (
+                    <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">
+                      {overviewComposerError}
+                    </p>
                   )}
                 </div>
               </div>
@@ -1896,17 +2143,22 @@ export function Workspace() {
               {/* Context Pills Bar */}
               <div className="flex flex-wrap items-center gap-1.5" data-testid="conversation-context-pills">
                 <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
-                  知识项目范围:
+                  知识范围
                 </span>
                 {scopedProjectNames.length > 0 ? (
-                  scopedProjectNames.map((name, idx) => (
-                    <ContextPill
-                      key={idx}
-                      label={name}
-                      tone="primary"
-                      icon={<FolderIcon className="h-3 w-3" />}
-                    />
-                  ))
+                  <>
+                    {scopedProjectNames.map((name, idx) => (
+                      <ContextPill
+                        key={idx}
+                        label={name}
+                        tone="primary"
+                        icon={<FolderIcon className="h-3 w-3" />}
+                      />
+                    ))}
+                    <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                      整个项目的来源都在检索范围内
+                    </span>
+                  </>
                 ) : (
                   <span className="text-xs text-amber-600 dark:text-amber-400">
                     未关联知识项目（对话已停用）

@@ -32,7 +32,10 @@ describe('TreeNode', () => {
     });
 
     const p1Btn = parentWithCount.root.findByProps({ 'data-testid': 'p1' });
-    expect(p1Btn.findByProps({ children: 5 })).toBeDefined();
+    const badgeSpan = p1Btn.findByProps({ children: 5 });
+    expect(badgeSpan).toBeDefined();
+    expect(badgeSpan.props.className).toContain('py-0.5');
+    expect(badgeSpan.props.className).not.toContain('py-0.2');
 
     const p0Btn = parentZeroBadge(parentWithZero);
     expect(p0Btn.findByProps({ children: 0 })).toBeDefined();

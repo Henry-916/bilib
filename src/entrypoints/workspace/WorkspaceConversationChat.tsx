@@ -12,15 +12,26 @@ export interface WorkspaceConversationChatProps {
 export function WorkspaceConversationChat({ conversation, chat }: WorkspaceConversationChatProps) {
   const [draft, setDraft] = useState('');
   const bottomRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
 
   const isScoped = Array.isArray(conversation.projectIds) && conversation.projectIds.length > 0;
   const isRestorationActive = chat.restoring || Boolean(chat.restorationError);
   const isInputDisabled = !isScoped || chat.streaming || isRestorationActive;
   const isSendDisabled = !isScoped || !draft.trim() || isRestorationActive;
 
-  // Auto-scroll to bottom on new entries
+  const handleScroll = () => {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    isNearBottomRef.current = distanceToBottom <= 80;
+  };
+
+  // Auto-scroll to bottom on new entries when user is near bottom
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (isNearBottomRef.current) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
   }, [chat.entries]);
 
   const handleSend = () => {
@@ -44,7 +55,9 @@ export function WorkspaceConversationChat({ conversation, chat }: WorkspaceConve
     >
       {/* Chat Messages List */}
       <div
-        className="flex-1 min-h-0 space-y-3 overflow-y-auto p-4"
+        ref={messagesContainerRef}
+        onScroll={handleScroll}
+        className="flex-1 min-h-0 space-y-3 overflow-y-auto p-4 justify-start"
         data-testid="workspace-chat-messages"
       >
         {/* Distinct recovery state on history restoration failure */}
