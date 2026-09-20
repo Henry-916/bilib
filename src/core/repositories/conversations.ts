@@ -347,6 +347,59 @@ export async function listMessages(conversationId: string): Promise<Conversation
 }
 
 /**
+ * Narrow projection of message content for workspace search.
+ * Fetches only the text `content` of messages belonging to the specified
+ * conversation IDs, in a single readonly transaction on STORES.messages.
+ * This avoids loading full message entities (reasoning, tools, references)
+ * and keeps memory usage strictly bounded to the requested conversations.
+ */
+export async function getConversationMessageTexts(
+  conversationIds: readonly string[],
+): Promise<Map<string, string[]>> {
+  const result = new Map<string, string[]>();
+  const ids = [...new Set(conversationIds.filter((id) => typeof id === 'string' && id.length > 0))];
+  if (ids.length === 0) return result;
+
+  for (const id of ids) {
+    result.set(id, []);
+  }
+
+  return dbTransaction<Map<string, string[]>>(
+    STORES.messages,
+    'readonly',
+    (transaction, complete, fail) => {
+      const index = transaction.objectStore(STORES.messages).index('by_conversationId');
+      let remaining = ids.length;
+      let failed = false;
+
+      for (const id of ids) {
+        const request = index.getAll(id);
+        request.onsuccess = () => {
+          if (failed) return;
+          const rows = (request.result as Array<{ content?: unknown }>) ?? [];
+          const texts: string[] = [];
+          for (const row of rows) {
+            if (row && typeof row.content === 'string' && row.content.trim().length > 0) {
+              texts.push(row.content);
+            }
+          }
+          result.set(id, texts);
+          remaining -= 1;
+          if (remaining === 0) {
+            complete(result);
+          }
+        };
+        request.onerror = () => {
+          if (failed) return;
+          failed = true;
+          fail(request.error ?? new Error('Unable to read conversation message texts'));
+        };
+      }
+    },
+  );
+}
+
+/**
  * Persist a single message and bump its conversation, in one transaction so a
  * concurrently deleted conversation can never pass a separate preflight. The
  * optional `signal` is a *transaction guard* — analogous to the

@@ -10,6 +10,7 @@ import {
   saveMessage,
   saveSummaryTurn,
   listMessages,
+  getConversationMessageTexts,
   updateMessage,
   getConversationStats,
   normalizeConversationProjectIds,
@@ -710,6 +711,52 @@ describe('IndexedDB repositories', () => {
       expect(await listMessages(stale.id)).toEqual([]);
       const stored = await dbGet<{ updatedAt?: number }>(STORES.conversations, stale.id);
       expect(stored?.updatedAt).toBe(1);
+    });
+
+    it('projects only message content for requested conversation IDs', async () => {
+      expect(await getConversationMessageTexts([])).toEqual(new Map());
+
+      const c1 = await createConversation({ title: '会话 1' });
+      const c2 = await createConversation({ title: '会话 2' });
+      const c3 = await createConversation({ title: '会话 3' });
+
+      await saveMessage({
+        id: 'msg-proj-1',
+        conversationId: c1.id,
+        turnId: 't1',
+        role: 'user',
+        content: '第一条消息内容',
+        status: 'complete',
+        createdAt: 10,
+      });
+      await saveMessage({
+        id: 'msg-proj-2',
+        conversationId: c1.id,
+        turnId: 't2',
+        role: 'assistant',
+        content: '第二条回复内容',
+        status: 'complete',
+        createdAt: 20,
+      });
+      await saveMessage({
+        id: 'msg-proj-3',
+        conversationId: c2.id,
+        turnId: 't3',
+        role: 'user',
+        content: '会话2的内容',
+        status: 'complete',
+        createdAt: 30,
+      });
+
+      const map = await getConversationMessageTexts([c1.id, c2.id, c3.id, 'non-existent-id']);
+      expect(map.get(c1.id)).toEqual(['第一条消息内容', '第二条回复内容']);
+      expect(map.get(c2.id)).toEqual(['会话2的内容']);
+      expect(map.get(c3.id)).toEqual([]);
+      expect(map.get('non-existent-id')).toEqual([]);
+
+      // Deduplication of requested IDs works cleanly
+      const dedupMap = await getConversationMessageTexts([c1.id, c1.id]);
+      expect(dedupMap.get(c1.id)).toEqual(['第一条消息内容', '第二条回复内容']);
     });
   });
 
