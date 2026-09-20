@@ -187,7 +187,7 @@ describe('Workspace Project Knowledge & Sources in ContextRail (Phase 2)', () =>
     expect(checkboxes).toHaveLength(0);
   });
 
-  it('clicking a source row enters Reading mode and preserves both source links', async () => {
+  it('clicking a source row enters source detail in ContextRail and preserves open-in-site links', async () => {
     const renderer = await mount();
     await selectProject(renderer, 'p-a');
 
@@ -199,7 +199,7 @@ describe('Workspace Project Knowledge & Sources in ContextRail (Phase 2)', () =>
       srcRow.props.onClick();
     });
 
-    const openLink = byTestId(renderer.root, `reading-open-source-${srcA.id}`);
+    const openLink = byTestId(renderer.root, 'detail-open-in-site');
     expect(openLink.props.href).toBe(srcA.url);
   });
 

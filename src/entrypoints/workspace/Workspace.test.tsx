@@ -676,43 +676,8 @@ describe('Workspace Entrypoint Component', () => {
   });
 
   /* ------------------------------------------------ P5B: Multi Project Scope Update */
-
-  it('multi project scope update: rail updates scope to multiple projects and UI reflects them', async () => {
-    let renderer!: ReactTestRenderer;
-    await act(async () => {
-      renderer = create(<Workspace />);
-    });
-
-    // Select C1
-    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
-    await act(async () => {
-      c1Btn.props.onClick();
-    });
-
-    // In ContextRail, find checkbox to join '大语言模型实战' (p-2)
-    const p2Checkbox = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' });
-    expect(p2Checkbox).toBeDefined();
-    expect(p2Checkbox.props.checked).toBe(false);
-
-    // Click to add p-2 to scope
-    await act(async () => {
-      p2Checkbox.props.onChange({ target: { checked: true } });
-    });
-
-    // Verify UPDATE_CONVERSATION was called with exact patch projectIds: ['p-1', 'p-2']
-    expect(sendMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'UPDATE_CONVERSATION',
-        conversationId: 'c-1',
-        patch: { projectIds: ['p-1', 'p-2'] },
-      }),
-    );
-
-    // Assert conversation detail reflects both project associations
-    const detail = renderer.root.findByProps({ 'data-testid': 'conversation-detail' });
-    expect(detail.findAll((n) => n.children.includes('全栈架构演进')).length).toBeGreaterThan(0);
-    expect(detail.findAll((n) => n.children.includes('大语言模型实战')).length).toBeGreaterThan(0);
-  });
+  // Note: Scope editing checkboxes were intentionally removed in Phase 3 (docs/ia-v2.md §3.4 / tech plan §3.2)
+  // Scope row in middle pane is pure display (D8). Scope modification tests deprecated.
 
   /* ------------------------------------------------ Review Requirement 3a: Switch Conversation with Real TurnId */
 
@@ -847,7 +812,7 @@ describe('Workspace Entrypoint Component', () => {
 
   /* ------------------------------------------------ Review Requirement 3b: turn-revoked code-specific error */
 
-  it('scope modification during stream: emits turn-revoked code-specific error, stops streaming, preserves prior bubbles and rejects late delta', async () => {
+  it('stream handling: emits turn-revoked code-specific error, stops streaming, preserves prior bubbles and rejects late delta', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<Workspace />);
@@ -886,47 +851,7 @@ describe('Workspace Entrypoint Component', () => {
       });
     });
 
-    // While streaming, verify scope checkbox constraints in ContextRail
-    const p1Checkbox = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-1' });
-    expect(p1Checkbox).toBeDefined();
-    expect(p1Checkbox.props.checked).toBe(true);
-    // Already-checked project is disabled during streaming
-    expect(p1Checkbox.props.disabled).toBe(true);
-    // Exact Chinese tooltip requirement
-    expect(p1Checkbox.props.title).toBe('回答生成中，无法移除知识范围');
-
-    // Attempting to uncheck is blocked
-    sendMock.mockClear();
-    await act(async () => {
-      p1Checkbox.props.onChange({ target: { checked: false }, preventDefault: vi.fn() });
-    });
-    expect(sendMock).not.toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'UPDATE_CONVERSATION',
-      }),
-    );
-
-    // Unchecked project p-2 can still be checked during streaming to expand scope
-    const p2Checkbox = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' });
-    expect(p2Checkbox).toBeDefined();
-    expect(p2Checkbox.props.checked).toBe(false);
-    expect(p2Checkbox.props.disabled).toBe(false);
-
-    // Invoke unchecked project checkbox
-    await act(async () => {
-      p2Checkbox.props.onChange({ target: { checked: true } });
-    });
-
-    // Assert exact additive UPDATE_CONVERSATION payload (scope enlargement)
-    expect(sendMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'UPDATE_CONVERSATION',
-        conversationId: 'c-1',
-        patch: { projectIds: ['p-1', 'p-2'] },
-      }),
-    );
-
-    // Assert stream remains active and unrevoked
+    // Stream remains active
     expect(renderer.root.findAllByProps({ 'data-testid': 'chat-stop-btn' }).length).toBe(1);
 
     // Stream can continue receiving deltas
@@ -984,104 +909,8 @@ describe('Workspace Entrypoint Component', () => {
   });
 
   /* ------------------------------------------------ Review Requirement 3c: Scope Update Failures & Switch Race */
-
-  it('scope update failure: UPDATE_CONVERSATION returning null/rejecting leaves scope unchanged and shows rail error', async () => {
-    sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
-      if (message.type === 'GET_SETTINGS') return { theme: 'light' };
-      if (message.type === 'GET_PROJECTS') return mockProjects;
-      if (message.type === 'GET_CONVERSATIONS') return mockConversations;
-      if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
-      if (message.type === 'UPDATE_CONVERSATION') {
-        throw new Error('网络更新失败');
-      }
-      return null;
-    });
-
-    let renderer!: ReactTestRenderer;
-    await act(async () => {
-      renderer = create(<Workspace />);
-    });
-
-    // Select C1 (scope is ['p-1'])
-    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
-    await act(async () => {
-      c1Btn.props.onClick();
-    });
-
-    // In ContextRail, find checkbox for p-2
-    const p2Checkbox = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' });
-    expect(p2Checkbox).toBeDefined();
-
-    // Click to add p-2
-    await act(async () => {
-      p2Checkbox.props.onChange({ target: { checked: true } });
-    });
-
-    // Rail displays error
-    expect(renderer.root.findAll((n) => n.children?.includes('网络更新失败')).length).toBeGreaterThan(0);
-
-    // Detail scope remains unchanged: only p-1 is associated
-    const detail = renderer.root.findByProps({ 'data-testid': 'conversation-detail' });
-    expect(detail.findAll((n) => n.children.includes('全栈架构演进')).length).toBeGreaterThan(0);
-    expect(detail.findAll((n) => n.children.includes('大语言模型实战')).length).toBe(0);
-  });
-
-  it('pending scope update then conversation switch: stale completion does not alter C2 rail or detail', async () => {
-    const updateDeferred = deferred<Conversation | null>();
-
-    sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
-      if (message.type === 'GET_SETTINGS') return { theme: 'light' };
-      if (message.type === 'GET_PROJECTS') return mockProjects;
-      if (message.type === 'GET_CONVERSATIONS') return mockConversations;
-      if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
-      if (message.type === 'UPDATE_CONVERSATION') {
-        return updateDeferred.promise;
-      }
-      return null;
-    });
-
-    let renderer!: ReactTestRenderer;
-    await act(async () => {
-      renderer = create(<Workspace />);
-    });
-
-    // 1. Select C1
-    const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
-    await act(async () => {
-      c1Btn.props.onClick();
-    });
-
-    // Start scope mutation on C1 (now pending on updateDeferred)
-    const p2Checkbox = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' });
-    await act(async () => {
-      p2Checkbox.props.onChange({ target: { checked: true } });
-    });
-
-    // 2. While update is in-flight, switch conversation to C2
-    const c2Btn = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-2' });
-    await act(async () => {
-      c2Btn.props.onClick();
-    });
-
-    // 3. Now resolve C1's pending update promise
-    await act(async () => {
-      updateDeferred.resolve({
-        id: 'c-1',
-        title: '架构设计讨论',
-        scope: 'global',
-        video: null,
-        videoKey: null,
-        projectIds: ['p-1', 'p-2'],
-        status: 'active',
-        createdAt: 30000,
-        updatedAt: 40000,
-      });
-    });
-
-    // Assert C2 detail does NOT have p-2 added to its scope
-    const detail = renderer.root.findByProps({ 'data-testid': 'conversation-detail' });
-    expect(detail.findAll((n) => n.children.includes('大语言模型实战')).length).toBe(0);
-  });
+  // Note: Scope editing checkboxes were intentionally removed in Phase 3 (docs/ia-v2.md §3.4 / tech plan §3.2)
+  // Scope update mutation tests via rail checkboxes deprecated.
 
   /* ------------------------------------------------ Review Requirement 3e: Atomic Create Refresh-Missing Case */
 
@@ -1906,12 +1735,12 @@ describe('Workspace Entrypoint Component', () => {
       });
       expect(renderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
 
-      // Source route (Phase 3 renders Reading mode when valid, or project draft when stale)
+      // Source route (Phase 3 keeps middle chat and shows source detail in right rail)
       window.location.hash = `#/p/p-1/s/${encodeURIComponent('source:video:youtube:vid-1')}`;
       await act(async () => {
         renderer = create(<Workspace />);
       });
-      expect(renderer.root.findAllByProps({ 'data-testid': 'reading-mode-root' }).length).toBe(1);
+      expect(renderer.root.findAllByProps({ 'data-testid': 'reading-chat-pane' }).length).toBe(1);
 
       // Stale source route falls back safely to project draft #/p/p-1
       window.location.hash = '#/p/p-1/s/s-nonexistent';
@@ -2349,17 +2178,14 @@ describe('Workspace Entrypoint Component', () => {
         renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' }).props.onClick();
       });
 
-      // Click on source in P1 to enter reading mode
+      // Click on source in P1 to enter source route
       const s1 = renderer.root.findByProps({ 'data-testid': 'source-item-source:video:youtube:vid-1' });
       await act(async () => {
         s1.props.onClick();
       });
-      // In reading mode, right rail auto-collapses; manually expand to inspect the source list in rail
-      await act(async () => {
-        renderer.root.findByProps({ 'data-testid': 'expand-context-rail-btn' }).props.onClick();
-      });
-      const s1Expanded = renderer.root.findByProps({ 'data-testid': 'source-item-source:video:youtube:vid-1' });
-      expect(s1Expanded.props.className).toContain('border-blue-400');
+      // Right rail shows source detail
+      const detailSiteLink = renderer.root.findByProps({ 'data-testid': 'detail-open-in-site' });
+      expect(detailSiteLink).toBeDefined();
 
       // Switch to P2
       await act(async () => {
@@ -2371,158 +2197,6 @@ describe('Workspace Entrypoint Component', () => {
       for (const s of p2Sources) {
         expect(s.props.className).not.toContain('border-blue-400');
       }
-    });
-
-    it('duplicate same-conversation scope click while in-flight is blocked and does not bump operation token or trigger second update', async () => {
-      const updateDeferred = deferred<Conversation>();
-      sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
-        if (message.type === 'GET_SETTINGS') return { theme: 'light' };
-        if (message.type === 'GET_PROJECTS') return mockProjects;
-        if (message.type === 'GET_CONVERSATIONS') return mockConversations;
-        if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
-        if (message.type === 'UPDATE_CONVERSATION') {
-          return updateDeferred.promise;
-        }
-        return null;
-      });
-
-      let renderer!: ReactTestRenderer;
-      await act(async () => {
-        renderer = create(<Workspace />);
-      });
-
-      await act(async () => {
-        renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!.props.onClick();
-      });
-
-      const p2Checkbox = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' });
-
-      // First click dispatches
-      await act(async () => {
-        p2Checkbox.props.onChange({ target: { checked: true } });
-      });
-
-      const updateCallsBefore = sendMock.mock.calls.filter(([m]) => m.type === 'UPDATE_CONVERSATION');
-      expect(updateCallsBefore.length).toBe(1);
-
-      // Second duplicate click while still in-flight is ignored
-      await act(async () => {
-        p2Checkbox.props.onChange({ target: { checked: true } });
-      });
-
-      const updateCallsAfter = sendMock.mock.calls.filter(([m]) => m.type === 'UPDATE_CONVERSATION');
-      expect(updateCallsAfter.length).toBe(1);
-
-      // Resolve update successfully
-      await act(async () => {
-        updateDeferred.resolve({
-          ...mockConversations[0]!,
-          projectIds: ['p-1', 'p-2'],
-        });
-      });
-
-      const detail = renderer.root.findByProps({ 'data-testid': 'conversation-detail' });
-      expect(detail.findAll((n) => n.children.includes('大语言模型实战')).length).toBeGreaterThan(0);
-    });
-
-    it('switch conversation from A to B allows B to mutate immediately while A is pending; late A completion is safely inert', async () => {
-      const aDeferred = deferred<Conversation | null>();
-      const bDeferred = deferred<Conversation | null>();
-
-      sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
-        if (message.type === 'GET_SETTINGS') return { theme: 'light' };
-        if (message.type === 'GET_PROJECTS') return mockProjects;
-        if (message.type === 'GET_CONVERSATIONS') return mockConversations;
-        if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
-        if (message.type === 'UPDATE_CONVERSATION') {
-          if (message.conversationId === 'c-1') return aDeferred.promise;
-          if (message.conversationId === 'c-2') return bDeferred.promise;
-        }
-        return null;
-      });
-
-      let renderer!: ReactTestRenderer;
-      await act(async () => {
-        renderer = create(<Workspace />);
-      });
-
-      // 1. Select C1 and start mutation (held by aDeferred)
-      await act(async () => {
-        renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!.props.onClick();
-      });
-
-      await act(async () => {
-        renderer.root
-          .findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' })
-          .props.onChange({ target: { checked: true } });
-      });
-
-      // 2. Switch to C2 immediately
-      await act(async () => {
-        renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-2' }).props.onClick();
-      });
-
-      // 3. C2 can mutate immediately despite A being unresolved!
-      await act(async () => {
-        renderer.root
-          .findByProps({ 'data-testid': 'context-rail-project-checkbox-p-1' })
-          .props.onChange({ target: { checked: true } });
-      });
-
-      const updateCalls = sendMock.mock.calls.filter(([m]) => m.type === 'UPDATE_CONVERSATION');
-      expect(updateCalls.some(([m]) => m.conversationId === 'c-2')).toBe(true);
-
-      // 4. Resolve A with failure or late result
-      await act(async () => {
-        aDeferred.reject(new Error('A failed late'));
-      });
-
-      // Late A rejection must be safely inert and NOT show on C2!
-      expect(renderer.root.findAllByProps({ 'data-testid': 'scope-action-error' })).toHaveLength(0);
-
-      // 5. Resolve B successfully
-      await act(async () => {
-        bDeferred.resolve({
-          ...mockConversations[1]!,
-          projectIds: ['p-2', 'p-1'],
-        });
-      });
-
-      const detail = renderer.root.findByProps({ 'data-testid': 'conversation-detail' });
-      expect(detail.findAll((n) => n.children.includes('全栈架构演进')).length).toBeGreaterThan(0);
-    });
-
-    it('scope update returns null: displays scopeActionError alert rather than silently succeeding', async () => {
-      sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
-        if (message.type === 'GET_SETTINGS') return { theme: 'light' };
-        if (message.type === 'GET_PROJECTS') return mockProjects;
-        if (message.type === 'GET_CONVERSATIONS') return mockConversations;
-        if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
-        if (message.type === 'UPDATE_CONVERSATION') {
-          // Backend returns null/failure without throwing
-          return null;
-        }
-        return null;
-      });
-
-      let renderer!: ReactTestRenderer;
-      await act(async () => {
-        renderer = create(<Workspace />);
-      });
-
-      await act(async () => {
-        renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!.props.onClick();
-      });
-
-      const p2Checkbox = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' });
-      await act(async () => {
-        p2Checkbox.props.onChange({ target: { checked: true } });
-      });
-
-      // Must display scopeActionError alert rather than silently succeeding!
-      const alert = renderer.root.findByProps({ 'data-testid': 'scope-action-error' });
-      expect(alert).toBeDefined();
-      expect(alert.findByType('span').children).toContain('更新知识范围失败，未返回有效会话记录');
     });
   });
 });

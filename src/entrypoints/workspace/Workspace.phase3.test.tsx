@@ -348,10 +348,10 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
     });
   });
 
-  /* ------------------------------------------------ 3. F2 Reading Mode */
+  /* ------------------------------------------------ 3. F2 Source Route & Detail Rail */
 
-  describe('F2 Reading Mode', () => {
-    it('clicking a ContextRail Source navigates to #/p/{projectId}/s/{sourceId} and renders Reading mode split view', async () => {
+  describe('F2 Source Route & Detail Rail (Phase 3)', () => {
+    it('clicking a ContextRail Source navigates to #/p/{projectId}/s/{sourceId} and keeps middle chat while rendering source detail in right rail', async () => {
       window.location.hash = '#/p/p-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
@@ -364,65 +364,13 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       });
 
       expect(window.location.hash).toBe('#/p/p-1/s/src-1');
-      expect(allByTestId(renderer.root, 'reading-mode-root').length).toBe(1);
-      expect(allByTestId(renderer.root, 'reading-area').length).toBe(1);
+      // Middle pane is chat pane
       expect(allByTestId(renderer.root, 'reading-chat-pane').length).toBe(1);
-      expect(allByTestId(renderer.root, 'reading-open-source-src-1').length).toBe(1);
+      // Detail view in right rail with detail-open-in-site
+      expect(allByTestId(renderer.root, 'detail-open-in-site').length).toBe(1);
     });
 
-    it('renders Reading tabs with exact labels [逐字稿] and [知识切片], switching between them', async () => {
-      window.location.hash = '#/p/p-1/s/src-1';
-      let renderer!: ReactTestRenderer;
-      await act(async () => {
-        renderer = create(<Workspace />);
-      });
-
-      const transcriptTab = renderer.root.findByProps({ 'data-testid': 'reading-tab-transcript' });
-      const knowledgeTab = renderer.root.findByProps({ 'data-testid': 'reading-tab-knowledge' });
-
-      expect(transcriptTab.children).toContain('逐字稿');
-      expect(knowledgeTab.children).toContain('知识切片');
-
-      // Default active tab is transcript
-      expect(allByTestId(renderer.root, 'reading-transcript-panel').length).toBe(1);
-      expect(allByTestId(renderer.root, 'reading-knowledge-panel').length).toBe(0);
-
-      // Switch to knowledge tab
-      await act(async () => {
-        knowledgeTab.props.onClick();
-      });
-      expect(allByTestId(renderer.root, 'reading-transcript-panel').length).toBe(0);
-      expect(allByTestId(renderer.root, 'reading-knowledge-panel').length).toBe(1);
-      expect(allByTestId(renderer.root, 'project-knowledge-explorer').length).toBe(1);
-    });
-
-    it('each active tab panel has exactly one overflow-y-auto scroll container', async () => {
-      window.location.hash = '#/p/p-1/s/src-1';
-      let renderer!: ReactTestRenderer;
-      await act(async () => {
-        renderer = create(<Workspace />);
-      });
-
-      // 1. Transcript tab panel has overflow-y-auto
-      const transcriptPanel = renderer.root.findByProps({ 'data-testid': 'reading-transcript-panel' });
-      expect(transcriptPanel.props.className).toContain('overflow-y-auto');
-
-      // 2. Switch to knowledge tab
-      const knowledgeTab = renderer.root.findByProps({ 'data-testid': 'reading-tab-knowledge' });
-      await act(async () => {
-        knowledgeTab.props.onClick();
-      });
-      const knowledgePanel = renderer.root.findByProps({ 'data-testid': 'reading-knowledge-panel' });
-      expect(knowledgePanel.props.className).toContain('overflow-y-auto');
-
-      // Embedded explorer lists must NOT create nested scroll containers
-      const explorerLists = renderer.root.findAll((n) => n.props['data-testid'] === 'source-knowledge-chunks' || n.props['data-testid'] === 'knowledge-search-results');
-      for (const el of explorerLists) {
-        expect(el.props.className).not.toContain('overflow-y-auto');
-      }
-    });
-
-    it('loads transcript from loadTranscriptFromDB on valid video source and renders cues', async () => {
+    it('source detail in ContextRail renders transcript cues loaded from loadTranscriptFromDB', async () => {
       vi.mocked(loadTranscriptFromDB).mockResolvedValueOnce({
         tid: 'youtube',
         vid: 'v1',
@@ -444,8 +392,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       expect(allByTestId(renderer.root, 'reading-transcript-cues').length).toBe(1);
       const cue0 = renderer.root.findByProps({ 'data-testid': 'reading-transcript-cue-0' });
       expect(cue0.props.children).toBeDefined();
-      const textNode = cue0.findByType('p');
-      expect(textNode.children).toContain('第一句字幕内容');
+      expect(cue0.props.href).toBeDefined();
     });
 
     it('hardens transcript identity: rejects mismatched transcript with error alert and renders no cues', async () => {
@@ -518,10 +465,11 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
     });
   });
 
-  /* ------------------------------------------------ 4. F3 Responsive & Storage Memory */
+  /* ------------------------------------------------ 4. F3 Responsive Collapse & Manual Storage Override */
 
-  describe('F3 Responsive Collapse & Manual Storage Override', () => {
-    it('auto-collapses right rail in reading mode', async () => {
+  describe('F3 Responsive Collapse & Manual Override (Phase 3)', () => {
+    it('right rail does NOT auto-collapse in source route or under viewport < 1280px', async () => {
+      (window as unknown as { innerWidth: number }).innerWidth = 1200;
       window.location.hash = '#/p/p-1/s/src-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
@@ -529,11 +477,12 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       });
 
       const rail = renderer.root.findByProps({ 'data-testid': 'context-rail' });
-      expect(rail.props['data-collapsed']).toBe('true');
-      expect(allByTestId(renderer.root, 'context-rail-collapsed').length).toBe(1);
+      expect(rail.props['data-collapsed']).toBeUndefined();
+      expect(allByTestId(renderer.root, 'context-rail-collapsed').length).toBe(0);
+      expect(rail.props.className).toContain('w-80');
     });
 
-    it('preserves context pills visibility when right rail is collapsed', async () => {
+    it('preserves context pills visibility in middle pane', async () => {
       window.location.hash = '#/p/p-1/s/src-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
@@ -544,30 +493,22 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       expect(pills).toBeDefined();
     });
 
-    it('auto-collapses right rail under viewport < 1280px without writing chrome.storage.local', async () => {
-      (window as unknown as { innerWidth: number }).innerWidth = 1200;
+    it('manual right rail collapse and expand remains in memory and does not write storage', async () => {
       window.location.hash = '#/p/p-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
         renderer = create(<Workspace />);
       });
 
-      const rail = renderer.root.findByProps({ 'data-testid': 'context-rail' });
-      expect(rail.props['data-collapsed']).toBe('true');
-
-      // Automatic derivation must NEVER write storage
-      expect(chrome.storage.local.set).not.toHaveBeenCalled();
-    });
-
-    it('manual expand while narrow sets explicit override to chrome.storage.local and resists subsequent resize events within narrow context', async () => {
-      (window as unknown as { innerWidth: number }).innerWidth = 1200;
-      window.location.hash = '#/p/p-1';
-      let renderer!: ReactTestRenderer;
+      const collapseBtn = renderer.root.findByProps({ 'data-testid': 'collapse-context-rail-btn' });
       await act(async () => {
-        renderer = create(<Workspace />);
+        collapseBtn.props.onClick();
       });
 
+      // Now collapsed
       expect(renderer.root.findByProps({ 'data-testid': 'context-rail' }).props['data-collapsed']).toBe('true');
+      // Must NOT write storage
+      expect(chrome.storage.local.set).not.toHaveBeenCalled();
 
       // Click expand button on collapsed rail
       const expandBtn = renderer.root.findByProps({ 'data-testid': 'expand-context-rail-btn' });
@@ -575,168 +516,9 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
         expandBtn.props.onClick();
       });
 
-      // Writes standalone storage key
-      expect(chrome.storage.local.set).toHaveBeenCalledWith({ 'ui.workspace.rightRail': 'expanded' });
-
-      // Rail is now expanded (w-80)
       const expandedRail = renderer.root.findByProps({ 'data-testid': 'context-rail' });
+      expect(expandedRail.props['data-collapsed']).toBeUndefined();
       expect(expandedRail.props.className).toContain('w-80');
-
-      // Simulate a window resize event that is still narrow (< 1280px)
-      (window as unknown as { innerWidth: number }).innerWidth = 1100;
-      await act(async () => {
-        for (const listener of resizeListeners) listener();
-      });
-
-      // Does NOT re-collapse due to explicit expanded override within the same auto context!
-      const railAfterResize = renderer.root.findByProps({ 'data-testid': 'context-rail' });
-      expect(railAfterResize.props.className).toContain('w-80');
-    });
-
-    it('invalidates manual expanded override when auto-context changes (narrow -> wide -> narrow)', async () => {
-      (window as unknown as { innerWidth: number }).innerWidth = 1200;
-      window.location.hash = '#/p/p-1';
-      let renderer!: ReactTestRenderer;
-      await act(async () => {
-        renderer = create(<Workspace />);
-      });
-
-      // Expand while narrow
-      await act(async () => {
-        renderer.root.findByProps({ 'data-testid': 'expand-context-rail-btn' }).props.onClick();
-      });
-      expect(renderer.root.findByProps({ 'data-testid': 'context-rail' }).props.className).toContain('w-80');
-
-      // Viewport widens to 1440px (narrow -> wide transition)
-      (window as unknown as { innerWidth: number }).innerWidth = 1440;
-      await act(async () => {
-        for (const listener of resizeListeners) listener();
-      });
-
-      // Viewport narrows back to 1100px (wide -> narrow transition)
-      (window as unknown as { innerWidth: number }).innerWidth = 1100;
-      await act(async () => {
-        for (const listener of resizeListeners) listener();
-      });
-
-      // Since auto-context changed, manual expanded override was invalidated and right rail collapses again!
-      expect(renderer.root.findByProps({ 'data-testid': 'context-rail' }).props['data-collapsed']).toBe('true');
-    });
-
-    it('invalidates manual expanded override when leaving and re-entering reading mode', async () => {
-      window.location.hash = '#/p/p-1/s/src-1';
-      let renderer!: ReactTestRenderer;
-      await act(async () => {
-        renderer = create(<Workspace />);
-      });
-
-      // Auto-collapsed in reading mode
-      expect(renderer.root.findByProps({ 'data-testid': 'context-rail' }).props['data-collapsed']).toBe('true');
-
-      // Manually expand in reading mode
-      await act(async () => {
-        renderer.root.findByProps({ 'data-testid': 'expand-context-rail-btn' }).props.onClick();
-      });
-      expect(renderer.root.findByProps({ 'data-testid': 'context-rail' }).props.className).toContain('w-80');
-
-      // Leave reading mode to project draft
-      await act(async () => {
-        renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' }).props.onClick();
-      });
-
-      // Re-enter reading mode
-      await act(async () => {
-        renderer.root.findByProps({ 'data-testid': 'source-item-src-1' }).props.onClick();
-      });
-
-      // Override was invalidated on auto-context change -> auto-collapses again!
-      expect(renderer.root.findByProps({ 'data-testid': 'context-rail' }).props['data-collapsed']).toBe('true');
-    });
-
-    it('proves after expanding, crossing auto context, and remounting, stale expanded storage cannot defeat auto-collapse', async () => {
-      (window as unknown as { innerWidth: number }).innerWidth = 1200;
-      window.location.hash = '#/p/p-1';
-      let renderer!: ReactTestRenderer;
-      await act(async () => {
-        renderer = create(<Workspace />);
-      });
-
-      // 1. Initial state: auto-collapsed under narrow viewport
-      expect(renderer.root.findByProps({ 'data-testid': 'context-rail' }).props['data-collapsed']).toBe('true');
-
-      // 2. Expand while narrow writes standalone key ui.workspace.rightRail
-      await act(async () => {
-        renderer.root.findByProps({ 'data-testid': 'expand-context-rail-btn' }).props.onClick();
-      });
-      expect(renderer.root.findByProps({ 'data-testid': 'context-rail' }).props.className).toContain('w-80');
-      expect(storageData['ui.workspace.rightRail']).toBe('expanded');
-
-      // 3. Cross auto context (narrow -> wide)
-      (window as unknown as { innerWidth: number }).innerWidth = 1440;
-      await act(async () => {
-        for (const listener of resizeListeners) listener();
-      });
-
-      // Override invalidated in React state and cleared from storage
-      expect(storageData['ui.workspace.rightRail']).toBeUndefined();
-      expect(chrome.storage.local.remove).toHaveBeenCalledWith('ui.workspace.rightRail');
-
-      // 4. Return to narrow viewport and remount Workspace (fresh component instance)
-      (window as unknown as { innerWidth: number }).innerWidth = 1100;
-      act(() => {
-        renderer.unmount();
-      });
-
-      let remountedRenderer!: ReactTestRenderer;
-      await act(async () => {
-        remountedRenderer = create(<Workspace />);
-      });
-
-      // 5. Stale expanded storage cannot defeat auto-collapse on remount
-      const rail = remountedRenderer.root.findByProps({ 'data-testid': 'context-rail' });
-      expect(rail.props['data-collapsed']).toBe('true');
-      expect(allByTestId(remountedRenderer.root, 'context-rail-collapsed').length).toBe(1);
-    });
-
-    it('proves after expanding in reading mode, leaving reading mode, and remounting, stale expanded storage cannot defeat auto-collapse', async () => {
-      window.location.hash = '#/p/p-1/s/src-1';
-      let renderer!: ReactTestRenderer;
-      await act(async () => {
-        renderer = create(<Workspace />);
-      });
-
-      // 1. Auto-collapsed in reading mode
-      expect(renderer.root.findByProps({ 'data-testid': 'context-rail' }).props['data-collapsed']).toBe('true');
-
-      // 2. Manually expand in reading mode
-      await act(async () => {
-        renderer.root.findByProps({ 'data-testid': 'expand-context-rail-btn' }).props.onClick();
-      });
-      expect(renderer.root.findByProps({ 'data-testid': 'context-rail' }).props.className).toContain('w-80');
-      expect(storageData['ui.workspace.rightRail']).toBe('expanded');
-
-      // 3. Leave reading mode to project draft (crossing auto context)
-      await act(async () => {
-        renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' }).props.onClick();
-      });
-
-      // Storage cleared on crossing auto context
-      expect(storageData['ui.workspace.rightRail']).toBeUndefined();
-      expect(chrome.storage.local.remove).toHaveBeenCalledWith('ui.workspace.rightRail');
-
-      // 4. Remount into reading mode
-      window.location.hash = '#/p/p-1/s/src-1';
-      act(() => {
-        renderer.unmount();
-      });
-
-      let remountedRenderer!: ReactTestRenderer;
-      await act(async () => {
-        remountedRenderer = create(<Workspace />);
-      });
-
-      // 5. Right rail remains auto-collapsed on remount
-      expect(remountedRenderer.root.findByProps({ 'data-testid': 'context-rail' }).props['data-collapsed']).toBe('true');
     });
 
     it('auto-collapses left navigation under < 1024px with toggle-nav-btn available', async () => {

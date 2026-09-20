@@ -19,8 +19,6 @@ import { loadTranscriptFromDB } from '@/core/repositories/transcripts';
 import { formatTimestamp, type Transcript } from '@/core/transcript';
 import { useProjectKnowledgeStatus } from './useProjectKnowledgeStatus';
 import { useProjectImportJob } from './useProjectImportJob';
-import { useProjectKnowledgeExplorer } from './useProjectKnowledgeExplorer';
-import { ProjectKnowledgeExplorer } from './ProjectKnowledgeExplorer';
 import { WorkspaceConversationChat } from './WorkspaceConversationChat';
 import { ContextRail } from './ContextRail';
 import { Home } from './Home';
@@ -276,20 +274,11 @@ export function Workspace() {
     }
   }, [effectiveProjectId, loadProjectSources]);
 
-  const explorer = useProjectKnowledgeExplorer(effectiveProjectId);
-
   const readingSource = useMemo(() => {
     if (route.type !== 'source') return null;
     return currentSources.find((s) => s.id === route.sourceId) ?? null;
   }, [route, currentSources]);
 
-  useEffect(() => {
-    if (route.type === 'source' && readingSource) {
-      void explorer.openSource(readingSource.id, readingSource.title || '未知来源');
-    }
-  }, [route.type, readingSource?.id, readingSource?.title]);
-
-  const [activeReadingTab, setActiveReadingTab] = useState<'transcript' | 'knowledge'>('transcript');
   const [transcript, setTranscript] = useState<Transcript | null>(null);
   const [transcriptLoading, setTranscriptLoading] = useState(false);
   const [transcriptError, setTranscriptError] = useState<string | null>(null);
@@ -365,107 +354,11 @@ export function Workspace() {
   const [userNavOverride, setUserNavOverride] = useState<'expanded' | 'collapsed' | null>(null);
   const isNavCollapsed = userNavOverride === 'expanded' ? false : (userNavOverride === 'collapsed' ? true : viewportWidth < 1024);
 
-  // Right Rail collapse state: auto under 1280px or reading mode, manual override stored in chrome.storage.local
-  const [userRightRailOverride, setUserRightRailOverride] = useState<'expanded' | 'collapsed' | null>(null);
-  const userRightRailOverrideRef = useRef(userRightRailOverride);
-  userRightRailOverrideRef.current = userRightRailOverride;
-
-  const clearStoredRightRail = useCallback(() => {
-    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
-      if (typeof chrome.storage.local.remove === 'function') {
-        void chrome.storage.local.remove('ui.workspace.rightRail').catch(() => {});
-      } else if (typeof chrome.storage.local.set === 'function') {
-        void chrome.storage.local.set({ 'ui.workspace.rightRail': null }).catch(() => {});
-      }
-    }
-  }, []);
-
-  // Read initial rightRail state from chrome.storage.local and listen to changes
-  useEffect(() => {
-    if (typeof chrome !== 'undefined' && chrome.storage?.local?.get) {
-      void chrome.storage.local
-        .get('ui.workspace.rightRail')
-        .then((res) => {
-          if (!isMountedRef.current) return;
-          const val = res?.['ui.workspace.rightRail'];
-          if (val === 'expanded' || val === true) {
-            setUserRightRailOverride('expanded');
-          } else if (val === 'collapsed' || val === false) {
-            setUserRightRailOverride('collapsed');
-          } else if (val && typeof val === 'object' && 'state' in val) {
-            const state = (val as { state?: unknown }).state;
-            if (state === 'expanded' || state === true) {
-              setUserRightRailOverride('expanded');
-            } else if (state === 'collapsed' || state === false) {
-              setUserRightRailOverride('collapsed');
-            }
-          }
-        })
-        .catch(() => {});
-    }
-
-    const storageArea =
-      typeof chrome !== 'undefined'
-        ? chrome.storage?.local?.onChanged ?? chrome.storage?.onChanged
-        : undefined;
-    if (typeof chrome !== 'undefined' && storageArea?.addListener) {
-      const handleStorage = (changes: Record<string, chrome.storage.StorageChange>, area?: string) => {
-        if (area && area !== 'local') return;
-        if (changes['ui.workspace.rightRail']) {
-          const val = changes['ui.workspace.rightRail'].newValue;
-          if (val === 'expanded' || val === true) {
-            setUserRightRailOverride('expanded');
-          } else if (val === 'collapsed' || val === false) {
-            setUserRightRailOverride('collapsed');
-          } else if (val && typeof val === 'object' && 'state' in val) {
-            const state = (val as { state?: unknown }).state;
-            if (state === 'expanded' || state === true) {
-              setUserRightRailOverride('expanded');
-            } else if (state === 'collapsed' || state === false) {
-              setUserRightRailOverride('collapsed');
-            }
-          } else if (val === null || val === undefined) {
-            setUserRightRailOverride(null);
-          }
-        }
-      };
-      storageArea.addListener(handleStorage);
-      return () => {
-        storageArea.removeListener(handleStorage);
-      };
-    }
-  }, []);
-
-  const isReadingMode = route.type === 'source';
-  const isNarrow = viewportWidth < 1280;
-  const currentAutoContext = `${isNarrow ? 'narrow' : 'wide'}:${isReadingMode ? 'reading' : 'normal'}`;
-  const lastAutoContextRef = useRef(currentAutoContext);
-
-  useEffect(() => {
-    if (lastAutoContextRef.current !== currentAutoContext) {
-      lastAutoContextRef.current = currentAutoContext;
-      // Invalidate manual 'expanded' override when auto context changes so next auto context can collapse again
-      if (userRightRailOverrideRef.current === 'expanded') {
-        clearStoredRightRail();
-      }
-      setUserRightRailOverride((prev) => {
-        return prev === 'expanded' ? null : prev;
-      });
-    }
-  }, [currentAutoContext, clearStoredRightRail]);
-
-  const isRightRailCollapsed = useMemo(() => {
-    if (userRightRailOverride === 'expanded') return false;
-    if (userRightRailOverride === 'collapsed') return true;
-    return viewportWidth < 1280 || isReadingMode;
-  }, [userRightRailOverride, viewportWidth, isReadingMode]);
+  // Right Rail collapse state: manual only, in-memory (no auto-collapse, no storage persistence)
+  const [isRightRailCollapsed, setIsRightRailCollapsed] = useState<boolean>(false);
 
   const handleToggleRightRail = useCallback((collapse: boolean) => {
-    const nextOverride = collapse ? 'collapsed' : 'expanded';
-    setUserRightRailOverride(nextOverride);
-    if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
-      void chrome.storage.local.set({ 'ui.workspace.rightRail': nextOverride }).catch(() => {});
-    }
+    setIsRightRailCollapsed(collapse);
   }, []);
 
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
@@ -1637,194 +1530,62 @@ export function Workspace() {
               currentKnowledge={knowledge}
             />
           ) : route.type === 'source' ? (
-            /* Reading Mode Split Pane (F2) */
-            <div className="flex flex-1 min-h-0 flex-row overflow-hidden" data-testid="reading-mode-root">
-              {/* Left Reading Area */}
-              <div
-                className="flex flex-1 min-h-0 flex-col border-r border-neutral-200/80 overflow-hidden dark:border-neutral-800"
-                data-testid="reading-area"
-              >
-                {/* Header & Tabs */}
-                <div className="flex h-12 shrink-0 items-center justify-between border-b border-neutral-200/80 px-4 dark:border-neutral-800">
-                  <div className="flex items-center gap-1 bg-neutral-100 p-0.5 rounded-lg dark:bg-neutral-800" role="tablist" data-testid="reading-tabs">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={activeReadingTab === 'transcript'}
-                      data-testid="reading-tab-transcript"
-                      onClick={() => setActiveReadingTab('transcript')}
-                      className={`rounded-md px-3 py-1 text-xs font-medium transition-all ${
-                        activeReadingTab === 'transcript'
-                          ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-neutral-100'
-                          : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
-                      }`}
-                    >
-                      逐字稿
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={activeReadingTab === 'knowledge'}
-                      data-testid="reading-tab-knowledge"
-                      onClick={() => setActiveReadingTab('knowledge')}
-                      className={`rounded-md px-3 py-1 text-xs font-medium transition-all ${
-                        activeReadingTab === 'knowledge'
-                          ? 'bg-white text-neutral-900 shadow-xs dark:bg-neutral-700 dark:text-neutral-100'
-                          : 'text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200'
-                      }`}
-                    >
-                      知识切片
-                    </button>
-                  </div>
-                  {readingSource && (
-                    <div className="flex items-center gap-1.5 text-xs text-neutral-500 max-w-[240px]">
-                      <VideoIcon className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate" title={readingSource.title || readingSource.url}>
-                        {readingSource.title || '未知来源'}
-                      </span>
-                      {readingSource.url && (
-                        <a
-                          href={readingSource.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          data-testid={`reading-open-source-${readingSource.id}`}
-                          className="rounded p-1 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
-                          title="在原网站打开"
-                        >
-                          <ExternalLinkIcon className="h-3 w-3" />
-                        </a>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Tab Panels: Exactly one independent overflow-y-auto scroll owner */}
-                {activeReadingTab === 'transcript' ? (
-                  <div
-                    data-testid="reading-transcript-panel"
-                    className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3"
-                  >
-                    <div data-testid="reading-panel-transcript" className="space-y-3">
-                      {loadingSources || transcriptLoading ? (
-                        <div data-testid="reading-transcript-loading" className="flex items-center justify-center gap-2 py-12 text-xs text-neutral-500">
-                          <RefreshIcon className="h-4 w-4 animate-spin" />
-                          <span>正在加载逐字稿…</span>
-                        </div>
-                      ) : transcriptError ? (
-                        <div
-                          role="alert"
-                          data-testid="reading-transcript-error"
-                          className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
-                        >
-                          <p className="font-medium">加载逐字稿失败</p>
-                          <p className="mt-1 break-words">{transcriptError}</p>
-                        </div>
-                      ) : !readingSource?.video ? (
-                        <div
-                          data-testid="reading-transcript-empty"
-                          className="rounded-lg border border-dashed border-neutral-200 p-8 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500"
-                        >
-                          该来源未关联视频信息，暂无逐字稿。
-                        </div>
-                      ) : !transcript || transcript.cues.length === 0 ? (
-                        <div
-                          data-testid="reading-transcript-empty"
-                          className="rounded-lg border border-dashed border-neutral-200 p-8 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500"
-                        >
-                          暂无逐字稿内容。可在侧边栏获取字幕或建立语音识别。
-                        </div>
-                      ) : (
-                        <div data-testid="reading-transcript-content" className="space-y-2">
-                          <div className="flex items-center justify-between pb-2 border-b border-neutral-100 dark:border-neutral-800 text-[11px] text-neutral-400">
-                            <span>共 {transcript.cues.length} 条字幕</span>
-                            <span>语言: {transcript.lang || '原始'}</span>
-                          </div>
-                          <div data-testid="reading-transcript-cues" className="space-y-1.5">
-                            {transcript.cues.map((cue, idx) => (
-                              <div
-                                key={cue.idx ?? idx}
-                                data-testid={`reading-transcript-cue-${cue.idx ?? idx}`}
-                                className="flex items-start gap-3 rounded-md p-2 hover:bg-neutral-50 dark:hover:bg-neutral-850 transition-colors"
-                              >
-                                <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400 shrink-0 select-none pt-0.5">
-                                  {formatTimestamp(cue.fromMs)}
-                                </span>
-                                <p className="text-xs leading-relaxed text-neutral-800 dark:text-neutral-200 break-words flex-1">
-                                  {cue.content}
-                                </p>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div
-                    data-testid="reading-knowledge-panel"
-                    className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3"
-                  >
-                    <div data-testid="reading-panel-knowledge">
-                      <ProjectKnowledgeExplorer explorer={explorer} embedded={true} />
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Right Chat Pane */}
-              <div className="flex flex-1 min-h-0 flex-col overflow-hidden p-4 md:p-6 space-y-4" data-testid="reading-chat-pane">
-                {/* Context Pills Bar */}
-                <div className="flex flex-wrap items-center gap-1.5" data-testid="conversation-context-pills">
-                  <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
-                    知识范围
-                  </span>
-                  {scopedProjectNames.length > 0 ? (
-                    <>
-                      {scopedProjectNames.map((name, idx) => (
-                        <ContextPill
-                          key={idx}
-                          label={name}
-                          tone="primary"
-                          icon={<FolderIcon className="h-3 w-3" />}
-                        />
-                      ))}
-                      <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
-                        整个项目的来源都在检索范围内
-                      </span>
-                    </>
-                  ) : (
-                    <span className="text-xs text-amber-600 dark:text-amber-400">
-                      未关联知识项目（对话已停用）
+            /* Source route keeps middle Chat pane intact */
+            <div
+              className="flex flex-1 min-h-0 flex-col overflow-hidden p-6 md:p-8 space-y-4"
+              data-testid="reading-chat-pane"
+            >
+              {/* Context Pills Bar */}
+              <div className="flex flex-wrap items-center gap-1.5" data-testid="conversation-context-pills">
+                <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
+                  知识范围
+                </span>
+                {scopedProjectNames.length > 0 ? (
+                  <>
+                    {scopedProjectNames.map((name, idx) => (
+                      <ContextPill
+                        key={idx}
+                        label={name}
+                        tone="primary"
+                        icon={<FolderIcon className="h-3 w-3" />}
+                      />
+                    ))}
+                    <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                      整个项目的来源都在检索范围内
                     </span>
-                  )}
-                </div>
-
-                {/* Chat Area */}
-                {activeChatConversation ? (
-                  <div className="flex flex-1 min-h-0 flex-col">
-                    <WorkspaceConversationChat conversation={activeChatConversation} chat={chat} />
-                  </div>
+                  </>
                 ) : (
-                  <div className="flex flex-1 flex-col items-center justify-center p-6 text-center space-y-3">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-purple-50 text-purple-600 dark:bg-purple-950/60 dark:text-purple-400">
-                      <MessageSquareIcon className="h-6 w-6" />
-                    </div>
-                    <p className="text-xs text-neutral-500">该项目暂无关联会话，可在此新建会话进行提问</p>
-                    {selectedProject && (
-                      <button
-                        type="button"
-                        data-testid="reading-start-chat-btn"
-                        disabled={isCreatingConv}
-                        onClick={() => void handleCreateProjectConversation(selectedProject)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-blue-700 disabled:opacity-50"
-                      >
-                        <PlusIcon className="h-3.5 w-3.5" />
-                        <span>{isCreatingConv ? '正在创建…' : '开始对话'}</span>
-                      </button>
-                    )}
-                  </div>
+                  <span className="text-xs text-amber-600 dark:text-amber-400">
+                    未关联知识项目（对话已停用）
+                  </span>
                 )}
               </div>
+
+              {/* Chat Area */}
+              {activeChatConversation ? (
+                <div className="flex flex-1 min-h-0 flex-col">
+                  <WorkspaceConversationChat conversation={activeChatConversation} chat={chat} />
+                </div>
+              ) : (
+                <div className="flex flex-1 flex-col items-center justify-center p-6 text-center space-y-3">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-purple-50 text-purple-600 dark:bg-purple-950/60 dark:text-purple-400">
+                    <MessageSquareIcon className="h-6 w-6" />
+                  </div>
+                  <p className="text-xs text-neutral-500">该项目暂无关联会话，可在此新建会话进行提问</p>
+                  {selectedProject && (
+                    <button
+                      type="button"
+                      data-testid="reading-start-chat-btn"
+                      disabled={isCreatingConv}
+                      onClick={() => void handleCreateProjectConversation(selectedProject)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-blue-700 disabled:opacity-50"
+                    >
+                      <PlusIcon className="h-3.5 w-3.5" />
+                      <span>{isCreatingConv ? '正在创建…' : '开始对话'}</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           ) : selectedProject ? (
             /* Project Overview State (Phase 2 §2.3) */
@@ -2225,6 +1986,18 @@ export function Workspace() {
           projectActionError={projectActionError}
           collapsed={isRightRailCollapsed}
           onToggleCollapse={handleToggleRightRail}
+          activeSource={route.type === 'source' ? readingSource : null}
+          transcript={route.type === 'source' ? transcript : null}
+          transcriptLoading={route.type === 'source' ? (loadingSources || transcriptLoading) : false}
+          transcriptError={route.type === 'source' ? transcriptError : null}
+          activeReferences={chat.entries[chat.entries.length - 1]?.role === 'assistant' ? (chat.entries[chat.entries.length - 1]?.references ?? []) : []}
+          onBackToSources={() => {
+            if (effectiveProjectId) {
+              navigate({ type: 'project', id: effectiveProjectId });
+            } else {
+              navigate({ type: 'home' });
+            }
+          }}
         />
       </div>
     </div>

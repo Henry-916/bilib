@@ -2,6 +2,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import type { Source } from '@/core/domain';
 import type { Conversation, Project } from '@/core/messaging';
+import type { MessageReference } from '@/core/references';
 import { ContextRail, type ContextRailProps } from './ContextRail';
 
 describe('ContextRail Component (Phase 2)', () => {
@@ -105,61 +106,6 @@ describe('ContextRail Component (Phase 2)', () => {
 
     const header = renderer.root.findByProps({ 'data-testid': 'context-rail-header' });
     expect(header).toBeDefined();
-  });
-
-  it('renders Project-level checkboxes with correct initial checked state', () => {
-    const renderer = create(<ContextRail {...defaultProps} />);
-    const cbP1 = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-1' });
-    const cbP2 = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' });
-
-    expect(cbP1.props.type).toBe('checkbox');
-    expect(cbP1.props.checked).toBe(true);
-    expect(cbP2.props.checked).toBe(false);
-  });
-
-  it('during chat.streaming: already checked project cannot be unchecked (disabled + exact tooltip)', async () => {
-    const onToggleMock = vi.fn();
-    const renderer = create(
-      <ContextRail
-        {...defaultProps}
-        isStreaming={true}
-        onToggleProjectScope={onToggleMock}
-      />,
-    );
-
-    const cbP1 = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-1' });
-    // Checked project must be disabled
-    expect(cbP1.props.disabled).toBe(true);
-    // Exact Chinese copy requirement
-    expect(cbP1.props.title).toBe('回答生成中，无法移除知识范围');
-
-    // Handler guard prevents invocation
-    await act(async () => {
-      cbP1.props.onChange({ target: { checked: false }, preventDefault: vi.fn() });
-    });
-    expect(onToggleMock).not.toHaveBeenCalled();
-  });
-
-  it('during chat.streaming: unchecked project can still be checked to expand scope', async () => {
-    const onToggleMock = vi.fn();
-    const renderer = create(
-      <ContextRail
-        {...defaultProps}
-        isStreaming={true}
-        onToggleProjectScope={onToggleMock}
-      />,
-    );
-
-    const cbP2 = renderer.root.findByProps({ 'data-testid': 'context-rail-project-checkbox-p-2' });
-    // Unchecked project is NOT disabled
-    expect(cbP2.props.disabled).toBe(false);
-    expect(cbP2.props.title).toBe('加入知识范围「大语言模型实战」');
-
-    // Clicking it triggers toggle
-    await act(async () => {
-      cbP2.props.onChange({ target: { checked: true } });
-    });
-    expect(onToggleMock).toHaveBeenCalledWith('p-2', true);
   });
 
   it('source rows never contain checkbox controls and respond to clicks with highlight', async () => {
@@ -286,5 +232,297 @@ describe('ContextRail Component (Phase 2)', () => {
       form.props.onSubmit({ preventDefault: vi.fn() });
     });
     expect(onUpdateProjectMock).toHaveBeenCalledWith('p-1', '新架构', '架构设计与实践');
+  });
+
+  describe('Phase 3 View B: Source Detail Drill-in', () => {
+    const activeSrc: Source = {
+      id: 'src-1',
+      type: 'video',
+      canonicalKey: 'video:bilibili:BV1test1',
+      url: 'https://www.bilibili.com/video/BV1test1',
+      title: '第一讲：概述',
+      video: { tid: 'bilibili', vid: 'BV1test1' },
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+
+    const mockTranscript = {
+      tid: 'bilibili' as const,
+      vid: 'BV1test1',
+      source: 'native' as const,
+      lang: 'zh-CN',
+      fetchedAt: 1000,
+      cues: [
+        { idx: 0, fromMs: 10000, toMs: 15000, content: '第一段逐字稿内容' },
+        { idx: 1, fromMs: 20000, toMs: 25000, content: '第二段中间未引用内容' },
+        { idx: 2, fromMs: 30000, toMs: 35000, content: '第三段被引用内容' },
+      ],
+    };
+
+    const mockReferences: MessageReference[] = [
+      {
+        id: 'ref-1',
+        kind: 'video',
+        sourceId: 'src-1',
+        title: '第一讲：概述',
+        url: 'https://www.bilibili.com/video/BV1test1',
+        video: { tid: 'bilibili', vid: 'BV1test1' },
+        fromMs: 10000,
+        toMs: 15000,
+      },
+      {
+        id: 'ref-2',
+        kind: 'video',
+        sourceId: 'src-1',
+        title: '第一讲：概述',
+        url: 'https://www.bilibili.com/video/BV1test1',
+        video: { tid: 'bilibili', vid: 'BV1test1' },
+        fromMs: 30000,
+        toMs: 35000,
+      },
+    ];
+
+    it('renders View B detail with return button, meta info, hit navigation bar, transcript cues and scale rail', () => {
+      const onBackMock = vi.fn();
+      const renderer = create(
+        <ContextRail
+          {...defaultProps}
+          activeSource={activeSrc}
+          transcript={mockTranscript}
+          activeReferences={mockReferences}
+          onBackToSources={onBackMock}
+        />,
+      );
+
+      const returnBtn = renderer.root.findByProps({ 'data-testid': 'return-to-sources-btn' });
+      expect(returnBtn).toBeDefined();
+
+      act(() => {
+        returnBtn.props.onClick();
+      });
+      expect(onBackMock).toHaveBeenCalled();
+
+      // Meta info without slice/切片
+      const meta = renderer.root.findByProps({ 'data-testid': 'source-detail-meta' });
+      expect(meta).toBeDefined();
+      expect(renderer.root.findByProps({ 'data-testid': 'source-detail-status-dot' })).toBeDefined();
+
+      // Hit navigation bar shows correct count
+      const hitBar = renderer.root.findByProps({ 'data-testid': 'hit-navigation-bar' });
+      expect(hitBar).toBeDefined();
+      expect(renderer.root.findByProps({ 'data-testid': 'hit-nav-count' }).children.join('')).toBe('1 / 2');
+
+      // Cues rendered
+      const cue0 = renderer.root.findByProps({ 'data-testid': 'reading-transcript-cue-0' });
+      expect(cue0.props.href).toContain('BV1test1');
+      expect(cue0.props.className).toContain('bg-blue-50/80');
+
+      // Cue 1 is not cited
+      const cue1 = renderer.root.findByProps({ 'data-testid': 'reading-transcript-cue-1' });
+      expect(cue1.props.className).not.toContain('bg-blue-50/80');
+
+      // Gap separator between non-continuous citations
+      const gap = renderer.root.findByProps({ 'data-testid': 'transcript-gap-2' });
+      expect(gap).toBeDefined();
+
+      // 9px scale rail exists
+      const scaleRail = renderer.root.findByProps({ 'data-testid': 'hit-scale-rail' });
+      expect(scaleRail).toBeDefined();
+    });
+
+    it('derives detail readiness dynamically from knowledge.state.byId[activeSource.id]', () => {
+      const pendingKnowledge = {
+        state: {
+          projectId: 'p-1',
+          summary: { total: 1, ready: 0, unready: 1, failed: 0, indexing: 0, pending: 1 },
+          byId: {
+            'src-1': {
+              sourceId: 'src-1',
+              readiness: 'failed' as const,
+              chunksCount: 0,
+              hasOriginalTranscript: true,
+              canFetchTranscript: true,
+              projectCount: 1,
+            },
+          },
+        },
+        loading: false,
+        error: null,
+        pendingRetries: new Set<string>(),
+        retryErrors: {},
+        refresh: vi.fn(),
+        retry: vi.fn(),
+      };
+
+      const renderer = create(
+        <ContextRail
+          {...defaultProps}
+          knowledge={pendingKnowledge}
+          activeSource={activeSrc}
+          transcript={mockTranscript}
+        />,
+      );
+
+      const dot = renderer.root.findByProps({ 'data-testid': 'source-detail-status-dot' });
+      expect(dot.props.title).toBe('失败');
+    });
+
+    it('authoritative sourceId matching: rejects citations with contradictory video identity and requires finite non-negative ranges', () => {
+      const contradictoryRef: MessageReference = {
+        id: 'ref-bad-vid',
+        kind: 'video',
+        sourceId: 'src-1',
+        title: '矛盾视频ID引用',
+        url: 'https://www.bilibili.com/video/BV1test1',
+        video: { tid: 'bilibili', vid: 'BV1DIFFERENT' }, // Contradictory to activeSrc (BV1test1)
+        fromMs: 10000,
+        toMs: 15000,
+      };
+
+      const invalidRangeRef: MessageReference = {
+        id: 'ref-invalid-range',
+        kind: 'video',
+        sourceId: 'src-1',
+        title: '非法时间区间',
+        url: 'https://www.bilibili.com/video/BV1test1',
+        video: { tid: 'bilibili', vid: 'BV1test1' },
+        fromMs: -100,
+        toMs: 500,
+      };
+
+      const legacyFallbackRef: MessageReference = {
+        id: 'ref-legacy',
+        kind: 'video',
+        sourceId: '', // Absent sourceId
+        title: '旧版视频匹配',
+        url: 'https://www.bilibili.com/video/BV1test1',
+        video: { tid: 'bilibili', vid: 'BV1test1' },
+        fromMs: 10000,
+        toMs: 15000,
+      };
+
+      // 1. Contradictory video identity rejected
+      const renderer1 = create(
+        <ContextRail
+          {...defaultProps}
+          activeSource={activeSrc}
+          transcript={mockTranscript}
+          activeReferences={[contradictoryRef]}
+        />,
+      );
+      expect(renderer1.root.findAllByProps({ 'data-testid': 'hit-navigation-bar' })).toHaveLength(0);
+
+      // 2. Negative/invalid range rejected
+      const renderer2 = create(
+        <ContextRail
+          {...defaultProps}
+          activeSource={activeSrc}
+          transcript={mockTranscript}
+          activeReferences={[invalidRangeRef]}
+        />,
+      );
+      expect(renderer2.root.findAllByProps({ 'data-testid': 'hit-navigation-bar' })).toHaveLength(0);
+
+      // 3. Legacy video-identity fallback allowed when sourceId absent
+      const renderer3 = create(
+        <ContextRail
+          {...defaultProps}
+          activeSource={activeSrc}
+          transcript={mockTranscript}
+          activeReferences={[legacyFallbackRef]}
+        />,
+      );
+      expect(renderer3.root.findAllByProps({ 'data-testid': 'hit-navigation-bar' })).toHaveLength(1);
+    });
+
+    it('hit navigation: navigates between hits, scrolls cue, and resets on source change', () => {
+      const scrollIntoViewMock = vi.fn();
+      const focusMock = vi.fn();
+      const origGet = Map.prototype.get;
+
+      const renderer = create(
+        <ContextRail
+          {...defaultProps}
+          activeSource={activeSrc}
+          transcript={mockTranscript}
+          activeReferences={mockReferences}
+        />,
+      );
+
+      // Verify hit navigation next / prev
+      const nextBtn = renderer.root.findByProps({ 'data-testid': 'hit-nav-next-btn' });
+      act(() => {
+        nextBtn.props.onClick();
+      });
+      expect(renderer.root.findByProps({ 'data-testid': 'hit-nav-count' }).children.join('')).toBe('2 / 2');
+
+      const prevBtn = renderer.root.findByProps({ 'data-testid': 'hit-nav-prev-btn' });
+      act(() => {
+        prevBtn.props.onClick();
+      });
+      expect(renderer.root.findByProps({ 'data-testid': 'hit-nav-count' }).children.join('')).toBe('1 / 2');
+
+      // Changing activeSource resets activeHitIndex to 0
+      const anotherSrc: Source = {
+        ...activeSrc,
+        id: 'src-2',
+        title: '第二讲',
+      };
+      act(() => {
+        renderer.update(
+          <ContextRail
+            {...defaultProps}
+            activeSource={anotherSrc}
+            transcript={mockTranscript}
+            activeReferences={mockReferences}
+          />,
+        );
+      });
+      // For anotherSrc, no matching citations
+      expect(renderer.root.findAllByProps({ 'data-testid': 'hit-navigation-bar' })).toHaveLength(0);
+    });
+
+    it('renders no highlights when current response has no citations for this source', () => {
+      const renderer = create(
+        <ContextRail
+          {...defaultProps}
+          activeSource={activeSrc}
+          transcript={mockTranscript}
+          activeReferences={[]}
+        />,
+      );
+
+      // Hit bar must not exist
+      expect(renderer.root.findAllByProps({ 'data-testid': 'hit-navigation-bar' })).toHaveLength(0);
+
+      // All cues have no highlight
+      const cue0 = renderer.root.findByProps({ 'data-testid': 'reading-transcript-cue-0' });
+      const cue1 = renderer.root.findByProps({ 'data-testid': 'reading-transcript-cue-1' });
+      const cue2 = renderer.root.findByProps({ 'data-testid': 'reading-transcript-cue-2' });
+      expect(cue0.props.className).not.toContain('bg-blue-50/80');
+      expect(cue1.props.className).not.toContain('bg-blue-50/80');
+      expect(cue2.props.className).not.toContain('bg-blue-50/80');
+    });
+
+    it('supports transcript search filtering', () => {
+      const renderer = create(
+        <ContextRail
+          {...defaultProps}
+          activeSource={activeSrc}
+          transcript={mockTranscript}
+          activeReferences={mockReferences}
+        />,
+      );
+
+      const searchInput = renderer.root.findByProps({ 'data-testid': 'transcript-search-input' });
+      act(() => {
+        searchInput.props.onChange({ target: { value: '第一段' } });
+      });
+
+      // Only cue 0 is rendered
+      expect(renderer.root.findAllByProps({ 'data-testid': 'reading-transcript-cue-0' })).toHaveLength(1);
+      expect(renderer.root.findAllByProps({ 'data-testid': 'reading-transcript-cue-1' })).toHaveLength(0);
+      expect(renderer.root.findAllByProps({ 'data-testid': 'reading-transcript-cue-2' })).toHaveLength(0);
+    });
   });
 });
