@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Source } from '@/core/domain';
 import { send, type Conversation, type Theme } from '@/core/messaging';
 import { downloadFile, exportConversationMarkdown } from '@/core/export';
-import { useChat } from '@/entrypoints/sidepanel/useChat';
+import { useChat, type ChatEntry } from '@/entrypoints/sidepanel/useChat';
 import { useConversations } from '@/entrypoints/sidepanel/useConversations';
 import { useProjects, type Project } from '@/entrypoints/sidepanel/useProjects';
 import { DownloadIcon, EditIcon, TrashIcon } from '@/entrypoints/sidepanel/icons';
@@ -38,6 +38,22 @@ import {
   SystemIcon,
   VideoIcon,
 } from './icons';
+import type { MessageReference } from '@/core/references';
+
+/**
+ * Citation highlights in the source detail view follow the most recent
+ * ASSISTANT message, wherever it sits in the list — not simply the last entry.
+ * Reading only the last entry blanks every highlight while the user's new
+ * question waits for its answer, which is wrong: the latest answer stays the
+ * latest answer until a newer one replaces it.
+ */
+export function pickLatestAssistantReferences(entries: ChatEntry[]): MessageReference[] {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    if (entry?.role === 'assistant') return entry.references ?? [];
+  }
+  return [];
+}
 
 export type NavSelection =
   | { type: 'project'; id: string }
@@ -189,6 +205,8 @@ export function Workspace() {
 
   // Single unconditional useChat instance owned by Workspace
   const chat = useChat(activeChatConversation?.id ?? null, null);
+
+  const activeReferences = useMemo(() => pickLatestAssistantReferences(chat.entries), [chat.entries]);
 
   const selectedProjectIdRef = useRef<string | null>(null);
   selectedProjectIdRef.current = effectiveProjectId;
@@ -1990,7 +2008,7 @@ export function Workspace() {
           transcript={route.type === 'source' ? transcript : null}
           transcriptLoading={route.type === 'source' ? (loadingSources || transcriptLoading) : false}
           transcriptError={route.type === 'source' ? transcriptError : null}
-          activeReferences={chat.entries[chat.entries.length - 1]?.role === 'assistant' ? (chat.entries[chat.entries.length - 1]?.references ?? []) : []}
+          activeReferences={activeReferences}
           onBackToSources={() => {
             if (effectiveProjectId) {
               navigate({ type: 'project', id: effectiveProjectId });

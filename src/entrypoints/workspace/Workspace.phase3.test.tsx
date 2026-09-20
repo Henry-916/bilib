@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { create, act, type ReactTestRenderer, type ReactTestInstance } from 'react-test-renderer';
-import { Workspace } from './Workspace';
+import { Workspace, pickLatestAssistantReferences } from './Workspace';
 import type { Conversation, Project } from '@/core/messaging';
 import type { Source } from '@/core/domain';
 import { loadTranscriptFromDB } from '@/core/repositories/transcripts';
+import type { ChatEntry } from '@/entrypoints/sidepanel/useChat';
+import type { MessageReference } from '@/core/references';
 
 vi.mock('@/core/repositories/transcripts', () => ({
   loadTranscriptFromDB: vi.fn(),
@@ -565,5 +567,48 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       expect(window.location.hash).toBe('#/c/c-shared');
       expect(allByTestId(renderer.root, 'conversation-detail').length).toBe(1);
     });
+  });
+});
+
+describe('pickLatestAssistantReferences — citation highlight source of truth', () => {
+  function assistant(refs: MessageReference[]): ChatEntry {
+    return { role: 'assistant', text: 'a', reasoning: '', tools: [], progress: null, pending: false, references: refs };
+  }
+  function user(): ChatEntry {
+    return { role: 'user', text: 'q', reasoning: '', tools: [], progress: null, pending: false, references: [] };
+  }
+  const refA: MessageReference = {
+    id: 'knowledge:chk-a',
+    kind: 'video',
+    sourceId: 'src-1',
+    chunkId: 'chk-a',
+    title: 'P3 ref / reactive',
+    url: 'https://www.bilibili.com/video/BV1x?p=3',
+    fromMs: 252000,
+    toMs: 303000,
+  };
+
+  it('returns the references of the last assistant entry', () => {
+    expect(pickLatestAssistantReferences([user(), assistant([refA])])).toEqual([refA]);
+  });
+
+  it('keeps the latest answer references while a new user question is pending', () => {
+    // Regression: reading only entries[last] blanked every highlight the moment
+    // the user sent a follow-up, before the next answer arrived.
+    expect(pickLatestAssistantReferences([user(), assistant([refA]), user()])).toEqual([refA]);
+  });
+
+  it('prefers the newest assistant entry when several carry references', () => {
+    const refB: MessageReference = { ...refA, id: 'knowledge:chk-b', chunkId: 'chk-b' };
+    expect(pickLatestAssistantReferences([assistant([refA]), user(), assistant([refB])])).toEqual([refB]);
+  });
+
+  it('returns an empty array for no entries and for user-only entries', () => {
+    expect(pickLatestAssistantReferences([])).toEqual([]);
+    expect(pickLatestAssistantReferences([user(), user()])).toEqual([]);
+  });
+
+  it('returns an empty array when the latest assistant entry cites nothing', () => {
+    expect(pickLatestAssistantReferences([assistant([refA]), user(), assistant([])])).toEqual([]);
   });
 });
