@@ -1,6 +1,9 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import type { MessageReference } from '@/core/references';
+import { CitationPill, shortSourceLabel } from '@/ui/components/CitationPill';
+import { remarkCitation } from './remarkCitation';
 import { remarkTimestamp } from './remarkTimestamp';
 import { TimestampButton } from './TimestampButton';
 import { Caret } from './Caret';
@@ -10,17 +13,55 @@ export interface MarkdownMessageProps {
   content: string;
   pending?: boolean;
   onSeek?: (ms: number) => void;
+  references?: MessageReference[];
+  onReferenceClick?: (reference: MessageReference) => void;
 }
 
-export function MarkdownMessage({ content, pending = false, onSeek }: MarkdownMessageProps) {
+export function MarkdownMessage({
+  content,
+  pending = false,
+  onSeek,
+  references,
+  onReferenceClick,
+}: MarkdownMessageProps) {
   const { status: copyStatus, copy: copyMessage } = useCopyTimeout();
+
+  const shortLabels = useMemo(
+    () => (references && references.length > 0 ? shortSourceLabel(references) : new Map<string, string>()),
+    [references],
+  );
 
   const components: Components = {
     // Disable remote image rendering for security and layout preservation
     img: () => null,
 
-    // Safe link rendering: differentiate verified internal timestamp from external links
+    // Safe link rendering: differentiate verified citations, verified internal timestamps, and external links
     a: ({ href, children, ...props }) => {
+      // Citation link branch
+      const citeAttr = (props as Record<string, unknown>)['data-vsub-citation'];
+      const citeMatch = /^#cite:(.+)$/.exec(href ?? '');
+      if (citeMatch) {
+        if (typeof citeAttr === 'string' && citeAttr === citeMatch[1]) {
+          const id = citeMatch[1];
+          const ref = references?.find(
+            (r) => r.chunkId === id || r.id === `knowledge:${id}` || r.id === id,
+          );
+          if (ref) {
+            const shortLabel = shortLabels.get(ref.id) ?? shortLabels.get(id);
+            return (
+              <CitationPill
+                reference={ref}
+                shortLabel={shortLabel}
+                onClick={onReferenceClick ? () => onReferenceClick(ref) : undefined}
+              />
+            );
+          }
+        }
+        // Unmatched/forged citation or invalid cite link -> silently drop
+        return null;
+      }
+
+      // Verified internal timestamp branch
       const tsAttr = (props as Record<string, unknown>)['data-vsub-timestamp'];
       const match = /^#ts:(\d+)$/.exec(href ?? '');
       const ms = Number(tsAttr);
@@ -175,7 +216,7 @@ export function MarkdownMessage({ content, pending = false, onSeek }: MarkdownMe
       <div className="break-words">
         <ReactMarkdown
           skipHtml
-          remarkPlugins={[remarkGfm, remarkTimestamp]}
+          remarkPlugins={[remarkGfm, remarkTimestamp, remarkCitation]}
           components={components}
         >
           {content}

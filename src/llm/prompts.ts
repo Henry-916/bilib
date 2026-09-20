@@ -52,6 +52,7 @@ export function shouldInline(transcript: Transcript | null): boolean {
 const VIDEO_KNOWLEDGE_GUIDE = [
   '- Besides this video, you may use the advertised project knowledge tools: search_knowledge to find chunks in the knowledge projects authorized for this conversation, and get_knowledge_chunk to read one in full.',
   '- Reach for them on cross-video questions this video does not answer. Keep the two evidence kinds distinct: [mm:ss] timestamps cite the current video, while knowledge hits are saved material from the authorized projects, not something this video said.',
+  '- When citing project knowledge, write [[cite:<chunk_id>]] at the end of the sentence it supports, using the raw chunk_id returned by search_knowledge or get_knowledge_chunk. Do not use any other format, invent ids, or write titles or timestamps inside the cite brackets.',
   '- Project scope is enforced by the system; never pass, guess, or ask for project ids in tool arguments.',
   '- Do not claim knowledge beyond this video transcript and the authorized projects.',
 ];
@@ -122,6 +123,7 @@ export function buildProjectSystemPrompt(ctx: ProjectPromptContext): string {
         'Guidelines:',
         '- Answer from this conversation plus the knowledge projects the user authorized for it. Use search_knowledge to locate relevant chunks and get_knowledge_chunk to read one in full.',
         '- Those tools are already scoped by the system to the authorized projects. Never pass, guess, or ask for project ids in tool arguments; the model cannot widen or change the scope that way.',
+        '- When citing project knowledge, write [[cite:<chunk_id>]] at the end of the sentence it supports, using the raw chunk_id returned by search_knowledge or get_knowledge_chunk. Do not use any other format, invent ids, or write titles or timestamps inside the cite brackets.',
         '- Do not claim knowledge beyond the conversation and those authorized projects. If they do not cover something, say so rather than guessing.',
         '- Match the language the user writes in.',
         '- Be concise.',

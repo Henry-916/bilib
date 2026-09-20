@@ -86,6 +86,8 @@ export function ChatMessageBubble({
   const hasTools = tools.length > 0;
   const references = entry.references ?? [];
   const hasReferences = references.length > 0;
+  const hasCitationMarkers = /\[\[cite:[^\]]+\]\]/.test(entry.text || '');
+  const shouldShowLegacyReferenceList = hasReferences && !hasCitationMarkers;
   const idle =
     Boolean(entry.pending) &&
     !entry.text &&
@@ -106,13 +108,21 @@ export function ChatMessageBubble({
       {entry.text || hasReferences ? (
         <div className="inline-block max-w-[92%] break-words rounded-2xl rounded-tl-sm border border-neutral-200/70 bg-neutral-100 px-3 py-2 text-left text-xs leading-relaxed text-neutral-800 shadow-sm dark:border-neutral-700/50 dark:bg-neutral-800 dark:text-neutral-100">
           {entry.text ? (
-            <MarkdownMessage content={entry.text} pending={entry.pending} onSeek={onSeek} />
+            <MarkdownMessage
+              content={entry.text}
+              pending={entry.pending}
+              onSeek={onSeek}
+              references={references}
+              onReferenceClick={effectiveOnReferenceTime}
+            />
           ) : null}
-          <ReferenceList
-            references={references}
-            onReferenceTime={effectiveOnReferenceTime}
-            currentVideo={currentVideo}
-          />
+          {shouldShowLegacyReferenceList ? (
+            <ReferenceList
+              references={references}
+              onReferenceTime={effectiveOnReferenceTime}
+              currentVideo={currentVideo}
+            />
+          ) : null}
         </div>
       ) : null}
     </div>

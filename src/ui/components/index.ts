@@ -20,6 +20,11 @@ export {
 } from './OverflowMenu';
 export { TreeNode, type TreeNodeProps } from './TreeNode';
 export {
+  CitationPill,
+  shortSourceLabel,
+  type CitationPillProps,
+} from './CitationPill';
+export {
   CollapsibleSection,
   type CollapsibleSectionProps,
 } from './CollapsibleSection';
