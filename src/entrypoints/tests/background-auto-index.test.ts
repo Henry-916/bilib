@@ -1748,15 +1748,16 @@ describe('Headless Auto-Index (Stage C)', () => {
     });
 
     describe('Scenario 2: No-subtitle ASR completion path with manual indexing and citation assertions', () => {
-      it('completes ASR for member video without subtitles, does NOT auto-index under default autoIndex:false, indexes manually, and enables scoped retrieval with trusted MessageReference', async () => {
-        // Assert product default for knowledgeBase.autoIndex is false
-        expect(DEFAULT_SETTINGS.knowledgeBase.autoIndex).toBe(false);
+      it('completes ASR for member video without subtitles, does NOT auto-index while autoIndex is off, indexes on request, and enables scoped retrieval with trusted MessageReference', async () => {
+        // The product default is on; this scenario turns it off below so the
+        // on-request INDEX_TRANSCRIPT path is what gets exercised.
+        expect(DEFAULT_SETTINGS.knowledgeBase.autoIndex).toBe(true);
 
         // Reset/clear persisted settings to prove untouched default behavior under absent settings
         await chrome.storage.local.remove('settings');
         expect((await chrome.storage.local.get('settings'))['settings']).toBeUndefined();
         const initialSettings = await getSettings();
-        expect(initialSettings.knowledgeBase.autoIndex).toBe(false);
+        expect(initialSettings.knowledgeBase.autoIndex).toBe(true);
 
         // Keep persisted settings absent so background ASR queries observe absent settings
         await chrome.storage.local.remove('settings');
@@ -1843,13 +1844,12 @@ describe('Headless Auto-Index (Stage C)', () => {
         });
         expect(await getKnowledgeDocument(`doc_youtube:${asrVid}`)).toBeNull();
 
-        // Assert getSettings().knowledgeBase.autoIndex === false under absent persisted settings before ASR completion
-        await chrome.storage.local.remove('settings');
-        expect((await chrome.storage.local.get('settings'))['settings']).toBeUndefined();
+        // The settings saying autoIndex is off have to stay persisted across ASR
+        // completion. Wiping them here — as this used to — would now fall back to
+        // a default of on, the background would index by itself, and the
+        // on-request path below would prove nothing.
         const settingsBeforeCompletion = await getSettings();
         expect(settingsBeforeCompletion.knowledgeBase.autoIndex).toBe(false);
-        await chrome.storage.local.remove('settings');
-        expect((await chrome.storage.local.get('settings'))['settings']).toBeUndefined();
 
         // Final ASR transcript emitted with 'done'
         const finalAsrTranscript: Transcript = {
@@ -1893,7 +1893,7 @@ describe('Headless Auto-Index (Stage C)', () => {
         expect(inDb).toBeDefined();
         expect(inDb?.source).toBe('asr');
 
-        // CRITICAL CONTRACT: default knowledgeBase.autoIndex is false,
+        // CRITICAL CONTRACT: with knowledgeBase.autoIndex turned off,
         // so ASR completion MUST NOT create a Knowledge document automatically!
         expect(await getKnowledgeDocument(`doc_youtube:${asrVid}`)).toBeNull();
         const idleStatus = await getAutoIndexStatus(`youtube:${asrVid}`);
@@ -1905,7 +1905,7 @@ describe('Headless Auto-Index (Stage C)', () => {
         });
         expect(hitsBeforeIndex).toEqual([]);
 
-        // 4. Explicit manual Project Knowledge indexing via INDEX_TRANSCRIPT
+        // 4. On-request Project Knowledge indexing via INDEX_TRANSCRIPT
         const indexResult = (await handleMessage(
           {
             type: 'INDEX_TRANSCRIPT',

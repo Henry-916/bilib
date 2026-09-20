@@ -110,7 +110,7 @@ describe('Knowledge retrieval settings', () => {
     });
     const saved = send.mock.calls.find(([message]) => message.type === 'SET_SETTINGS')![0].settings as Settings;
     expect(saved.knowledgeBase).toEqual({
-      autoIndex: false,
+      autoIndex: true,
       retrievalMode: 'hybrid',
       embedding: {
         baseURL: 'https://api.openai.com/v1',

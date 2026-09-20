@@ -38,9 +38,15 @@
     --vsub-border-strong: rgba(15, 23, 42, 0.14);
 
     --vsub-fg: #0f172a;
-    --vsub-fg-body: #1e293b;
+    --vsub-fg-body: #475569;
     --vsub-fg-muted: #64748b;
     --vsub-fg-subtle: #94a3b8;
+
+    /* The playing cue is its own small system: a near-neutral bed under an
+     * accent rule, so the row reads as marked without shouting. */
+    --vsub-cue-bg: #f8fafc;
+    --vsub-cue-border: #6366f1;
+    --vsub-cue-text: #1e1b4b;
   }
 
   /* Stored theme resolved to dark. */
@@ -61,10 +67,14 @@
     --vsub-border: rgba(255, 255, 255, 0.07);
     --vsub-border-strong: rgba(255, 255, 255, 0.12);
 
-    --vsub-fg: #f1f5f9;
+    --vsub-fg: #f8fafc;
     --vsub-fg-body: #cbd5e1;
     --vsub-fg-muted: #94a3b8;
     --vsub-fg-subtle: #64748b;
+
+    --vsub-cue-bg: rgba(99, 102, 241, 0.08);
+    --vsub-cue-border: #6366f1;
+    --vsub-cue-text: #e0e7ff;
   }
 
   /*
@@ -93,10 +103,14 @@
       --vsub-border: rgba(255, 255, 255, 0.07);
       --vsub-border-strong: rgba(255, 255, 255, 0.12);
 
-      --vsub-fg: #f1f5f9;
+      --vsub-fg: #f8fafc;
       --vsub-fg-body: #cbd5e1;
       --vsub-fg-muted: #94a3b8;
       --vsub-fg-subtle: #64748b;
+
+      --vsub-cue-bg: rgba(99, 102, 241, 0.08);
+      --vsub-cue-border: #6366f1;
+      --vsub-cue-text: #e0e7ff;
     }
   }
 
@@ -109,6 +123,8 @@
     --vsub-accent-soft-hover: #d1fae5;
     --vsub-accent-border: rgba(5, 150, 105, 0.22);
     --vsub-accent-text: #047857;
+    --vsub-cue-border: #10b981;
+    --vsub-cue-text: #064e3b;
   }
 
   html.dark[data-palette='emerald'] {
@@ -118,6 +134,9 @@
     --vsub-accent-soft-hover: rgba(16, 185, 129, 0.2);
     --vsub-accent-border: rgba(52, 211, 153, 0.28);
     --vsub-accent-text: #6ee7b7;
+    --vsub-cue-bg: rgba(16, 185, 129, 0.08);
+    --vsub-cue-border: #10b981;
+    --vsub-cue-text: #ecfdf5;
   }
 
   :root[data-palette='cyan'] {
@@ -127,6 +146,8 @@
     --vsub-accent-soft-hover: #cffafe;
     --vsub-accent-border: rgba(8, 145, 178, 0.22);
     --vsub-accent-text: #0e7490;
+    --vsub-cue-border: #0891b2;
+    --vsub-cue-text: #083344;
   }
 
   html.dark[data-palette='cyan'] {
@@ -137,6 +158,9 @@
     --vsub-accent-soft-hover: rgba(34, 211, 238, 0.2);
     --vsub-accent-border: rgba(103, 232, 249, 0.28);
     --vsub-accent-text: #a5f3fc;
+    --vsub-cue-bg: rgba(34, 211, 238, 0.08);
+    --vsub-cue-border: #22d3ee;
+    --vsub-cue-text: #cffafe;
   }
 
   html {
@@ -149,6 +173,7 @@
      */
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue',
       'PingFang SC', 'Microsoft YaHei', 'Source Han Sans SC', 'Noto Sans CJK SC', sans-serif;
+    letter-spacing: -0.01em;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
@@ -170,6 +195,7 @@
   time {
     font-variant-numeric: tabular-nums;
     font-feature-settings: 'tnum' 1;
+    letter-spacing: -0.02em;
   }
 
   /* `color-scheme` handles the native widgets; this is for the panel's own

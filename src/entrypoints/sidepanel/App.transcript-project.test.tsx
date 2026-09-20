@@ -108,6 +108,8 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
       innerHeight: 800,
       innerWidth: 500,
       getSelection: () => null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
     });
     vi.stubGlobal('document', {
       documentElement: { classList: { toggle: vi.fn() }, setAttribute: vi.fn() },
@@ -177,7 +179,7 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
   async function switchToTranscriptTab(renderer: ReactTestRenderer) {
     const transcriptTabBtn = renderer.root
       .findAllByType('button')
-      .find((b) => b.props.role === 'tab' && b.props.children === '字幕');
+      .find((b) => b.props.role === 'tab' && b.props['aria-label'] === '字幕');
     expect(transcriptTabBtn).toBeDefined();
     await act(async () => {
       transcriptTabBtn!.props.onClick();
@@ -200,7 +202,7 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
 
     const pane = getTranscriptPane(renderer);
     // Locate the "加入项目" button in TranscriptPane
-    const joinBtn = pane.findByProps({ 'data-testid': 'transcript-join-project-btn' });
+    const joinBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
     expect(joinBtn).toBeDefined();
     expect(joinBtn.props['aria-label']).toBe('加入项目');
     expect(getNodeText(joinBtn)).toContain('加入项目');
@@ -221,136 +223,6 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
     // Verify INDEX_TRANSCRIPT was NEVER dispatched
     const indexCalls = send.mock.calls.filter(([msg]) => msg.type === 'INDEX_TRANSCRIPT');
     expect(indexCalls.length).toBe(0);
-  });
-
-  it('(b) joined: "更新项目知识" sends INDEX_TRANSCRIPT and success state is "已更新"', async () => {
-    memberships = new Set(['p1']); // joined to project p1
-    let renderer!: ReactTestRenderer;
-    await act(async () => {
-      renderer = create(<App />);
-      renderers.push(renderer);
-    });
-
-    await switchToTranscriptTab(renderer);
-
-    const pane = getTranscriptPane(renderer);
-    const updateBtn = pane.findByProps({ 'data-testid': 'transcript-index-btn' });
-    expect(updateBtn).toBeDefined();
-    expect(updateBtn.props['aria-label']).toBe('更新项目知识');
-    expect(getNodeText(updateBtn)).toContain('更新项目知识');
-    expect(updateBtn.props.disabled).toBe(false);
-
-    // Click "更新项目知识"
-    await act(async () => {
-      updateBtn.props.onClick();
-    });
-
-    // Verify INDEX_TRANSCRIPT was dispatched with expected payload
-    const indexCalls = send.mock.calls.filter(([msg]) => msg.type === 'INDEX_TRANSCRIPT');
-    expect(indexCalls.length).toBe(1);
-    expect(indexCalls[0]![0]).toMatchObject({
-      type: 'INDEX_TRANSCRIPT',
-      video: { tid: 'generic', vid: 'video-123' },
-      title: '测试视频：构建现代 Web 扩展',
-      transcript: expect.objectContaining({
-        tid: 'generic',
-        vid: 'video-123',
-        cues: mockTranscript.cues,
-      }),
-    });
-
-    // Verify success state displays "已更新"
-    const settledBtn = pane.findByProps({ 'data-testid': 'transcript-index-btn' });
-    expect(settledBtn.props['aria-label']).toBe('已更新');
-    expect(getNodeText(settledBtn)).toContain('已更新');
-  });
-
-  it('(b2) joined: in-flight state shows exact label "更新中…"', async () => {
-    memberships = new Set(['p1']);
-    let resolveIndex!: (res: { ok: boolean; document: any }) => void;
-    indexResponse = new Promise((resolve) => {
-      resolveIndex = resolve;
-    });
-
-    let renderer!: ReactTestRenderer;
-    await act(async () => {
-      renderer = create(<App />);
-      renderers.push(renderer);
-    });
-
-    await switchToTranscriptTab(renderer);
-
-    const pane = getTranscriptPane(renderer);
-    const updateBtn = pane.findByProps({ 'data-testid': 'transcript-index-btn' });
-
-    // Trigger update
-    await act(async () => {
-      updateBtn.props.onClick();
-    });
-
-    // In-flight state
-    const inFlightBtn = pane.findByProps({ 'data-testid': 'transcript-index-btn' });
-    expect(inFlightBtn.props['aria-label']).toBe('更新中…');
-    expect(getNodeText(inFlightBtn)).toContain('更新中…');
-    expect(inFlightBtn.props.disabled).toBe(true);
-
-    // Resolve indexing promise
-    await act(async () => {
-      resolveIndex({ ok: true, document: { id: 'doc-1' } });
-    });
-
-    // Settles to "已更新"
-    const resolvedBtn = pane.findByProps({ 'data-testid': 'transcript-index-btn' });
-    expect(resolvedBtn.props['aria-label']).toBe('已更新');
-    expect(getNodeText(resolvedBtn)).toContain('已更新');
-  });
-
-  it('(c) rejected index shows "更新失败" when INDEX_TRANSCRIPT returns ok: false', async () => {
-    memberships = new Set(['p1']);
-    indexResponse = { ok: false, error: 'Database indexing failure' };
-
-    let renderer!: ReactTestRenderer;
-    await act(async () => {
-      renderer = create(<App />);
-      renderers.push(renderer);
-    });
-
-    await switchToTranscriptTab(renderer);
-
-    const pane = getTranscriptPane(renderer);
-    const updateBtn = pane.findByProps({ 'data-testid': 'transcript-index-btn' });
-
-    await act(async () => {
-      updateBtn.props.onClick();
-    });
-
-    const failedBtn = pane.findByProps({ 'data-testid': 'transcript-index-btn' });
-    expect(failedBtn.props['aria-label']).toBe('更新失败');
-    expect(getNodeText(failedBtn)).toContain('更新失败');
-  });
-
-  it('(c2) rejected index shows "更新失败" when INDEX_TRANSCRIPT promise rejects', async () => {
-    memberships = new Set(['p1']);
-    shouldRejectIndex = true;
-
-    let renderer!: ReactTestRenderer;
-    await act(async () => {
-      renderer = create(<App />);
-      renderers.push(renderer);
-    });
-
-    await switchToTranscriptTab(renderer);
-
-    const pane = getTranscriptPane(renderer);
-    const updateBtn = pane.findByProps({ 'data-testid': 'transcript-index-btn' });
-
-    await act(async () => {
-      updateBtn.props.onClick();
-    });
-
-    const failedBtn = pane.findByProps({ 'data-testid': 'transcript-index-btn' });
-    expect(failedBtn.props['aria-label']).toBe('更新失败');
-    expect(getNodeText(failedBtn)).toContain('更新失败');
   });
 
   it('(d) Transcript pane has no global knowledge search controls and never sends SEARCH_KNOWLEDGE', async () => {
@@ -413,8 +285,10 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
 
     await switchToTranscriptTab(renderer);
 
-    const pane = getTranscriptPane(renderer);
-    const joinBtn = pane.findByProps({ 'data-testid': 'transcript-join-project-btn' });
+    getTranscriptPane(renderer);
+    // The join affordance now lives only in the header; it stays inert until
+    // memberships resolve.
+    const joinBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
     expect(joinBtn.props.disabled).toBe(true);
 
     // Attempting to click does not dispatch INDEX_TRANSCRIPT
@@ -432,79 +306,8 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
     });
 
     // Enabled once settled with no memberships
-    const settledBtn = pane.findByProps({ 'data-testid': 'transcript-join-project-btn' });
+    const settledBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
     expect(settledBtn.props.disabled).toBe(false);
   });
 
-  it('(f) video-switch race: deferred INDEX_TRANSCRIPT from video A does not bleed into video B', async () => {
-    memberships = new Set(['p1']);
-    let resolveIndexA!: (res: { ok: boolean; document: any }) => void;
-    indexResponse = new Promise((resolve) => {
-      resolveIndexA = resolve;
-    });
-
-    let renderer!: ReactTestRenderer;
-    await act(async () => {
-      renderer = create(<App />);
-      renderers.push(renderer);
-    });
-
-    await switchToTranscriptTab(renderer);
-
-    const paneA = getTranscriptPane(renderer);
-    const updateBtnA = paneA.findByProps({ 'data-testid': 'transcript-index-btn' });
-    expect(updateBtnA.props['aria-label']).toBe('更新项目知识');
-
-    // Click "更新项目知识" on Video A while INDEX_TRANSCRIPT remains deferred
-    await act(async () => {
-      updateBtnA.props.onClick();
-    });
-
-    const inFlightBtnA = paneA.findByProps({ 'data-testid': 'transcript-index-btn' });
-    expect(inFlightBtnA.props['aria-label']).toBe('更新中…');
-    expect(getNodeText(inFlightBtnA)).toContain('更新中…');
-    expect(inFlightBtnA.props.disabled).toBe(true);
-
-    // Switch current rendered video to B which is also joined
-    const mockVideoB: VideoInfo = {
-      tid: 'generic',
-      vid: 'video-456',
-      title: '测试视频 B：云原生架构演进',
-      url: 'https://example.com/watch?v=video-456',
-      durationMs: 400_000,
-    };
-    const mockTranscriptB: Transcript = {
-      tid: 'generic',
-      vid: 'video-456',
-      source: 'native',
-      lang: 'zh-CN',
-      fetchedAt: 2000,
-      cues: [{ idx: 0, fromMs: 500, toMs: 2500, content: '视频 B 第一句字幕' }],
-    };
-
-    currentVideo = mockVideoB;
-    currentTranscript = mockTranscriptB;
-
-    await act(async () => {
-      renderer.update(<App />);
-    });
-
-    // Immediately assert B transcript-index-btn is normal "更新项目知识", not "更新中…"
-    const paneB = getTranscriptPane(renderer);
-    const updateBtnB = paneB.findByProps({ 'data-testid': 'transcript-index-btn' });
-    expect(updateBtnB.props['aria-label']).toBe('更新项目知识');
-    expect(getNodeText(updateBtnB)).toContain('更新项目知识');
-    expect(updateBtnB.props.disabled).toBe(false);
-
-    // Resolve A success
-    await act(async () => {
-      resolveIndexA({ ok: true, document: { id: 'doc-1', tid: 'generic', vid: 'video-123' } });
-    });
-
-    // Assert B remains normal and never "已更新"
-    const settledBtnB = paneB.findByProps({ 'data-testid': 'transcript-index-btn' });
-    expect(settledBtnB.props['aria-label']).toBe('更新项目知识');
-    expect(getNodeText(settledBtnB)).toContain('更新项目知识');
-    expect(settledBtnB.props.disabled).toBe(false);
-  });
 });

@@ -1,7 +1,9 @@
 import {
   DEFAULT_SETTINGS,
+  isLegacyDefaultQuickPrompts,
   type AsrSettings,
   type KnowledgeBaseSettings,
+  type PromptPreset,
   type Settings,
   type SettingsPatch,
 } from './messaging';
@@ -28,7 +30,7 @@ const TRANSCRIPT_PREFIX = 'transcript:';
 const VIDEO_PREFIX = 'video:';
 const INDEX_KEY = 'transcript-index';
 
-export const SETTINGS_SCHEMA_VERSION = 2;
+export const SETTINGS_SCHEMA_VERSION = 3;
 
 export const VALID_ASR_LANGUAGES: ReadonlySet<string> = new Set<AsrSettings['language']>([
   'auto',
@@ -147,16 +149,48 @@ export function migrateSettings(stored: Partial<SettingsRecord> | undefined): Se
     chat: { ...DEFAULT_SETTINGS.chat, ...cleanDefined(stored?.chat) },
     subtitle: { ...DEFAULT_SETTINGS.subtitle, ...cleanDefined(stored?.subtitle) },
     export: { ...DEFAULT_SETTINGS.export, ...cleanDefined(stored?.export) },
-    knowledgeBase: normalizeKnowledgeBase({ ...DEFAULT_SETTINGS.knowledgeBase, ...cleanDefined(stored?.knowledgeBase) }),
+    knowledgeBase: normalizeKnowledgeBase(resolveKnowledgeBase(stored)),
     providers: stored?.providers ?? DEFAULT_SETTINGS.providers,
     extraSites: stored?.extraSites ?? DEFAULT_SETTINGS.extraSites,
     mcpServers: stored?.mcpServers ?? DEFAULT_SETTINGS.mcpServers,
-    quickPrompts:
-      stored?.quickPrompts && stored.quickPrompts.length > 0
-        ? stored.quickPrompts
-        : DEFAULT_SETTINGS.quickPrompts,
+    quickPrompts: resolveQuickPrompts(stored?.quickPrompts),
     schemaVersion: SETTINGS_SCHEMA_VERSION,
   };
+}
+
+/**
+ * Adopts the new `autoIndex` default for records written before schema 3.
+ *
+ * The manual 更新项目知识 button is gone, so a stored `autoIndex: false` — which
+ * every pre-3 record carries, because that used to be the default — would
+ * leave a project's knowledge with no way at all to follow a changed
+ * transcript. Records already at schema 3 keep whatever they say, so turning
+ * it off in the options page sticks.
+ */
+function resolveKnowledgeBase(
+  stored: Partial<SettingsRecord> | undefined,
+): KnowledgeBaseSettings {
+  const merged = { ...DEFAULT_SETTINGS.knowledgeBase, ...cleanDefined(stored?.knowledgeBase) };
+  const predatesAutoIndexDefault =
+    typeof stored?.schemaVersion !== 'number' || stored.schemaVersion < 3;
+  if (predatesAutoIndexDefault) {
+    return { ...merged, autoIndex: DEFAULT_SETTINGS.knowledgeBase.autoIndex };
+  }
+  return merged;
+}
+
+/**
+ * Keeps an edited prompt list, replaces an untouched one.
+ *
+ * Schema 3 cut the rail from six presets to three. Overwriting unconditionally
+ * would throw away prompts the reader wrote; keeping the stored list
+ * unconditionally would strand every existing install on the old six, since
+ * the merge above has always preferred what is in storage.
+ */
+function resolveQuickPrompts(stored: PromptPreset[] | undefined): PromptPreset[] {
+  if (!stored || stored.length === 0) return DEFAULT_SETTINGS.quickPrompts;
+  if (isLegacyDefaultQuickPrompts(stored)) return DEFAULT_SETTINGS.quickPrompts;
+  return stored;
 }
 
 function applySettingsPatch(current: SettingsRecord, patch: SettingsPatch): SettingsRecord {

@@ -4,6 +4,22 @@ import type { Conversation, Settings } from '@/core/messaging';
 import { videoKey as makeVideoKey, type VideoInfo, type Transcript } from '@/core/transcript';
 import { App } from './App';
 
+/**
+ * The conversation actions live in the chat pane now, not the global header, so
+ * a test that parks on 字幕 has to come back before it can reach them.
+ */
+async function ensureChatTab(renderer: ReactTestRenderer) {
+  const chatTab = renderer.root
+    .findAllByProps({ role: 'tab' })
+    .find((b) => b.props['aria-label'] === '对话');
+  if (chatTab && chatTab.props['aria-selected'] !== true) {
+    await act(async () => {
+      chatTab.props.onClick();
+    });
+  }
+}
+
+
 const mockVideo: VideoInfo = {
   tid: 'generic',
   vid: 'video-5-2',
@@ -185,7 +201,7 @@ describe('Phase 5.2 Sidebar Visual Refinements', () => {
     const videoChip = renderer.root.findByProps({ 'data-testid': 'chat-context-video' });
     expect(videoChip.props.className).toContain('text-[11px]');
     expect(videoChip.props.className).toContain('font-normal');
-    expect(videoChip.props.className).toContain('bg-neutral-100');
+    expect(videoChip.props.className).toContain('bg-accent-soft-hover');
 
     const projectChips = renderer.root.findAllByProps({ 'data-testid': 'chat-context-project-chip' });
     expect(projectChips.length).toBe(2);
@@ -246,21 +262,25 @@ describe('Phase 5.2 Sidebar Visual Refinements', () => {
     const overflowIcon = overflowMenu.findByType('svg');
     expect(overflowIcon.props.className).toContain('text-fg-subtle');
 
-    // 4. 新建会话 recedes
+    // 4. 新建会话 recedes — it inherits the button's muted colour, and never
+    //    reaches for the accent, not even on hover.
+    await ensureChatTab(renderer);
     const newConvBtn = renderer.root.findByProps({ 'aria-label': '新建会话' });
     expect(newConvBtn.props.className).toContain('text-fg-subtle');
     expect(newConvBtn.props.className).not.toContain('text-accent');
     const plusIcon = newConvBtn.findByType('svg');
-    expect(plusIcon.props.className).toContain('text-fg-subtle');
+    expect(plusIcon.props.className).not.toContain('text-accent');
 
     // 5. 历史会话 recedes
+    await ensureChatTab(renderer);
     const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
     expect(historyBtn.props.className).toContain('text-fg-subtle');
+    expect(historyBtn.props.className).not.toContain('text-accent');
     const historyIcon = historyBtn.findByType('svg');
-    expect(historyIcon.props.className).toContain('text-fg-subtle');
+    expect(historyIcon.props.className).not.toContain('text-accent');
   });
 
-  it('Refinement 4: divider between video row and scope row is removed and grouped with gap', async () => {
+  it('Refinement 4: video row and scope row are one band — scope hangs under the title, not in a strip of its own', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<App />);
@@ -270,9 +290,29 @@ describe('Phase 5.2 Sidebar Visual Refinements', () => {
     const contextArea = renderer.root.findByProps({ 'data-testid': 'chat-context-area' });
     expect(contextArea.props.className).not.toContain('border-t');
     expect(contextArea.props.className).not.toContain('border-neutral-100');
+    // No bed and no rule of its own: the scope reads as a second line of the
+    // title block, which is why it carries a top margin rather than padding.
+    expect(contextArea.props.className).not.toContain('bg-accent-soft');
+    expect(contextArea.props.className).toContain('mt-1');
 
-    const header = renderer.root.findByType('header');
-    expect(header.props.className).toContain('gap-1.5');
+    // The header keeps only the actions that apply to both tabs; the two
+    // conversation actions moved into the chat pane's own bar. Asserted by
+    // lookup inside the row rather than by comparing instances: a failed
+    // identity check on two ReactTestInstances serialises the whole circular
+    // tree and takes the worker down with it.
+    const iconRow = renderer.root.findByProps({ 'data-testid': 'sidepanel-header-actions' });
+    for (const label of ['加入项目', '打开 Workspace', '更多操作']) {
+      expect(iconRow.findAllByProps({ 'aria-label': label }).length).toBeGreaterThan(0);
+    }
+    for (const label of ['新建会话', '历史会话']) {
+      expect(iconRow.findAllByProps({ 'aria-label': label })).toHaveLength(0);
+    }
+
+    // They live in the conversation bar, which exists only on the chat tab.
+    const conversationBar = renderer.root.findByProps({ 'data-testid': 'conversation-bar' });
+    for (const label of ['新建会话', '历史会话']) {
+      expect(conversationBar.findAllByProps({ 'aria-label': label }).length).toBeGreaterThan(0);
+    }
   });
 
   it('Refinement 5: segmented-control tabs — active rides a raised slider & font-semibold; inactive font-normal and subdued', async () => {

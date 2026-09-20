@@ -635,56 +635,80 @@ export type SettingsPatch = Partial<
   knowledgeBase?: Partial<KnowledgeBaseSettings>;
 };
 
+/**
+ * The rail sits above a composer in a ~320px panel, so it holds three chips
+ * and no more. Each one has to earn its width, which is why the old six
+ * collapsed into these: the outline and the key takeaways were always asked
+ * for together, and the selection preset never worked — `{{selection}}` has no
+ * substitution anywhere, so clicking it sent the model the literal braces. The
+ * transcript's own 提问 button already covers that case properly.
+ */
 export const DEFAULT_QUICK_PROMPTS: PromptPreset[] = [
   {
     id: 'preset-summary',
-    name: '章节总结',
-    prompt: '请根据当前视频字幕，将视频总结为结构清晰的章节大纲，并带上时间戳。',
+    name: '⚡ 总结核心要点',
+    prompt:
+      '请根据当前视频字幕，先给出带时间戳的章节大纲，再提炼 3–5 个最核心的观点或结论。',
     scope: 'video',
     enabled: true,
     order: 0,
   },
   {
-    id: 'preset-keypoints',
-    name: '核心观点',
-    prompt: '请提炼这个视频的 5 个最核心的观点或关键结论。',
+    id: 'preset-explain',
+    name: '🎯 解释专业名词',
+    prompt:
+      '请找出视频中出现的专业名词与术语，逐个用通俗语言解释，并标注它们首次出现的时间戳。',
     scope: 'video',
     enabled: true,
     order: 1,
   },
   {
-    id: 'preset-mindmap',
-    name: '思维导图',
-    prompt: '请将视频的主要内容整理成 Markdown 格式的思维导图（树状结构或 Mermaid 格式）。',
+    id: 'preset-steps',
+    name: '📝 提取视频代码',
+    prompt:
+      '如果视频中涉及代码、命令或实操步骤，请按顺序完整整理出来，代码用代码块呈现并标注时间戳。',
     scope: 'video',
     enabled: true,
     order: 2,
   },
+];
+
+/**
+ * The six presets that shipped before the rail was cut to three. A stored set
+ * matching this one exactly is an untouched default, so it can be replaced;
+ * anything else is the reader's own list and is left alone.
+ */
+export const LEGACY_QUICK_PROMPTS: ReadonlyArray<{ id: string; prompt: string }> = [
+  {
+    id: 'preset-summary',
+    prompt: '请根据当前视频字幕，将视频总结为结构清晰的章节大纲，并带上时间戳。',
+  },
+  { id: 'preset-keypoints', prompt: '请提炼这个视频的 5 个最核心的观点或关键结论。' },
+  {
+    id: 'preset-mindmap',
+    prompt: '请将视频的主要内容整理成 Markdown 格式的思维导图（树状结构或 Mermaid 格式）。',
+  },
   {
     id: 'preset-steps',
-    name: '提取步骤/代码',
     prompt: '如果视频中涉及实操步骤、代码或方法技巧，请按序条理清晰地整理出来。',
-    scope: 'video',
-    enabled: true,
-    order: 3,
   },
   {
     id: 'preset-quiz',
-    name: '随堂测验',
     prompt: '基于本视频内容，为我设计 3 道理解测验题并附带答案解析，帮助我检验学习效果。',
-    scope: 'video',
-    enabled: true,
-    order: 4,
   },
   {
     id: 'preset-explain-selection',
-    name: '解释选中内容',
     prompt: '请详细解释选中的内容："{{selection}}"，结合视频前后上下文帮助我透彻理解。',
-    scope: 'selection',
-    enabled: true,
-    order: 5,
   },
 ];
+
+/** True when `stored` is the pre-trim default set, unedited. */
+export function isLegacyDefaultQuickPrompts(stored: readonly PromptPreset[]): boolean {
+  if (stored.length !== LEGACY_QUICK_PROMPTS.length) return false;
+  return LEGACY_QUICK_PROMPTS.every((legacy) =>
+    stored.some((preset) => preset.id === legacy.id && preset.prompt === legacy.prompt),
+  );
+}
 
 export const DEFAULT_SETTINGS: Settings = {
   providers: [],
@@ -699,7 +723,12 @@ export const DEFAULT_SETTINGS: Settings = {
   subtitle: { bilingual: false, targetLang: 'zh-CN', fontSize: 'sm' },
   export: { defaultFormat: 'markdown', includeTimestamps: true },
   knowledgeBase: {
-    autoIndex: false,
+    // On, because the sidepanel no longer offers a manual re-index. Adding a
+    // video to a project already indexes it regardless of this flag; what this
+    // covers is the transcript *changing* afterwards — a refetch, a different
+    // track, an ASR pass — which would otherwise leave the project's knowledge
+    // pointing at text the video no longer has.
+    autoIndex: true,
     retrievalMode: 'lexical',
     embedding: { ...DEFAULT_EMBEDDING_SETTINGS },
   },

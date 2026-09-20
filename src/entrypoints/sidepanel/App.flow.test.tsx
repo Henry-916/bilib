@@ -131,6 +131,8 @@ describe('App executable chat message flow', () => {
       matchMedia: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
       setTimeout, clearTimeout, innerHeight: 800, innerWidth: 500,
       getSelection: () => null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
     });
     vi.stubGlobal('document', {
       documentElement: { classList: { toggle: vi.fn() }, setAttribute: vi.fn() },
@@ -257,7 +259,9 @@ describe('App executable chat message flow', () => {
     });
     expect(port.postMessage.mock.calls.some(([message]: [{ type?: string }]) => message.type === 'summarize')).toBe(true);
 
-    const tabButton = renderer.root.findAllByType('button').find((button) => button.props.children === '字幕');
+    const tabButton = renderer.root
+      .findAllByProps({ role: 'tab' })
+      .find((button) => button.props['aria-label'] === '字幕');
     await act(async () => tabButton?.props.onClick());
     const selection = {
       toString: () => '字幕内容',
@@ -487,7 +491,7 @@ describe('App executable chat message flow', () => {
     expect(renderer.root.findAllByType('button').some((b) => b.props.children === '总结成章节')).toBe(false);
   });
 
-  it('handles history drawer opening, new session creation, noninteractive title display, and accessible export state', async () => {
+  it('handles history drawer opening, new session creation, and noninteractive title display', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<App />);
@@ -518,13 +522,11 @@ describe('App executable chat message flow', () => {
     });
     expect(getDrawer().props.isOpen).toBe(true);
 
-    // Export button has clear tooltip, accessible name, and disabled when empty
-    const exportBtn = renderer.root.findAllByType('button').find(
-      (b) => b.props['aria-label'] === '导出会话记录 (Markdown)',
-    );
-    expect(exportBtn).toBeDefined();
-    expect(exportBtn?.props.title).toBe('导出会话记录 (Markdown)');
-    expect(exportBtn?.props.disabled).toBe(true);
+    // The drawer header carries no export of its own: with no conversations
+    // there is nothing listed, and so nothing to export.
+    expect(
+      renderer.root.findAllByProps({ 'aria-label': '导出会话记录 (Markdown)' }),
+    ).toHaveLength(0);
 
     // New session button creates conversation
     const newSessionBtn = renderer.root.findAllByType('button').find(
@@ -1062,7 +1064,9 @@ describe('App executable chat message flow', () => {
     });
 
     // Switch to transcript tab
-    const tabButton = renderer.root.findAllByType('button').find((button) => button.props.children === '字幕');
+    const tabButton = renderer.root
+      .findAllByProps({ role: 'tab' })
+      .find((button) => button.props['aria-label'] === '字幕');
     await act(async () => tabButton?.props.onClick());
 
     // Simulate text selection in transcript pane

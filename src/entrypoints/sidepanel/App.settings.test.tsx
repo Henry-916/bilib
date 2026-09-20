@@ -133,6 +133,8 @@ describe('App settings live reaction in sidepanel', () => {
       innerHeight: 800,
       innerWidth: 500,
       getSelection: () => null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
     });
     vi.stubGlobal('document', {
       documentElement: { classList: { toggle: vi.fn() }, setAttribute: vi.fn() },
@@ -232,7 +234,7 @@ describe('App settings live reaction in sidepanel', () => {
     // Click "字幕" tab button to show TranscriptPane
     const transcriptTabBtn = renderer.root
       .findAllByType('button')
-      .find((b) => b.props.children === '字幕');
+      .find((b) => b.props['aria-label'] === '字幕');
     expect(transcriptTabBtn).toBeDefined();
     await act(async () => {
       transcriptTabBtn?.props.onClick();
@@ -633,7 +635,7 @@ describe('App settings live reaction in sidepanel', () => {
     // Switch to transcript tab
     const transcriptTabBtn = renderer.root
       .findAllByType('button')
-      .find((b) => b.props.children === '字幕');
+      .find((b) => b.props['aria-label'] === '字幕');
     await act(async () => {
       transcriptTabBtn?.props.onClick();
       await Promise.resolve();
@@ -700,7 +702,7 @@ describe('App settings live reaction in sidepanel', () => {
     // Switch back to chat tab and assert ASR & quick prompt remain active:
     const chatTabBtn = renderer.root
       .findAllByType('button')
-      .find((b) => b.props.children === '对话');
+      .find((b) => b.props['aria-label'] === '对话');
     await act(async () => {
       chatTabBtn?.props.onClick();
       await Promise.resolve();

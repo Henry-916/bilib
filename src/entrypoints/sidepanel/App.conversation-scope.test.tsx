@@ -3,6 +3,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Conversation, Settings } from '@/core/messaging';
 import { videoKey as makeVideoKey, type VideoInfo } from '@/core/transcript';
 
+/**
+ * The conversation actions live in the chat pane now, not the global header, so
+ * a test that parks on 字幕 has to come back before it can reach them.
+ */
+async function ensureChatTab(renderer: ReactTestRenderer) {
+  const chatTab = renderer.root
+    .findAllByProps({ role: 'tab' })
+    .find((b) => b.props['aria-label'] === '对话');
+  if (chatTab && chatTab.props['aria-selected'] !== true) {
+    await act(async () => {
+      chatTab.props.onClick();
+    });
+  }
+}
+
+
 const mockVideo: VideoInfo = {
   tid: 'generic',
   vid: 'video-test-scope',
@@ -103,6 +119,8 @@ describe('App conversation-scope integration in sidepanel', () => {
       innerHeight: 800,
       innerWidth: 500,
       getSelection: () => null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
     });
     vi.stubGlobal('document', {
       documentElement: { classList: { toggle: vi.fn() }, setAttribute: vi.fn() },
@@ -284,6 +302,7 @@ describe('App conversation-scope integration in sidepanel', () => {
     expect(scopeChips[0]!.props.title).toBe('项目一');
 
     // 2. Switch to conv-multi via History Drawer
+    await ensureChatTab(renderer);
     const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();

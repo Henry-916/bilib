@@ -19,6 +19,7 @@ import {
   formatTimestamp,
   type Cue,
   type CueAlignment,
+  type Tid,
   type Transcript,
   type VideoInfo,
   videoKey as makeVideoKey,
@@ -56,7 +57,9 @@ import { useVideoState } from './useVideoState';
 import {
   AlertCircleIcon,
   AudioWaveIcon,
+  BookIcon,
   CameraIcon,
+  ChatIcon,
   CheckIcon,
   ChevronRightIcon,
   CopyIcon,
@@ -66,6 +69,7 @@ import {
   HistoryIcon,
   InfoIcon,
   MoonIcon,
+  PlaySmallIcon,
   PlusIcon,
   RefreshIcon,
   SearchIcon,
@@ -500,6 +504,23 @@ export function App() {
 
   const hasVideo = state.video != null;
 
+  /**
+   * The line under the title. Both halves come from what the tab actually
+   * reports, so it is absent rather than approximate when there is no video.
+   */
+  const videoMeta = useMemo(() => {
+    const video = state.video;
+    if (!video) return null;
+    const duration =
+      Number.isFinite(video.durationMs) && video.durationMs > 0
+        ? formatTimestamp(video.durationMs)
+        : null;
+    if (!duration) return null;
+    return { duration, site: SITE_LABEL[video.tid] };
+  }, [state.video]);
+
+  const cueCount = state.transcript?.cues.length ?? asr.cues.length;
+
   const isProjectScoped =
     saveHistory === true &&
     conversations.activeConversation != null &&
@@ -862,56 +883,6 @@ export function App() {
     downloadFile(markdown, `${safeTitle}.md`, 'text/markdown;charset=utf-8');
   }, []);
 
-  const handleExportActiveConversation = useCallback(async () => {
-    const targetSessionId = activeConversationIdRef.current;
-    if (!targetSessionId) return;
-    const activeConv = conversations.activeConversation;
-    if (!activeConv || activeConv.id !== targetSessionId) return;
-
-    let messages: unknown;
-    let fetchSucceeded = false;
-    try {
-      messages = await send({
-        type: 'GET_CONVERSATION_MESSAGES',
-        conversationId: targetSessionId,
-      });
-      fetchSucceeded = true;
-    } catch {
-      fetchSucceeded = false;
-    }
-
-    // Truly live check via ref: if active conversation switched while GET was in flight, abort!
-    if (activeConversationIdRef.current !== targetSessionId) {
-      return;
-    }
-
-    let entries: Array<{ role: 'user' | 'assistant' | 'system'; content: string }> = [];
-    if (fetchSucceeded && Array.isArray(messages) && messages.length > 0) {
-      entries = messages
-        .filter((m): m is { role: 'user' | 'assistant' | 'system'; content: string } =>
-          Boolean(m && typeof m === 'object' && 'role' in m && 'content' in m),
-        )
-        .map((m) => ({ role: m.role, content: String(m.content) }));
-    } else if (
-      activeConversationIdRef.current === targetSessionId &&
-      chatSessionIdRef.current === targetSessionId &&
-      !chatRestoringRef.current
-    ) {
-      // Fallback to CURRENT live chat entries via live ref at resolution time
-      entries = chatEntriesRef.current.map((e) => ({ role: e.role, content: e.text }));
-    }
-
-    if (entries.length === 0) return;
-
-    const title = activeConv.title || '会话记录';
-    const safeTitle = title.replace(/[/\\?%*:|"<>]/g, '_');
-    const markdown = exportConversationMarkdown(
-      { title, createdAt: activeConv.createdAt },
-      entries,
-    );
-    downloadFile(markdown, `${safeTitle}.md`, 'text/markdown;charset=utf-8');
-  }, [conversations.activeConversation]);
-
   const renderTranscriptEmptyState = () => {
     if (loading) {
       return (
@@ -1070,14 +1041,11 @@ export function App() {
   if (hasVideo) {
     allScopeChips.push({
       id: '__video__',
-      // Deliberately still on the neutral scale rather than a token: this chip
-      // sits shoulder to shoulder with `ContextPill`, which the workspace also
-      // renders and which this pass leaves alone. They move together or not at all.
       node: (
         <span
           key="__video__"
           data-testid="chat-context-video"
-          className="inline-flex shrink-0 items-center gap-1 rounded-md bg-neutral-100 px-1.5 py-0.5 text-[11px] font-normal text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300"
+          className="inline-flex shrink-0 items-center gap-1 rounded-md bg-accent-soft-hover px-1.5 py-0.5 text-[11px] font-normal text-accent-text"
           title={state.video?.title ?? '当前视频'}
         >
           <span>当前视频</span>
@@ -1108,17 +1076,88 @@ export function App() {
 
   return (
     <div className="relative flex h-screen flex-col bg-panel text-body text-fg">
-      <header className="flex flex-col gap-1.5 border-b border-subtle px-3 py-1.5">
-        {/* Band 1: 视频行 */}
-        <div className="flex items-center justify-between gap-2">
-          <div
-            data-testid="sidepanel-video-title"
-            className="min-w-0 flex-1 truncate text-title font-bold text-fg"
-            title={state.video?.title ?? '此标签页没有视频'}
-          >
-            {state.video?.title ?? '此标签页没有视频'}
+      {/*
+        * One band, not two. The video row and the scope row were both "what is
+        * this conversation about", drawn as two flat strips in a panel whose
+        * every other control is a tinted capsule — which is what made the top
+        * read as a different app. The scope now hangs under the title as part
+        * of the same block, and the two conversation buttons join the icon row
+        * they always belonged in.
+        */}
+      <header className="flex flex-col gap-1.5 border-b border-subtle">
+        <div className="flex items-start justify-between gap-2 px-3 py-1.5">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <span
+              className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent"
+              aria-hidden="true"
+            >
+              <PlaySmallIcon className="h-2.5 w-2.5 fill-current" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div
+                data-testid="sidepanel-video-title"
+                className="min-w-0 truncate text-title font-bold leading-tight tracking-tight text-fg"
+                title={state.video?.title ?? '此标签页没有视频'}
+              >
+                {state.video?.title ?? '此标签页没有视频'}
+              </div>
+
+              <div
+                className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-meta text-fg-muted"
+                data-testid="chat-context-area"
+              >
+                {videoMeta ? (
+                  <span
+                    data-testid="sidepanel-video-meta"
+                    className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11.5px] leading-none text-fg-subtle"
+                  >
+                    <span>{videoMeta.duration}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-medium text-accent-text">{videoMeta.site}</span>
+                  </span>
+                ) : null}
+
+                {isScopeProjectsPending ? (
+                  <span data-testid="chat-context-scope-loading" className="text-[11px] text-fg-subtle">
+                    项目加载中…
+                  </span>
+                ) : allScopeChips.length > 0 ? (
+                  <>
+                    {visibleScopeChips.map((c) => c.node)}
+                    {overflowScopeChips.length > 0 && (
+                      <div className="relative inline-flex" ref={scopeOverflowRef}>
+                        <button
+                          type="button"
+                          onClick={() => setScopeOverflowOpen((prev) => !prev)}
+                          aria-expanded={scopeOverflowOpen}
+                          aria-label={`展开更多 ${overflowScopeChips.length} 个范围`}
+                          title={`展开更多 ${overflowScopeChips.length} 个范围`}
+                          data-testid="chat-context-overflow-trigger"
+                          className="inline-flex shrink-0 items-center rounded-full bg-accent-soft-hover px-1.5 py-0.5 text-[11px] font-normal text-accent-text transition hover:bg-accent-soft"
+                        >
+                          +{overflowScopeChips.length}
+                        </button>
+                        {scopeOverflowOpen && (
+                          <div
+                            data-testid="chat-context-overflow-popover"
+                            className="absolute left-0 top-full z-50 mt-1 flex max-w-[260px] flex-wrap gap-1.5 rounded-xl border border-subtle bg-panel p-2 shadow-lg"
+                          >
+                            {overflowScopeChips.map((c) => c.node)}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                ) : !hasVideo ? (
+                  <span data-testid="chat-context-empty" className="text-[11px] text-fg-subtle">
+                    无上下文
+                  </span>
+                ) : null}
+              </div>
+            </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1">
+
+          <div className="flex shrink-0 items-center gap-0.5" data-testid="sidepanel-header-actions">
             <IconButton
               icon={
                 <>
@@ -1127,11 +1166,20 @@ export function App() {
                 </>
               }
               label="加入项目"
-              title={hasVideo ? '将当前视频加入项目' : '当前标签页没有检测到视频'}
+              title={
+                !hasVideo
+                  ? '当前标签页没有检测到视频'
+                  : projects.loadingMemberships
+                    ? '项目加载中…'
+                    : '将当前视频加入项目'
+              }
               aria-label="加入项目"
               size="sm"
               badge={projects.memberProjectIds.size > 0 ? projects.memberProjectIds.size : undefined}
-              disabled={!hasVideo}
+              // Also waits out membership loading. The transcript toolbar used
+              // to carry a second 加入项目 button that held this guard; now that
+              // the duplicate is gone, the guard lives on the one that remains.
+              disabled={!hasVideo || projects.loadingMemberships}
               onClick={() => setShowProjects(true)}
             />
             <IconButton
@@ -1158,116 +1206,45 @@ export function App() {
           </div>
         </div>
 
-        {/* Band 2: 范围行 */}
-        <div
-          className="flex items-center justify-between gap-2 text-meta"
-          data-testid="chat-context-area"
-        >
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-fg-muted">
-            <span className="shrink-0 text-[11px] text-fg-subtle">范围:</span>
-            {isScopeProjectsPending ? (
-              <span
-                data-testid="chat-context-scope-loading"
-                className="text-[11px] text-fg-subtle"
-              >
-                项目加载中…
-              </span>
-            ) : allScopeChips.length > 0 ? (
-              <>
-                {visibleScopeChips.map((c) => c.node)}
-                {overflowScopeChips.length > 0 && (
-                  <div className="relative inline-flex" ref={scopeOverflowRef}>
-                    <button
-                      type="button"
-                      onClick={() => setScopeOverflowOpen((prev) => !prev)}
-                      aria-expanded={scopeOverflowOpen}
-                      aria-label={`展开更多 ${overflowScopeChips.length} 个范围`}
-                      title={`展开更多 ${overflowScopeChips.length} 个范围`}
-                      data-testid="chat-context-overflow-trigger"
-                      className="inline-flex shrink-0 items-center rounded-full bg-surface px-1.5 py-0.5 text-[11px] font-normal text-fg-muted transition hover:bg-surface-hover"
-                    >
-                      +{overflowScopeChips.length}
-                    </button>
-                    {scopeOverflowOpen && (
-                      <div
-                        data-testid="chat-context-overflow-popover"
-                        className="absolute left-0 top-full z-50 mt-1 flex max-w-[260px] flex-wrap gap-1.5 rounded-xl border border-subtle bg-panel p-2 shadow-lg"
-                      >
-                        {overflowScopeChips.map((c) => c.node)}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </>
-            ) : !hasVideo ? (
-              <span data-testid="chat-context-empty" className="text-[11px] text-fg-subtle">
-                无上下文
-              </span>
-            ) : null}
-
-            {conversations.activeConversation?.title ? (
-              <span
-                className="min-w-0 flex-1 truncate px-1 text-meta text-fg-muted"
-                title={conversations.activeConversation.title}
-              >
-                {conversations.activeConversation.title}
-              </span>
-            ) : null}
+        {(asr.error || asr.stage) && (
+          <div className="space-y-1 px-3 py-1.5">
+            {asr.error && <Note kind="error">{asr.error}</Note>}
+            {asr.stage && <Note kind="info">{asr.stage}</Note>}
           </div>
-
-          <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                setQueueError(null);
-                void conversations.create().catch((error: unknown) => {
-                  setQueueError(error instanceof Error ? error.message : String(error));
-                });
-              }}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-meta font-normal text-fg-subtle transition hover:bg-surface-hover hover:text-fg-muted"
-              title="新建会话"
-              aria-label="新建会话"
-            >
-              <PlusIcon className="h-3.5 w-3.5 shrink-0 text-fg-subtle" />
-              <span>新会话</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowHistory(true)}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-meta font-normal text-fg-subtle transition hover:bg-surface-hover hover:text-fg-muted"
-              title="历史会话"
-              aria-label="历史会话"
-            >
-              <HistoryIcon className="h-3.5 w-3.5 shrink-0 text-fg-subtle" />
-              <span>历史会话</span>
-            </button>
-          </div>
-        </div>
-
-        {asr.error && <Note kind="error">{asr.error}</Note>}
-        {asr.stage && <Note kind="info">{asr.stage}</Note>}
+        )}
       </header>
 
       {/* Band 3: Tabs — a segmented control, so the two panes read as one
           switch rather than as two sections of the page. */}
-      <nav className="px-3 pb-1.5 pt-1">
-        <div className="flex gap-0.5 rounded-lg bg-surface p-0.5" role="tablist">
+      <nav className="px-3 pb-2 pt-0.5">
+        <div className="flex gap-0.5 rounded-xl bg-accent-soft p-0.5" role="tablist">
           {(['chat', 'transcript'] as const).map((name) => {
             const active = tab === name;
+            const TabIcon = name === 'chat' ? ChatIcon : BookIcon;
             return (
               <button
                 type="button"
                 key={name}
                 role="tab"
+                aria-label={TAB_LABEL[name]}
                 aria-selected={active}
-                className={`flex-1 rounded-[6px] py-1 text-center text-control transition-colors ${
+                className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-center text-control transition-colors ${
                   active
                     ? 'bg-surface-raised font-semibold text-fg shadow-pill'
                     : 'bg-transparent font-normal text-fg-muted hover:text-fg'
                 }`}
                 onClick={() => handleSelectTab(name)}
               >
-                {TAB_LABEL[name]}
+                <TabIcon className="h-3.5 w-3.5 shrink-0" />
+                <span>{TAB_LABEL[name]}</span>
+                {name === 'transcript' && cueCount > 0 ? (
+                  <span
+                    data-testid="tab-transcript-count"
+                    className="rounded-full bg-surface-raised px-1.5 font-mono text-[11px] font-semibold text-accent-text"
+                  >
+                    {cueCount}
+                  </span>
+                ) : null}
               </button>
             );
           })}
@@ -1312,6 +1289,24 @@ export function App() {
             queueError={queueError}
             onDismissQueueError={() => setQueueError(null)}
             onOpenWorkspace={handleOpenWorkspace}
+            conversationTitle={conversations.activeConversation?.title}
+            onNewConversation={() => {
+              setQueueError(null);
+              void conversations.create().catch((error: unknown) => {
+                setQueueError(error instanceof Error ? error.message : String(error));
+              });
+            }}
+            onOpenHistory={() => setShowHistory((open) => !open)}
+            // Built here, placed there: App owns the wiring, ChatPane owns the
+            // anchor the panel hangs from.
+            historyPanel={
+              <ConversationDrawer
+                isOpen={showHistory}
+                onClose={() => setShowHistory(false)}
+                convs={conversations}
+                onExportConversation={handleExportConversation}
+              />
+            }
           />
         </div>
       ) : state.transcript || asr.cues.length > 0 ? (
@@ -1326,9 +1321,6 @@ export function App() {
           onAskSelection={hasVideo && tabId != null ? handleAskSelection : undefined}
           subtitleSettings={subtitleSettings}
           exportSettings={exportSettings}
-          memberProjectIds={projects.memberProjectIds}
-          loadingMemberships={projects.loadingMemberships}
-          onOpenProjectSelect={() => setShowProjects(true)}
         />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center p-4">
@@ -1336,14 +1328,6 @@ export function App() {
         </div>
       )}
 
-      <ConversationDrawer
-        isOpen={showHistory}
-        onClose={() => setShowHistory(false)}
-        convs={conversations}
-        canExportActive={Boolean(conversations.activeConversation)}
-        onExportActive={handleExportActiveConversation}
-        onExportConversation={handleExportConversation}
-      />
       <ProjectSelectDrawer
         isOpen={showProjects}
         onClose={() => setShowProjects(false)}
@@ -1353,6 +1337,12 @@ export function App() {
     </div>
   );
 }
+
+const SITE_LABEL: Record<Tid, string> = {
+  youtube: 'YouTube',
+  bilibili: '哔哩哔哩',
+  generic: '网页视频',
+};
 
 const THEME_CYCLE: Record<Theme, Theme> = { system: 'light', light: 'dark', dark: 'system' };
 const THEME_LABEL: Record<Theme, string> = { system: '跟随系统', light: '浅色', dark: '深色' };
@@ -1431,6 +1421,10 @@ function ChatPane({
   queueError,
   onDismissQueueError,
   onOpenWorkspace,
+  conversationTitle,
+  onNewConversation,
+  onOpenHistory,
+  historyPanel,
 }: {
   chat: ReturnType<typeof useChat>;
   tabId: number | null;
@@ -1447,6 +1441,10 @@ function ChatPane({
   queueError: string | null;
   onDismissQueueError: () => void;
   onOpenWorkspace?: () => void;
+  conversationTitle?: string | null;
+  onNewConversation: () => void;
+  onOpenHistory: () => void;
+  historyPanel?: ReactNode;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const enabledPrompts = useMemo(
@@ -1464,27 +1462,66 @@ function ChatPane({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {/*
+        * Which conversation you are in, and the two ways to leave it. These
+        * used to sit in the header icon row, where they were on screen while
+        * reading subtitles — a tab that has no conversation. Here they exist
+        * only as long as the chat pane does. The tint matches the transcript
+        * toolbar, so each tab opens with one control bar under the tab track.
+        */}
+      <div className="relative shrink-0">
+      <div
+        className="flex items-center justify-between gap-2 border-b border-subtle bg-accent-soft px-3 py-1.5"
+        data-testid="conversation-bar"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <ChatIcon className="h-3.5 w-3.5 shrink-0 text-accent" />
+          {conversationTitle ? (
+            <span className="min-w-0 truncate text-meta text-fg-body" title={conversationTitle}>
+              {conversationTitle}
+            </span>
+          ) : (
+            <span className="min-w-0 truncate text-meta text-fg-subtle">未开始的会话</span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={onNewConversation}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-subtle transition hover:bg-surface-hover hover:text-fg"
+            title="新建会话"
+            aria-label="新建会话"
+          >
+            <PlusIcon className="h-3.5 w-3.5 shrink-0" />
+          </button>
+          <button
+            type="button"
+            onClick={onOpenHistory}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-subtle transition hover:bg-surface-hover hover:text-fg"
+            title="历史会话"
+            aria-label="历史会话"
+          >
+            <HistoryIcon className="h-3.5 w-3.5 shrink-0" />
+          </button>
+        </div>
+      </div>
+      {historyPanel}
+      </div>
+
       <div className="flex-1 space-y-3.5 overflow-y-auto p-3.5">
         {chat.entries.length === 0 && (
           <div className="space-y-3.5 p-2 text-fg-muted">
-            {hasVideo ? (
-              <div className="rounded-2xl border border-subtle bg-surface p-4 text-center">
-                <p className="text-body font-semibold text-fg">
-                  关于这个视频，问点什么。
-                </p>
-                <p className="mt-1 text-meta text-fg-subtle">
-                  从下方输入问题，或选择快捷提示词开始对话
-                </p>
-              </div>
-            ) : isProjectScoped ? (
-              <div className="rounded-2xl border border-subtle bg-surface p-4 text-center">
-                <p className="text-body font-semibold text-fg">
-                  关于已关联项目，问点什么。
-                </p>
-                <p className="mt-1 text-meta text-fg-subtle">
-                  从下方输入问题，开始与项目知识对话
-                </p>
-              </div>
+            {hasVideo ? null : isProjectScoped ? (
+              /*
+               * No card: with a video the composer placeholder and the prompt
+               * chips already say what to do, so a box repeating it is just a
+               * lid on an empty pane. Project scope keeps one line, because
+               * nothing else on screen says the questions go to project
+               * knowledge rather than to a video.
+               */
+              <p className="py-2 text-center text-meta text-fg-subtle">
+                关于已关联项目，问点什么。
+              </p>
             ) : (
               <EmptyStateCard
                 testId="empty-state-no-video"
@@ -1688,23 +1725,23 @@ function ChatInput({
   // A floating dock: the card carries the edge, so the pane above needs no
   // divider and the conversation reads as scrolling underneath it.
   return (
-    <div className="px-2.5 pb-2.5 pt-1">
+    <div className="space-y-2 px-3 pb-3 pt-1">
+      {quickPrompts.length > 0 && !chat.streaming && (
+        <div className="no-scrollbar -mx-0.5 flex items-center gap-1.5 overflow-x-auto px-0.5 pb-0.5">
+          {quickPrompts.map((prompt) => (
+            <button
+              type="button"
+              key={prompt.id}
+              className="shrink-0 whitespace-nowrap rounded-full border border-subtle bg-panel px-2.5 py-1 text-[12px] font-medium text-fg-body shadow-pill transition hover:border-accent-soft hover:text-accent-text disabled:opacity-40"
+              disabled={isPromptDisabled(prompt, hasVideo, tabId, isProjectScoped)}
+              onClick={() => runPrompt(chat, hasVideo, tabId, prompt, onSend, onSummarize, isProjectScoped)}
+            >
+              {prompt.name}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="relative rounded-2xl border border-subtle bg-panel p-2.5 shadow-dock transition-all focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft">
-        {quickPrompts.length > 0 && !chat.streaming && (
-          <div className="no-scrollbar -mx-0.5 mb-2 flex items-center gap-1.5 overflow-x-auto px-0.5 pb-0.5">
-            {quickPrompts.map((prompt) => (
-              <button
-                type="button"
-                key={prompt.id}
-                className="shrink-0 whitespace-nowrap rounded-full border border-subtle bg-surface px-2.5 py-1 text-[12px] font-medium text-fg-muted transition hover:bg-surface-hover hover:text-fg disabled:opacity-40"
-                disabled={isPromptDisabled(prompt, hasVideo, tabId, isProjectScoped)}
-                onClick={() => runPrompt(chat, hasVideo, tabId, prompt, onSend, onSummarize, isProjectScoped)}
-              >
-                {prompt.name}
-              </button>
-            ))}
-          </div>
-        )}
         {captureError && (
           <div
             role="alert"
@@ -1739,7 +1776,7 @@ function ChatInput({
           </div>
         )}
         <textarea
-          className="w-full resize-none bg-transparent pr-8 text-body text-fg-body outline-none placeholder:text-fg-subtle"
+          className="w-full resize-none bg-transparent pr-1 text-body text-fg outline-none placeholder:text-fg-subtle"
           rows={2}
           value={draft}
           placeholder={
@@ -1757,26 +1794,24 @@ function ChatInput({
             }
           }}
         />
-        <div className="flex items-center justify-between pt-1">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10.5px] text-fg-subtle">
-              Enter 发送 · Shift+Enter 换行
-            </span>
+        <div className="mt-1 flex items-center justify-between border-t border-subtle pt-1.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => void captureFrame()}
               disabled={!hasVideo || tabId == null || capturing}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent"
+              className="inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[12px] font-medium text-accent-text transition-colors hover:bg-accent-soft disabled:text-fg-subtle disabled:opacity-60 disabled:hover:bg-transparent"
               title="截取当前播放的视频帧画面"
             >
-              <CameraIcon className={`h-3 w-3 ${capturing ? 'animate-pulse text-accent' : ''}`} />
-              <span>{capturing ? '截图中…' : '截图'}</span>
+              <CameraIcon className={`h-3.5 w-3.5 ${capturing ? 'animate-pulse' : ''}`} />
+              <span>{capturing ? '截图中…' : '截图提问'}</span>
             </button>
+            <span className="text-[11.5px] text-fg-subtle">Enter 发送</span>
           </div>
           {chat.streaming ? (
             <button
               type="button"
-              className="flex h-7 w-7 items-center justify-center rounded-full bg-fg text-panel transition-colors hover:opacity-90"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-fg text-panel shadow-pill transition hover:opacity-90 motion-safe:active:scale-95"
               onClick={chat.abort}
               aria-label="停止"
               title="停止"
@@ -1786,7 +1821,7 @@ function ChatInput({
           ) : (
             <button
               type="button"
-              className={`flex h-7 w-7 items-center justify-center rounded-full transition-all ${
+              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl transition-all motion-safe:active:scale-95 ${
                 canSubmit
                   ? 'bg-accent text-accent-fg shadow-pill hover:bg-accent-hover'
                   : 'cursor-not-allowed bg-surface-strong text-fg-subtle'
@@ -2058,9 +2093,6 @@ function TranscriptPane({
   onAskSelection,
   subtitleSettings = DEFAULT_SETTINGS.subtitle,
   exportSettings = DEFAULT_SETTINGS.export,
-  memberProjectIds,
-  loadingMemberships = false,
-  onOpenProjectSelect,
 }: {
   video?: VideoInfo | null;
   title?: string;
@@ -2072,39 +2104,15 @@ function TranscriptPane({
   onAskSelection?: (text: string) => void;
   subtitleSettings?: SubtitleSettings;
   exportSettings?: ExportSettings;
-  memberProjectIds?: Set<string>;
-  loadingMemberships?: boolean;
-  onOpenProjectSelect?: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [follow, setFollow] = useState(true);
   const [selection, setSelection] = useState<string | null>(null);
   const [selectionPos, setSelectionPos] = useState<{ x: number; y: number } | null>(null);
-  type IndexUiStatus = 'idle' | 'indexing' | 'indexed' | 'error';
-  const currentVideoIdentity = video ? `${video.tid}:${video.vid}` : '';
-  const [indexRecord, setIndexRecord] = useState<{ identity: string; status: IndexUiStatus }>({
-    identity: currentVideoIdentity,
-    status: 'idle',
-  });
-  const [prevVideoIdentity, setPrevVideoIdentity] = useState(currentVideoIdentity);
-  const indexResetTimerRef = useRef<number | null>(null);
-  const indexReqGenRef = useRef<number>(0);
-  const currentVideoIdentityRef = useRef<string>(currentVideoIdentity);
-  currentVideoIdentityRef.current = currentVideoIdentity;
-
-  if (prevVideoIdentity !== currentVideoIdentity) {
-    setPrevVideoIdentity(currentVideoIdentity);
-    setIndexRecord({ identity: currentVideoIdentity, status: 'idle' });
-    indexReqGenRef.current += 1;
-    if (indexResetTimerRef.current !== null) {
-      window.clearTimeout(indexResetTimerRef.current);
-      indexResetTimerRef.current = null;
-    }
-  }
-
-  const indexState: IndexUiStatus =
-    indexRecord.identity === currentVideoIdentity ? indexRecord.status : 'idle';
   const activeRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  /** False until this pane has placed the playing line once. */
+  const positionedRef = useRef(false);
   const translation = useTranslation(video ?? null, cues, {
     targetLang: subtitleSettings.targetLang,
     bilingual: subtitleSettings.bilingual,
@@ -2124,67 +2132,38 @@ function TranscriptPane({
     [cues, searchResults],
   );
 
+  /**
+   * Parks the playing line on the panel's eye line.
+   *
+   * `scrollIntoView({ block: 'center' })` centres it inside the scroller, but
+   * the scroller starts a few hundred pixels down — under the header, the tab
+   * track, the toolbar and the search box — so "centred in the list" lands
+   * well below centred in the panel. Half the height of that chrome is exactly
+   * the correction, and reading it from the list's own position keeps it right
+   * when a band is added or removed.
+   */
   useEffect(() => {
-    return () => {
-      indexReqGenRef.current += 1;
-      if (indexResetTimerRef.current !== null) {
-        window.clearTimeout(indexResetTimerRef.current);
-        indexResetTimerRef.current = null;
-      }
-    };
-  }, [currentVideoIdentity]);
+    if (!follow || query.trim()) return;
+    const list = listRef.current;
+    const row = activeRef.current;
+    if (!list || !row) return;
 
-  useEffect(() => {
-    if (follow && !query.trim()) activeRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    // The first placement after this pane mounts — which is what you see on
+    // arriving from 对话 — jumps. There is nothing to follow yet, so animating
+    // it just makes you wait for the list to settle before you can read it.
+    // Once you are here and playback moves the line along, the glide is the
+    // point, so only the opening move is instant.
+    const behavior: ScrollBehavior = positionedRef.current ? 'smooth' : 'auto';
+    positionedRef.current = true;
+
+    // Solving `listTop + row.offsetTop - scrollTop + rowH/2 == panelH/2` for
+    // scrollTop, where panelH is `listTop + listH` because the list runs to the
+    // bottom of the panel. Scrolling further down is what lifts the row.
+    const chromeAbove = list.getBoundingClientRect().top;
+    const target =
+      row.offsetTop + row.clientHeight / 2 - list.clientHeight / 2 + chromeAbove / 2;
+    list.scrollTo({ top: Math.max(0, target), behavior });
   }, [activeIdx, follow, query]);
-
-  const hasJoinedProjects = Boolean(memberProjectIds && memberProjectIds.size > 0);
-  const isMembershipPending = Boolean(loadingMemberships);
-
-  const indexKnowledge = async () => {
-    if (!video || cues.length === 0 || indexState === 'indexing' || !hasJoinedProjects || isMembershipPending) return;
-    const invocationIdentity = currentVideoIdentity;
-    const invocationGen = ++indexReqGenRef.current;
-    setIndexRecord({ identity: invocationIdentity, status: 'indexing' });
-    const effectiveTranscript: Transcript = transcript ?? {
-      tid: video.tid,
-      vid: video.vid,
-      source: 'asr',
-      lang: primaryLang || 'unknown',
-      cues,
-      fetchedAt: Date.now(),
-    };
-    let nextStatus: IndexUiStatus;
-    try {
-      const result = await send({
-        type: 'INDEX_TRANSCRIPT',
-        video: { tid: video.tid, vid: video.vid },
-        title: title || video.title || '未命名视频',
-        transcript: effectiveTranscript,
-        url: video.url,
-      });
-      nextStatus = result && result.ok ? 'indexed' : 'error';
-    } catch {
-      nextStatus = 'error';
-    }
-
-    if (invocationGen !== indexReqGenRef.current || invocationIdentity !== currentVideoIdentityRef.current) {
-      return;
-    }
-
-    setIndexRecord({ identity: invocationIdentity, status: nextStatus });
-    if (indexResetTimerRef.current !== null) {
-      window.clearTimeout(indexResetTimerRef.current);
-      indexResetTimerRef.current = null;
-    }
-    indexResetTimerRef.current = window.setTimeout(() => {
-      if (invocationGen !== indexReqGenRef.current || invocationIdentity !== currentVideoIdentityRef.current) {
-        return;
-      }
-      setIndexRecord({ identity: invocationIdentity, status: 'idle' });
-      indexResetTimerRef.current = null;
-    }, 3000);
-  };
 
   const handleMouseUp = () => {
     const selected = window.getSelection();
@@ -2201,35 +2180,7 @@ function TranscriptPane({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="transcript-pane" onMouseUp={handleMouseUp}>
-      <div className="flex items-center justify-between border-b border-subtle px-3 py-1.5 text-meta text-fg-muted">
-        <span className="truncate font-medium tabular-nums">
-          {cues.length} 行 · {primaryLang || transcript?.lang || '未知语言'}
-        </span>
-      </div>
-      <div className="border-b border-subtle px-2 py-1.5">
-        <div className="relative flex items-center">
-          <SearchIcon className="absolute left-2.5 h-3.5 w-3.5 text-fg-subtle" />
-          <input
-            type="search"
-            className="w-full rounded-lg border border-subtle bg-surface py-1.5 pl-8 pr-7 text-control text-fg-body outline-none transition placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent-soft"
-            placeholder="在字幕中搜索关键词…"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              className="absolute right-2 text-fg-subtle transition-colors hover:text-fg"
-              title="清除搜索"
-            >
-              <XIcon className="h-3 w-3" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-subtle px-3 py-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-subtle bg-accent-soft px-3 py-1.5">
         <div className="flex items-center gap-2">
           <Switch checked={follow} onChange={setFollow} label="跟随播放" />
           {translation.translatedTranscript && (
@@ -2271,66 +2222,11 @@ function TranscriptPane({
               AI 翻译
             </button>
           ) : null}
-          {hasJoinedProjects ? (
-            <button
-              type="button"
-              data-testid="transcript-index-btn"
-              onClick={() => void indexKnowledge()}
-              disabled={indexState === 'indexing' || cues.length === 0 || !video || isMembershipPending}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-fg-body transition hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-40"
-              title={
-                !video
-                  ? '当前标签页没有检测到视频'
-                  : isMembershipPending
-                    ? '项目加载中…'
-                    : cues.length === 0
-                      ? '暂无字幕可更新'
-                      : '更新当前视频在关联项目中的知识'
-              }
-              aria-label={
-                indexState === 'indexing'
-                  ? '更新中…'
-                  : indexState === 'indexed'
-                    ? '已更新'
-                    : indexState === 'error'
-                      ? '更新失败'
-                      : '更新项目知识'
-              }
-            >
-              <RefreshIcon className={`h-3 w-3 ${indexState === 'indexing' ? 'animate-spin motion-reduce:animate-none' : ''}`} />
-              <span>
-                {indexState === 'indexing'
-                  ? '更新中…'
-                  : indexState === 'indexed'
-                    ? '已更新'
-                    : indexState === 'error'
-                      ? '更新失败'
-                      : '更新项目知识'}
-              </span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              data-testid="transcript-join-project-btn"
-              onClick={onOpenProjectSelect}
-              disabled={isMembershipPending || !video}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-fg-body transition hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-40"
-              title={
-                !video
-                  ? '当前标签页没有检测到视频'
-                  : isMembershipPending
-                    ? '项目加载中…'
-                    : '将当前视频加入项目'
-              }
-              aria-label="加入项目"
-            >
-              <FolderPlusIcon className="h-3 w-3 text-fg-muted" />
-              <span>加入项目</span>
-            </button>
-          )}
-          <span className="text-[11px] tabular-nums text-fg-subtle">
-            {searchResults ? `找到 ${searchResults.length} 处匹配` : `共 ${cues.length} 句`}
-          </span>
+          {searchResults ? (
+            <span className="truncate text-[11px] tabular-nums text-fg-subtle">
+              找到 {searchResults.length} 处匹配
+            </span>
+          ) : null}
           <ExportTranscriptMenu
             title={title}
             video={video}
@@ -2345,6 +2241,29 @@ function TranscriptPane({
         </div>
       </div>
 
+      <div className="border-b border-subtle px-2.5 py-2">
+        <div className="relative flex items-center">
+          <SearchIcon className="absolute left-2.5 h-3.5 w-3.5 text-fg-subtle" />
+          <input
+            type="search"
+            className="w-full rounded-lg border border-subtle bg-panel py-1.5 pl-8 pr-7 text-control text-fg outline-none transition placeholder:text-fg-subtle focus:border-accent"
+            placeholder="在字幕中搜索关键词…"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className="absolute right-2 text-fg-subtle transition-colors hover:text-fg"
+              title="清除搜索"
+            >
+              <XIcon className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      </div>
+
       {translation.error && (
         <div className="border-b border-red-200 bg-red-50 px-3 py-1 text-meta text-red-600 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">{translation.error}</div>
       )}
@@ -2354,7 +2273,7 @@ function TranscriptPane({
           {cues.length === 0 ? '还没有加载字幕。' : `未找到包含 “${query}” 的字幕`}
         </p>
       ) : (
-        <div className="flex-1 space-y-px overflow-y-auto px-2 py-1.5">
+        <div ref={listRef} className="relative flex-1 space-y-1 overflow-y-auto p-2.5">
           {displayedCues.map((cue) => {
             const isActive = cue.idx === activeIdx;
             const translatedText = translation.alignments[cue.idx]?.translatedCue?.content;
@@ -2365,25 +2284,25 @@ function TranscriptPane({
                 type="button"
                 key={cue.idx}
                 ref={isActive ? activeRef : undefined}
-                className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
-                  isActive ? 'bg-accent-soft' : 'hover:bg-surface-hover'
+                className={`flex w-full items-start gap-2.5 rounded-xl p-2.5 text-left transition-colors ${
+                  isActive
+                    ? 'border border-cue bg-cue shadow-pill'
+                    : 'border border-transparent hover:bg-surface-hover'
                 }`}
                 onClick={() => onSeek(cue.fromMs)}
                 data-cue-idx={cue.idx}
                 data-font-size={subtitleSettings.fontSize}
               >
                 <span
-                  className={`cue-marker shrink-0 font-mono tabular-nums ${sizeStyle.timestamp} ${
-                    isActive
-                      ? 'cue-marker-playing font-semibold text-accent-text'
-                      : 'text-fg-subtle'
+                  className={`cue-marker mt-0.5 shrink-0 font-mono tabular-nums ${sizeStyle.timestamp} ${
+                    isActive ? 'cue-marker-playing font-bold text-accent' : 'font-medium text-fg-subtle'
                   }`}
                 >
                   {formatTimestamp(cue.fromMs)}
                 </span>
                 <span
-                  className={`flex min-w-0 flex-1 flex-col ${sizeStyle.cueText} leading-[1.6] ${
-                    isActive ? 'font-medium text-fg' : 'text-fg-body'
+                  className={`flex min-w-0 flex-1 flex-col gap-0.5 ${sizeStyle.cueText} leading-snug ${
+                    isActive ? 'font-semibold text-cue-text' : 'text-fg'
                   }`}
                 >
                   {translation.viewMode === 'translation' && translatedText ? (
@@ -2392,7 +2311,13 @@ function TranscriptPane({
                     <>
                       <HighlightedText text={cue.content} matchIndices={matches} />
                       {translation.viewMode === 'bilingual' && translatedText && (
-                        <span className={`mt-0.5 ${sizeStyle.translatedSecondary} text-fg-muted`}>{translatedText}</span>
+                        <span
+                          className={`${sizeStyle.translatedSecondary} font-normal leading-snug ${
+                            isActive ? 'text-cue-text opacity-95' : 'text-fg-body'
+                          }`}
+                        >
+                          {translatedText}
+                        </span>
                       )}
                     </>
                   )}

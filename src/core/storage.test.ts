@@ -17,7 +17,13 @@ import {
   MAX_CACHED_TRANSCRIPTS,
   type SettingsRecord,
 } from './storage';
-import { DEFAULT_SETTINGS, type Settings } from './messaging';
+import {
+  DEFAULT_SETTINGS,
+  LEGACY_QUICK_PROMPTS,
+  isLegacyDefaultQuickPrompts,
+  type PromptPreset,
+  type Settings,
+} from './messaging';
 import type { Cue, Tid, Transcript } from './transcript';
 
 function createBarrier<T = void>() {
@@ -161,6 +167,83 @@ describe('storage settings migration and update', () => {
     expect(migrated.asr.apiKey).toBe('');
     expect(migrated.asr.model).toBe('qwen-audio-3.0-asr-flash');
     expect(migrated.asr.language).toBe('auto');
+  });
+
+  describe('schema 3: the quick-prompt rail is cut from six presets to three', () => {
+    /** The exact list that shipped before the trim. */
+    const legacySet = (): PromptPreset[] =>
+      LEGACY_QUICK_PROMPTS.map((legacy, index) => ({
+        id: legacy.id,
+        name: `旧 ${index}`,
+        prompt: legacy.prompt,
+        scope: legacy.id === 'preset-explain-selection' ? ('selection' as const) : ('video' as const),
+        enabled: true,
+        order: index,
+      }));
+
+    it('ships exactly three presets, all video-scoped, with no selection template left', () => {
+      expect(DEFAULT_SETTINGS.quickPrompts).toHaveLength(3);
+      expect(DEFAULT_SETTINGS.quickPrompts.map((p) => p.id)).toEqual([
+        'preset-summary',
+        'preset-explain',
+        'preset-steps',
+      ]);
+      for (const preset of DEFAULT_SETTINGS.quickPrompts) {
+        expect(preset.scope).toBe('video');
+        expect(preset.enabled).toBe(true);
+        // `{{selection}}` was never substituted anywhere, so no preset may carry it.
+        expect(preset.prompt).not.toContain('{{selection}}');
+      }
+    });
+
+    it('replaces an untouched legacy set, so an existing install stops showing six chips', () => {
+      const migrated = migrateSettings({ schemaVersion: 2, quickPrompts: legacySet() });
+
+      expect(migrated.quickPrompts).toEqual(DEFAULT_SETTINGS.quickPrompts);
+      expect(migrated.schemaVersion).toBe(SETTINGS_SCHEMA_VERSION);
+    });
+
+    it('keeps a list the reader edited, even when the ids still look like defaults', () => {
+      const edited = legacySet();
+      edited[0]!.prompt = '按我的口味总结这个视频。';
+
+      const migrated = migrateSettings({ schemaVersion: 2, quickPrompts: edited });
+
+      expect(migrated.quickPrompts).toEqual(edited);
+      expect(migrated.quickPrompts).toHaveLength(6);
+    });
+
+    it('keeps a hand-written list that happens to have six entries', () => {
+      const mine: PromptPreset[] = LEGACY_QUICK_PROMPTS.map((_, index) => ({
+        id: `mine-${index}`,
+        name: `我的 ${index}`,
+        prompt: `我的提示词 ${index}`,
+        scope: 'video',
+        enabled: true,
+        order: index,
+      }));
+
+      expect(migrateSettings({ schemaVersion: 2, quickPrompts: mine }).quickPrompts).toEqual(mine);
+    });
+
+    it('falls back to the defaults for a missing or empty list', () => {
+      expect(migrateSettings({ schemaVersion: 2 }).quickPrompts).toEqual(
+        DEFAULT_SETTINGS.quickPrompts,
+      );
+      expect(migrateSettings({ schemaVersion: 2, quickPrompts: [] }).quickPrompts).toEqual(
+        DEFAULT_SETTINGS.quickPrompts,
+      );
+    });
+
+    it('recognises the legacy set regardless of order, enabled flag, or renaming', () => {
+      const shuffled = legacySet().reverse();
+      shuffled[0]!.enabled = false;
+      shuffled[1]!.name = '随手改了个名字';
+
+      expect(isLegacyDefaultQuickPrompts(shuffled)).toBe(true);
+      expect(isLegacyDefaultQuickPrompts(DEFAULT_SETTINGS.quickPrompts)).toBe(false);
+      expect(isLegacyDefaultQuickPrompts(legacySet().slice(0, 5))).toBe(false);
+    });
   });
 
   it('provides Alibaba Cloud Bailian Qwen Audio as default ASR model with auto language', () => {

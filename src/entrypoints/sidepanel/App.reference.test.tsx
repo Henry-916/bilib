@@ -83,6 +83,8 @@ describe('App citation and reference timestamp integration', () => {
       innerHeight: 800,
       innerWidth: 500,
       getSelection: () => null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
     });
     vi.stubGlobal('document', {
       documentElement: { classList: { toggle: vi.fn() }, setAttribute: vi.fn() },

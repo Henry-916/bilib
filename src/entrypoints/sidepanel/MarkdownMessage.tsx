@@ -118,7 +118,7 @@ export function MarkdownMessage({
     code: ({ children, className }) => {
       return (
         <code
-          className={`rounded-md bg-surface-strong px-1 py-0.5 font-mono text-[12px] text-pink-600 dark:text-pink-400 ${className ?? ''}`}
+          className={`rounded-md bg-accent-soft px-1 py-0.5 font-mono text-[12px] text-accent-text ${className ?? ''}`}
         >
           {children}
         </code>
@@ -126,7 +126,7 @@ export function MarkdownMessage({
     },
 
     p: ({ children }) => (
-      <p className="my-2 first:mt-0 last:mb-0 text-body text-fg-body">
+      <p className="my-2 first:mt-0 last:mb-0 text-body text-fg">
         {children}
       </p>
     ),
@@ -150,13 +150,13 @@ export function MarkdownMessage({
     ),
 
     ul: ({ children }) => (
-      <ul className="my-2 list-disc space-y-1 pl-[18px] text-body text-fg-body marker:text-fg-subtle">
+      <ul className="my-2 list-disc space-y-1.5 pl-[18px] text-body text-fg-body marker:text-accent">
         {children}
       </ul>
     ),
 
     ol: ({ children }) => (
-      <ol className="my-2 list-decimal space-y-1 pl-[18px] text-body text-fg-body marker:text-fg-subtle">
+      <ol className="my-2 list-decimal space-y-1.5 pl-[18px] text-body text-fg-body marker:text-accent">
         {children}
       </ol>
     ),
@@ -225,10 +225,10 @@ export function MarkdownMessage({
       </div>
 
       {content.trim().length > 0 && (
-        <div className="mt-1 flex items-center justify-end text-meta text-fg-subtle opacity-0 transition-opacity focus-within:opacity-100 group-hover/markdown:opacity-100">
+        <div className="mt-1.5 flex items-center gap-3 text-meta text-fg-subtle">
           <button
             type="button"
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
+            className="inline-flex items-center gap-1 transition-colors hover:text-fg-muted hover:underline"
             onClick={() => void copyMessage(content)}
             title="复制 Markdown 原文"
             aria-label="复制 Markdown 原文"
@@ -257,23 +257,23 @@ function CodeCard({ language, rawCode }: { language: string; rawCode: string }) 
   const { status, copy } = useCopyTimeout();
 
   return (
-    <div className="my-2.5 overflow-hidden rounded-xl bg-[#0f1420] text-neutral-100 shadow-pill ring-1 ring-inset ring-white/5">
-      <div className="flex items-center justify-between border-b border-white/5 bg-white/[0.03] px-2.5 py-1 font-mono text-meta text-neutral-400">
+    <div className="my-2.5 overflow-hidden rounded-xl border border-subtle bg-accent-soft">
+      <div className="flex items-center justify-between border-b border-subtle px-3 py-1 font-mono text-meta text-fg-muted">
         <span className="lowercase">{language}</span>
         <button
           type="button"
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-neutral-700/70 hover:text-neutral-200"
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-accent-soft-hover hover:text-fg"
           onClick={() => void copy(rawCode)}
           title="复制代码"
           aria-label="复制代码"
         >
           {status === 'copied' ? (
             <>
-              <CheckIcon className="w-3 h-3 text-emerald-400" />
-              <span className="text-emerald-400">已复制</span>
+              <CheckIcon className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+              <span className="text-emerald-600 dark:text-emerald-400">已复制</span>
             </>
           ) : status === 'error' ? (
-            <span className="text-red-400">复制失败</span>
+            <span className="text-red-500">复制失败</span>
           ) : (
             <>
               <CopyIcon className="w-3 h-3" />
@@ -282,7 +282,7 @@ function CodeCard({ language, rawCode }: { language: string; rawCode: string }) 
           )}
         </button>
       </div>
-      <div className="overflow-x-auto p-3 font-mono text-[12px] leading-[1.6]">
+      <div className="overflow-x-auto px-3 py-2.5 font-mono text-[12px] leading-[1.6] text-fg">
         <pre className="!m-0 !bg-transparent !p-0">
           <code>{rawCode}</code>
         </pre>

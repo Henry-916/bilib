@@ -15,7 +15,7 @@ export interface ContextPillProps {
 }
 
 const TONE_CLASSES: Record<ContextPillTone, string> = {
-  neutral: 'bg-neutral-100 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300',
+  neutral: 'bg-accent-soft-hover text-accent-text',
   primary: 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300',
   success: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
   warning: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',

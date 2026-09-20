@@ -61,7 +61,7 @@ export function ChatMessageBubble({
   if (entry.role === 'user') {
     return (
       <div className="flex justify-end text-right" data-testid="user-message-bubble">
-        <div className="inline-block max-w-[85%] break-words rounded-2xl rounded-br-md bg-accent px-3.5 py-2 text-left text-body text-accent-fg shadow-pill">
+        <div className="inline-block max-w-[85%] break-words rounded-2xl rounded-tr-sm bg-accent px-3.5 py-2.5 text-left text-body text-accent-fg shadow-pill">
           {entry.attachments && entry.attachments.length > 0 ? (
             <>
               {entry.attachments.map((attachment, index) => (
@@ -96,7 +96,7 @@ export function ChatMessageBubble({
     !hasReferences;
 
   return (
-    <div className="space-y-1.5" data-testid="assistant-message-bubble">
+    <div className="space-y-2.5" data-testid="assistant-message-bubble">
       {entry.reasoning ? <Reasoning text={entry.reasoning} answering={Boolean(entry.text)} /> : null}
       {hasTools
         ? tools.map((tool) => (
@@ -187,24 +187,25 @@ export function Reasoning({ text, answering }: { text: string; answering: boolea
 
   return (
     <div
-      className="rounded-lg bg-surface text-meta"
+      className="overflow-hidden rounded-xl border border-subtle bg-accent-soft text-meta"
       data-testid="reasoning-block"
     >
       <button
         type="button"
-        className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-fg-muted transition-colors hover:text-fg"
+        className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-control font-medium text-fg-body transition-colors hover:text-fg"
         onClick={() => setOverride(!open)}
         data-testid="reasoning-toggle"
       >
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+        <span>{answering ? '思考过程' : '正在思考…'}</span>
         <ChevronRightIcon
-          className={`h-3.5 w-3.5 text-fg-subtle transition-transform duration-200 motion-reduce:transition-none ${open ? 'rotate-90' : ''}`}
+          className={`ml-auto h-3.5 w-3.5 shrink-0 text-fg-subtle transition-transform duration-200 motion-reduce:transition-none ${open ? 'rotate-90' : ''}`}
         />
-        <span className="font-medium">{answering ? '思考过程' : '正在思考…'}</span>
       </button>
       {open && (
         <div
           ref={bodyRef}
-          className="max-h-40 overflow-y-auto whitespace-pre-wrap border-t border-subtle px-2.5 py-2 font-mono text-meta leading-normal break-all text-fg-muted"
+          className="max-h-40 overflow-y-auto whitespace-pre-wrap border-t border-subtle px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all text-fg-body"
           data-testid="reasoning-body"
         >
           {text}
@@ -241,16 +242,16 @@ export function ToolStep({
 
   return (
     <div
-      className={`rounded-lg text-meta transition-colors ${
+      className={`overflow-hidden rounded-xl border text-meta transition-colors ${
         waiting
-          ? 'border border-amber-300 bg-amber-50/70 dark:border-amber-700/80 dark:bg-amber-950/40'
-          : 'bg-surface'
+          ? 'border-amber-300 bg-amber-50/70 dark:border-amber-700/80 dark:bg-amber-950/40'
+          : 'border-subtle bg-accent-soft'
       }`}
       data-testid="tool-step"
     >
       <button
         type="button"
-        className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-surface-hover"
+        className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left transition-colors hover:bg-accent-soft-hover"
         onClick={() => setOpen(!open)}
         data-testid="tool-step-toggle"
       >
@@ -267,7 +268,7 @@ export function ToolStep({
       </button>
       {open && (
         <div
-          className="space-y-1.5 border-t border-subtle px-2.5 py-2 font-mono text-meta leading-normal break-all"
+          className="space-y-1.5 border-t border-subtle px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all"
           data-testid="tool-step-details"
         >
           <Snippet label="参数" body={prettyJson(tool.args)} />

@@ -3,6 +3,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Conversation, FetchFailure, Settings } from '@/core/messaging';
 import { videoKey as makeVideoKey, type Transcript, type VideoInfo } from '@/core/transcript';
 
+/**
+ * The conversation actions live in the chat pane now, not the global header, so
+ * a test that parks on 字幕 has to come back before it can reach them.
+ */
+async function ensureChatTab(renderer: ReactTestRenderer) {
+  const chatTab = renderer.root
+    .findAllByProps({ role: 'tab' })
+    .find((b) => b.props['aria-label'] === '对话');
+  if (chatTab && chatTab.props['aria-selected'] !== true) {
+    await act(async () => {
+      chatTab.props.onClick();
+    });
+  }
+}
+
+
 const mockVideo: VideoInfo = {
   tid: 'generic',
   vid: 'video-ia-1',
@@ -135,6 +151,8 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
       innerHeight: 800,
       innerWidth: 500,
       getSelection: () => null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
     });
     vi.stubGlobal('document', {
       documentElement: { classList: { toggle: vi.fn() }, setAttribute: vi.fn() },
@@ -318,8 +336,10 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     expect(scopeOpenerButtons).toHaveLength(0);
 
     // 新会话 & 历史会话 buttons
+    await ensureChatTab(renderer);
     const newConvBtn = renderer.root.findByProps({ 'aria-label': '新建会话' });
     expect(newConvBtn).toBeDefined();
+    await ensureChatTab(renderer);
     const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
     expect(historyBtn).toBeDefined();
 
@@ -387,7 +407,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
 
     // Should default to transcript tab since no subtitles and unfetched
     const tabButtons = renderer.root.findAllByProps({ role: 'tab' });
-    const transcriptTab = tabButtons.find((b) => getNodeText(b) === '字幕');
+    const transcriptTab = tabButtons.find((b) => b.props['aria-label'] === '字幕');
     expect(transcriptTab?.props['aria-selected']).toBe(true);
 
     const unfetchedCard = renderer.root.findByProps({ 'data-testid': 'empty-state-unfetched' });
@@ -412,7 +432,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
 
     // Switch to transcript tab
     const tabButtons = renderer.root.findAllByProps({ role: 'tab' });
-    const transcriptTab = tabButtons.find((b) => getNodeText(b) === '字幕');
+    const transcriptTab = tabButtons.find((b) => b.props['aria-label'] === '字幕');
     await act(async () => {
       transcriptTab?.props.onClick();
     });
@@ -439,7 +459,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
 
     // Switch to transcript tab
     const tabButtons = renderer.root.findAllByProps({ role: 'tab' });
-    const transcriptTab = tabButtons.find((b) => getNodeText(b) === '字幕');
+    const transcriptTab = tabButtons.find((b) => b.props['aria-label'] === '字幕');
     await act(async () => {
       transcriptTab?.props.onClick();
     });
@@ -474,7 +494,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     });
 
     const tabButtons = renderer.root.findAllByProps({ role: 'tab' });
-    const transcriptTab = tabButtons.find((b) => getNodeText(b) === '字幕');
+    const transcriptTab = tabButtons.find((b) => b.props['aria-label'] === '字幕');
     await act(async () => {
       transcriptTab?.props.onClick();
     });
@@ -506,7 +526,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     });
 
     const tabButtons = renderer.root.findAllByProps({ role: 'tab' });
-    const transcriptTab = tabButtons.find((b) => getNodeText(b) === '字幕');
+    const transcriptTab = tabButtons.find((b) => b.props['aria-label'] === '字幕');
     await act(async () => {
       transcriptTab?.props.onClick();
     });
@@ -532,7 +552,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     });
 
     const tabButtons = renderer.root.findAllByProps({ role: 'tab' });
-    const transcriptTab = tabButtons.find((b) => getNodeText(b) === '字幕');
+    const transcriptTab = tabButtons.find((b) => b.props['aria-label'] === '字幕');
     await act(async () => {
       transcriptTab?.props.onClick();
     });
@@ -560,7 +580,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     });
 
     const tabButtons = renderer.root.findAllByProps({ role: 'tab' });
-    const transcriptTab = tabButtons.find((b) => getNodeText(b) === '字幕');
+    const transcriptTab = tabButtons.find((b) => b.props['aria-label'] === '字幕');
 
     // Click '字幕'
     await act(async () => {
@@ -587,7 +607,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
 
     // User switches to 'chat' tab
     const tabButtons = renderer.root.findAllByProps({ role: 'tab' });
-    const chatTab = tabButtons.find((b) => getNodeText(b) === '对话');
+    const chatTab = tabButtons.find((b) => b.props['aria-label'] === '对话');
     await act(async () => {
       chatTab?.props.onClick();
     });
@@ -649,30 +669,6 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
       menuContainer?.props.onKeyDown({ key: 'Escape', stopPropagation: vi.fn(), preventDefault: vi.fn() });
     });
     expect(renderer.root.findAllByProps({ 'data-testid': 'overflow-menu-settings' }).length).toBe(0);
-  });
-
-  it('12. History Drawer: enables export button when active conversation exists', async () => {
-    let renderer!: ReactTestRenderer;
-    await act(async () => {
-      renderer = create(<App />);
-      renderers.push(renderer);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    // Open history drawer
-    const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
-    await act(async () => {
-      historyBtn.props.onClick();
-    });
-
-    const drawer = renderer.root.findByType(ConversationDrawer);
-    expect(drawer.props.isOpen).toBe(true);
-
-    const exportBtn = renderer.root.findByProps({ 'aria-label': '导出会话记录 (Markdown)' });
-    expect(exportBtn).toBeDefined();
-    // Enabled when active conversation exists
-    expect(exportBtn.props.disabled).toBe(false);
   });
 
   it('13. Workspace activation (Phase 0 bug fix): tab with hash only activates and focuses, no url passed', async () => {
@@ -783,7 +779,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
 
     // While slow GET is in-flight, user explicitly switches to 'transcript' tab
     const tabButtons = renderer.root.findAllByProps({ role: 'tab' });
-    const transcriptTab = tabButtons.find((b) => getNodeText(b) === '字幕');
+    const transcriptTab = tabButtons.find((b) => b.props['aria-label'] === '字幕');
     await act(async () => {
       transcriptTab?.props.onClick();
     });
@@ -801,7 +797,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
 
     // User choice 'transcript' MUST be preserved and NOT overwritten by stale GET!
     const updatedTabButtons = renderer.root.findAllByProps({ role: 'tab' });
-    const updatedTranscriptTab = updatedTabButtons.find((b) => getNodeText(b) === '字幕');
+    const updatedTranscriptTab = updatedTabButtons.find((b) => b.props['aria-label'] === '字幕');
     expect(updatedTranscriptTab?.props['aria-selected']).toBe(true);
   });
 
@@ -824,7 +820,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     });
 
     // User switches to 'transcript'
-    const transcriptTab = renderer.root.findAllByProps({ role: 'tab' }).find((b) => getNodeText(b) === '字幕');
+    const transcriptTab = renderer.root.findAllByProps({ role: 'tab' }).find((b) => b.props['aria-label'] === '字幕');
     await act(async () => {
       transcriptTab?.props.onClick();
     });
@@ -838,7 +834,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     // Stored and active state remains 'transcript'
     expect(localStorageData['ui.sidepanel.lastTab']).toBe('transcript');
     const finalTabs = renderer.root.findAllByProps({ role: 'tab' });
-    const finalTranscriptTab = finalTabs.find((b) => getNodeText(b) === '字幕');
+    const finalTranscriptTab = finalTabs.find((b) => b.props['aria-label'] === '字幕');
     expect(finalTranscriptTab?.props['aria-selected']).toBe(true);
   });
 
@@ -865,7 +861,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
 
     // Restores remembered 'chat' tab
     const tabButtons = renderer.root.findAllByProps({ role: 'tab' });
-    const chatTab = tabButtons.find((b) => getNodeText(b) === '对话');
+    const chatTab = tabButtons.find((b) => b.props['aria-label'] === '对话');
     expect(chatTab?.props['aria-selected']).toBe(true);
   });
 
@@ -880,7 +876,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     });
 
     // User interacts with tab
-    const transcriptTab = renderer.root.findAllByProps({ role: 'tab' }).find((b) => getNodeText(b) === '字幕');
+    const transcriptTab = renderer.root.findAllByProps({ role: 'tab' }).find((b) => b.props['aria-label'] === '字幕');
     await act(async () => {
       transcriptTab?.props.onClick();
     });
@@ -902,7 +898,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
 
     // Must re-evaluate: forces 'transcript' tab for unfetched video
     const newTabButtons = renderer.root.findAllByProps({ role: 'tab' });
-    const newTranscriptTab = newTabButtons.find((b) => getNodeText(b) === '字幕');
+    const newTranscriptTab = newTabButtons.find((b) => b.props['aria-label'] === '字幕');
     expect(newTranscriptTab?.props['aria-selected']).toBe(true);
   });
 
@@ -1012,6 +1008,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     });
 
     // Open history drawer
+    await ensureChatTab(renderer);
     const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
@@ -1081,7 +1078,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     expect(getNodeText(unjoined[0])).toContain('未加入项目');
   });
 
-  it('24. Export race safety: defers message request, switches active conversation while pending, and proves export safely aborts without exporting stale messages', async () => {
+  it('24. Export race safety: switching conversations mid-flight cannot redirect an export — the row you clicked is the file you get', async () => {
     conversationsList = [
       {
         id: 'conv-1',
@@ -1137,15 +1134,16 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     });
 
     // Open history drawer
+    await ensureChatTab(renderer);
     const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
     });
 
-    // Click active export button in drawer header
-    const exportActiveBtn = renderer.root.findByProps({ 'aria-label': '导出会话记录 (Markdown)' });
+    // Export 会话 1 from its own row
+    const exportConv1Btn = renderer.root.findByProps({ 'data-testid': 'export-conversation-conv-1' });
     act(() => {
-      exportActiveBtn.props.onClick();
+      exportConv1Btn.props.onClick();
     });
 
     // While GET_CONVERSATION_MESSAGES for conv-1 is pending, user switches to conv-2
@@ -1163,8 +1161,15 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
       await Promise.resolve();
     });
 
-    // Active export must have aborted cleanly: no file downloaded with mismatched/stale data!
-    expect(downloadedFiles).toHaveLength(0);
+    // The export names its own target, so switching away cannot point it at the
+    // wrong conversation. It finishes, and what lands is 会话 1 — never 会话 2.
+    //
+    // The drawer header used to hold an "export whatever is active" button, and
+    // that one had to abort here because the switch made its target ambiguous.
+    // Exporting per row removes the ambiguity rather than guarding against it.
+    expect(downloadedFiles).toHaveLength(1);
+    expect(downloadedFiles[0]?.filename).toBe('会话 1.md');
+    expect(downloadedFiles[0]?.content).toContain('会话1的旧内容');
   });
 
   it('25. Sticky Tab: slow GET combined with video change and no-video -> unfetched video maintains forced recovery/transcript semantics', async () => {
@@ -1204,7 +1209,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
 
     // Tab must remain 'transcript' for the unfetched video, slow GET must not override!
     const tabButtons = renderer.root.findAllByProps({ role: 'tab' });
-    const transcriptTab = tabButtons.find((b) => getNodeText(b) === '字幕');
+    const transcriptTab = tabButtons.find((b) => b.props['aria-label'] === '字幕');
     expect(transcriptTab?.props['aria-selected']).toBe(true);
   });
 
@@ -1222,7 +1227,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
 
     // User explicitly selects '对话' tab while on no-video page
     const tabButtons = renderer.root.findAllByProps({ role: 'tab' });
-    const chatTab = tabButtons.find((b) => getNodeText(b) === '对话');
+    const chatTab = tabButtons.find((b) => b.props['aria-label'] === '对话');
     await act(async () => {
       chatTab?.props.onClick();
     });
@@ -1240,8 +1245,96 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
 
     // A new video lifecycle MUST force 'transcript' tab regardless of user's prior choice on no-video!
     const newTabButtons = renderer.root.findAllByProps({ role: 'tab' });
-    const transcriptTab = newTabButtons.find((b) => getNodeText(b) === '字幕');
+    const transcriptTab = newTabButtons.find((b) => b.props['aria-label'] === '字幕');
     expect(transcriptTab?.props['aria-selected']).toBe(true);
+  });
+
+  it('33. Deleting a conversation asks inside the row, never through window.confirm', async () => {
+    conversationsList = [
+      {
+        id: 'conv-doomed',
+        title: '要删掉的会话',
+        scope: 'video',
+        video: mockVideo,
+        videoKey: makeVideoKey(mockVideo),
+        createdAt: 100,
+        updatedAt: 100,
+        status: 'active',
+        projectIds: [],
+      },
+    ];
+
+    // A native confirm would block the whole extension page, so the component
+    // must never reach for one — calling this fails the test outright.
+    const nativeConfirm = vi.fn(() => {
+      throw new Error('window.confirm must not be used inside the panel');
+    });
+    (window as unknown as Record<string, unknown>)['confirm'] = nativeConfirm;
+
+    send.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
+      if (message.type === 'GET_SETTINGS') return settings;
+      if (message.type === 'GET_VIDEO_STATE') {
+        return { video: currentVideo, transcript: currentTranscript, currentMs: 0 };
+      }
+      if (message.type === 'GET_CONVERSATIONS') return conversationsList;
+      if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
+      if (message.type === 'GET_PROJECTS') return projectsList;
+      if (message.type === 'GET_SOURCE_PROJECTS') return [];
+      return null;
+    });
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+    });
+
+    await ensureChatTab(renderer);
+    const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
+    await act(async () => {
+      historyBtn.props.onClick();
+    });
+
+    const deletions = () =>
+      send.mock.calls.filter(([m]) => m.type === 'DELETE_CONVERSATION').length;
+
+    // First click only arms it: the prompt appears in the row and nothing is sent.
+    const deleteBtn = renderer.root.findByProps({ 'data-testid': 'delete-conversation-conv-doomed' });
+    await act(async () => {
+      deleteBtn.props.onClick({ stopPropagation: () => {} });
+    });
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    expect(deletions()).toBe(0);
+
+    const prompt = renderer.root.findByProps({ 'data-testid': 'delete-confirm-conv-doomed' });
+    expect(prompt.props.role).toBe('alertdialog');
+
+    // Cancelling puts the row back and still sends nothing.
+    await act(async () => {
+      renderer.root
+        .findByProps({ 'data-testid': 'delete-confirm-conv-doomed-cancel' })
+        .props.onClick({ stopPropagation: () => {} });
+    });
+    expect(
+      renderer.root.findAllByProps({ 'data-testid': 'delete-confirm-conv-doomed' }),
+    ).toHaveLength(0);
+    expect(deletions()).toBe(0);
+
+    // Only the second, explicit click deletes.
+    await act(async () => {
+      renderer.root
+        .findByProps({ 'data-testid': 'delete-conversation-conv-doomed' })
+        .props.onClick({ stopPropagation: () => {} });
+    });
+    await act(async () => {
+      renderer.root
+        .findByProps({ 'data-testid': 'delete-confirm-conv-doomed-accept' })
+        .props.onClick({ stopPropagation: () => {} });
+      await Promise.resolve();
+    });
+    expect(deletions()).toBe(1);
+    expect(nativeConfirm).not.toHaveBeenCalled();
   });
 
   it('27. ConversationDrawer per-row export action is revealed and accessible on keyboard focus before clicking', async () => {
@@ -1281,6 +1374,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     });
 
     // Open history drawer
+    await ensureChatTab(renderer);
     const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
@@ -1357,12 +1451,14 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     });
 
     // Open drawer and export active conversation
+    await ensureChatTab(renderer);
     const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
     });
 
-    const exportBtn = renderer.root.findByProps({ 'aria-label': '导出会话记录 (Markdown)' });
+    // Exported from its own row; the drawer header no longer carries an export.
+    const exportBtn = renderer.root.findByProps({ 'data-testid': 'export-conversation-conv-temp-1' });
     await act(async () => {
       exportBtn.props.onClick();
       await Promise.resolve();
@@ -1429,12 +1525,14 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
       await Promise.resolve();
     });
 
+    await ensureChatTab(renderer);
     const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
     });
 
-    const exportBtn = renderer.root.findByProps({ 'aria-label': '导出会话记录 (Markdown)' });
+    // Exported from its own row; the drawer header no longer carries an export.
+    const exportBtn = renderer.root.findByProps({ 'data-testid': 'export-conversation-conv-temp-2' });
     await act(async () => {
       exportBtn.props.onClick();
       await Promise.resolve();
@@ -1496,13 +1594,14 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     expect(renderer.root.findAllByType('p').some((p) => getNodeText(p).includes('来自持久化数据库的发言'))).toBe(false);
 
     // Open history drawer and click export
+    await ensureChatTab(renderer);
     const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
     });
 
-    const exportBtn = renderer.root.findByProps({ 'aria-label': '导出会话记录 (Markdown)' });
-    expect(exportBtn.props.disabled).toBe(false);
+    // Exported from its own row; the drawer header no longer carries an export.
+    const exportBtn = renderer.root.findByProps({ 'data-testid': 'export-conversation-conv-durable-only' });
 
     await act(async () => {
       exportBtn.props.onClick();
@@ -1516,7 +1615,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     expect(downloadedFiles[0]?.content).toContain('来自持久化数据库的发言');
   });
 
-  it('31. Export (d): active conversation switch during each fallback case aborts and does not download', async () => {
+  it('31. Export (d): once you switch away mid-export the live-entry fallback is refused, so nothing downloads', async () => {
     currentTranscript = mockTranscript;
     conversationsList = [
       {
@@ -1581,13 +1680,16 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
       await Promise.resolve();
     });
 
+    await ensureChatTab(renderer);
     const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
     });
 
-    // Trigger export
-    const exportBtn = renderer.root.findByProps({ 'aria-label': '导出会话记录 (Markdown)' });
+    // Trigger export from the conversation's own row
+    const exportBtn = renderer.root.findByProps({
+      'data-testid': 'export-conversation-conv-pending-fallback',
+    });
     act(() => {
       exportBtn.props.onClick();
     });
@@ -1606,7 +1708,8 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
       await Promise.resolve();
     });
 
-    // Aborted: no download occurred
+    // The durable response was empty and the live entries now belong to another
+    // conversation, so there is nothing safe to write and nothing is written.
     expect(downloadedFiles).toHaveLength(0);
   });
 
@@ -1676,12 +1779,14 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     expect(renderer.root.findAllByType('p').some((p) => getNodeText(p).includes('未就绪的哨兵陈旧消息'))).toBe(true);
 
     // Open history drawer and click export while session is restoring/not ready
+    await ensureChatTab(renderer);
     const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
     });
 
-    const exportBtn = renderer.root.findByProps({ 'aria-label': '导出会话记录 (Markdown)' });
+    // Exported from its own row; the drawer header no longer carries an export.
+    const exportBtn = renderer.root.findByProps({ 'data-testid': 'export-conversation-conv-restoring-target' });
     await act(async () => {
       exportBtn.props.onClick();
       await Promise.resolve();

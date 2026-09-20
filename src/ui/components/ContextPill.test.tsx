@@ -13,8 +13,8 @@ describe('ContextPill', () => {
     const pill = renderer.root.findByProps({ 'data-testid': 'context-pill' });
     expect(pill).toBeDefined();
     expect(pill.props.title).toBe('测试项目');
-    expect(pill.props.className).toContain('bg-neutral-100');
-    expect(pill.props.className).toContain('dark:bg-neutral-800');
+    expect(pill.props.className).toContain('bg-accent-soft-hover');
+    expect(pill.props.className).toContain('text-accent-text');
     // Flex shrinking classes
     expect(pill.props.className).toContain('min-w-0');
     expect(pill.props.className).toContain('max-w-full');

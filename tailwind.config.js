@@ -31,6 +31,10 @@ export default {
           strong: 'var(--vsub-surface-strong)',
           raised: 'var(--vsub-raised)',
         },
+        cue: {
+          DEFAULT: 'var(--vsub-cue-bg)',
+          text: 'var(--vsub-cue-text)',
+        },
         fg: {
           DEFAULT: 'var(--vsub-fg)',
           body: 'var(--vsub-fg-body)',
@@ -43,6 +47,7 @@ export default {
         strong: 'var(--vsub-border-strong)',
         accent: 'var(--vsub-accent)',
         'accent-soft': 'var(--vsub-accent-border)',
+        cue: 'var(--vsub-cue-border)',
       },
       ringColor: {
         accent: 'var(--vsub-accent)',
