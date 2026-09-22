@@ -733,7 +733,14 @@ export function ToolStep({
         </div>
       )}
       {waiting && (
-        <div className="border-t border-amber-200/80 p-2 dark:border-amber-800/80" data-testid="tool-confirm-section">
+        <div
+          className={
+            skin === 'exlibris'
+              ? 'p-2'
+              : 'border-t border-amber-200/80 p-2 dark:border-amber-800/80'
+          }
+          data-testid="tool-confirm-section"
+        >
           <p className="text-meta leading-snug text-amber-900 dark:text-amber-200">
             {tool.write ? '这个调用会改动对方的数据，确定执行？' : '确定执行这个调用？'}
           </p>

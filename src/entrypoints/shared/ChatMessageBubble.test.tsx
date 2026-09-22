@@ -259,6 +259,10 @@ describe('ChatMessageBubble & display helpers', () => {
       );
       expect(detailsExlibris.props.className).not.toContain('border-t');
       expect(detailsExlibris.props.className).not.toContain('border-subtle');
+
+      const confirmExlibris = rExlibris.root.findByProps({ 'data-testid': 'tool-confirm-section' });
+      expect(confirmExlibris.props.className).toBe('p-2');
+      expect(confirmExlibris.props.className).not.toContain('border-t');
     });
   });
 
