@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import type { ChatAttachment } from '@/core/messaging';
 import { send } from '@/core/messaging';
 import type { MessageReference } from '@/core/references';
@@ -368,20 +368,22 @@ function ExLibrisReferenceSection({
             label="Cited Passage"
             testId="plate-card"
             footer={
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onReferenceTime(plateRef);
-                }}
-                className="inline-flex cursor-pointer items-center justify-center border-0 bg-transparent p-0 font-mono text-[9.5px] tracking-[0.1em] text-accent-text transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-                title={getFooterTimeLabel(plateRef)}
-                aria-label={getFooterTimeLabel(plateRef)}
-                data-testid="plate-jump-button"
-              >
-                {getFooterTimeLabel(plateRef)}
-              </button>
+              <span data-testid="plate-jump-button">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onReferenceTime(plateRef);
+                  }}
+                  className="inline-flex cursor-pointer items-center justify-center border-0 bg-transparent p-0 font-mono text-[9.5px] tracking-[0.1em] text-accent-text transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                  title={getFooterTimeLabel(plateRef)}
+                  aria-label={getFooterTimeLabel(plateRef)}
+                  data-testid="reference-time-chip"
+                >
+                  {getFooterTimeLabel(plateRef)}
+                </button>
+              </span>
             }
           >
             <blockquote
@@ -458,6 +460,7 @@ function FootnotePill({
   onReferenceTime: (reference: MessageReferenceWithVideo) => void;
 }) {
   const [showTip, setShowTip] = useState(false);
+  const reactId = useId();
   const timeRange = formatReferenceRange(reference.fromMs, reference.toMs) || (
     typeof reference.fromMs === 'number' && reference.fromMs >= 0
       ? formatTimestamp(reference.fromMs)
@@ -465,7 +468,9 @@ function FootnotePill({
   );
   const stampLabel = timeRange ? `✦ ${timeRange}` : '✦ 来源';
   const hasTip = Boolean(sourceQuote?.en);
-  const tipId = `cite-tip-${reference.id || index}`;
+  const sanitizedRefId = (reference.id || String(index)).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const sanitizedReactId = reactId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const tipId = `cite-tip-${sanitizedReactId}-${sanitizedRefId}`;
 
   return (
     <div
@@ -643,9 +648,11 @@ export function Reasoning({
       {open && (
         <div
           ref={bodyRef}
-          className={`max-h-40 overflow-y-auto whitespace-pre-wrap px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all text-fg-body ${
-            skin === 'exlibris' ? '' : 'border-t border-subtle'
-          }`}
+          className={
+            skin === 'exlibris'
+              ? 'max-h-40 overflow-y-auto whitespace-pre-wrap px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all text-fg-body'
+              : 'max-h-40 overflow-y-auto whitespace-pre-wrap border-t border-subtle px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all text-fg-body'
+          }
           data-testid="reasoning-body"
         >
           {text}
@@ -714,9 +721,11 @@ export function ToolStep({
       </button>
       {open && (
         <div
-          className={`space-y-1.5 px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all ${
-            skin === 'exlibris' ? '' : 'border-t border-subtle'
-          }`}
+          className={
+            skin === 'exlibris'
+              ? 'space-y-1.5 px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all'
+              : 'space-y-1.5 border-t border-subtle px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all'
+          }
           data-testid="tool-step-details"
         >
           <Snippet label="参数" body={prettyJson(tool.args)} />
@@ -724,7 +733,7 @@ export function ToolStep({
         </div>
       )}
       {waiting && (
-        <div className="p-2 border-t border-amber-200/80 dark:border-amber-800/80" data-testid="tool-confirm-section">
+        <div className="border-t border-amber-200/80 p-2 dark:border-amber-800/80" data-testid="tool-confirm-section">
           <p className="text-meta leading-snug text-amber-900 dark:text-amber-200">
             {tool.write ? '这个调用会改动对方的数据，确定执行？' : '确定执行这个调用？'}
           </p>

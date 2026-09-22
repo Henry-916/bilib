@@ -155,21 +155,25 @@ describe('ChatMessageBubble & display helpers', () => {
         reasoning: '思考中',
       };
 
-      // 1. Default skin
+      // 1. Default skin: exact string equality check
       let rDefault!: ReactTestRenderer;
       act(() => {
         rDefault = create(<ChatMessageBubble entry={entry} skin="default" />);
       });
       const bodyDefault = rDefault.root.findByProps({ 'data-testid': 'reasoning-body' });
-      expect(bodyDefault.props.className).toContain('border-t');
-      expect(bodyDefault.props.className).toContain('border-subtle');
+      expect(bodyDefault.props.className).toBe(
+        'max-h-40 overflow-y-auto whitespace-pre-wrap border-t border-subtle px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all text-fg-body',
+      );
 
-      // 2. Ex Libris skin
+      // 2. Ex Libris skin: exact string equality check
       let rExlibris!: ReactTestRenderer;
       act(() => {
         rExlibris = create(<ChatMessageBubble entry={entry} skin="exlibris" />);
       });
       const bodyExlibris = rExlibris.root.findByProps({ 'data-testid': 'reasoning-body' });
+      expect(bodyExlibris.props.className).toBe(
+        'max-h-40 overflow-y-auto whitespace-pre-wrap px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all text-fg-body',
+      );
       expect(bodyExlibris.props.className).not.toContain('border-t');
       expect(bodyExlibris.props.className).not.toContain('border-subtle');
     });
@@ -215,44 +219,44 @@ describe('ChatMessageBubble & display helpers', () => {
       expect(onConfirm).toHaveBeenCalledWith('tool-call-1', false);
     });
 
-    it('Fix 5: ToolStep details retains border-t border-subtle in default skin and removes it in exlibris', () => {
-      const tool: ToolRunDisplay = {
+    it('Fix 5: ToolStep details and confirm-section retain exact classes in default skin and removes top border in exlibris', () => {
+      const toolWaiting: ToolRunDisplay = {
         id: 'tool-call-1',
         name: 'test_tool',
         args: '{"foo":"bar"}',
-        status: 'ok',
+        status: 'confirm',
         display: '测试工具',
       };
       const entry: ChatEntryDisplay = {
         role: 'assistant',
         text: '',
-        tools: [tool],
+        tools: [toolWaiting],
       };
 
-      // 1. Default skin
+      // 1. Default skin: exact string equality checks
       let rDefault!: ReactTestRenderer;
       act(() => {
         rDefault = create(<ChatMessageBubble entry={entry} skin="default" />);
       });
-      // Click toggle to open details
-      const toggleDefault = rDefault.root.findByProps({ 'data-testid': 'tool-step-toggle' });
-      act(() => {
-        toggleDefault.props.onClick();
-      });
+      // status='confirm' sets waiting=true which auto-opens details via useEffect
       const detailsDefault = rDefault.root.findByProps({ 'data-testid': 'tool-step-details' });
-      expect(detailsDefault.props.className).toContain('border-t');
-      expect(detailsDefault.props.className).toContain('border-subtle');
+      expect(detailsDefault.props.className).toBe(
+        'space-y-1.5 border-t border-subtle px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all',
+      );
+      const confirmDefault = rDefault.root.findByProps({ 'data-testid': 'tool-confirm-section' });
+      expect(confirmDefault.props.className).toBe(
+        'border-t border-amber-200/80 p-2 dark:border-amber-800/80',
+      );
 
-      // 2. Ex Libris skin
+      // 2. Ex Libris skin: exact string equality check
       let rExlibris!: ReactTestRenderer;
       act(() => {
         rExlibris = create(<ChatMessageBubble entry={entry} skin="exlibris" />);
       });
-      const toggleExlibris = rExlibris.root.findByProps({ 'data-testid': 'tool-step-toggle' });
-      act(() => {
-        toggleExlibris.props.onClick();
-      });
       const detailsExlibris = rExlibris.root.findByProps({ 'data-testid': 'tool-step-details' });
+      expect(detailsExlibris.props.className).toBe(
+        'space-y-1.5 px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all',
+      );
       expect(detailsExlibris.props.className).not.toContain('border-t');
       expect(detailsExlibris.props.className).not.toContain('border-subtle');
     });
@@ -657,7 +661,7 @@ describe('ChatMessageBubble & display helpers', () => {
         );
       });
 
-      // 1. One PlateCard rendered
+      // 1. One PlateCard rendered with reference-time-chip
       const plate = renderer.root.findByProps({ 'data-testid': 'plate-card' });
       expect(plate).toBeDefined();
 
@@ -665,13 +669,15 @@ describe('ChatMessageBubble & display helpers', () => {
       const blockquote = plate.findByType('blockquote');
       expect(blockquote.props.children.join('')).toBe('“First line. Second line.”');
 
-      // 2. Exactly 2 footnote pills rendered in Also row
-      const chips = renderer.root.findAllByProps({ 'data-testid': 'reference-time-chip' });
-      expect(chips).toHaveLength(2);
+      // 2. Exactly 3 time chips in total (1 in PlateCard, 2 in Also footnote row)
+      const allChips = renderer.root.findAllByProps({ 'data-testid': 'reference-time-chip' });
+      expect(allChips).toHaveLength(3);
 
-      // Also row header exists
+      // Footnote pills in Also row
       const alsoRow = renderer.root.findByProps({ 'data-testid': 'footnote-cites-row' });
       expect(alsoRow).toBeDefined();
+      const footnoteChips = alsoRow.findAllByProps({ 'data-testid': 'reference-time-chip' });
+      expect(footnoteChips).toHaveLength(2);
 
       // Annotation line shows genuine cue count (cues 0, 1, 2, 3 = 4 cues)
       const annotation = renderer.root.findByProps({ 'data-testid': 'assistant-annotation-count' });
@@ -771,8 +777,9 @@ describe('ChatMessageBubble & display helpers', () => {
         );
       });
 
-      // Footnote pill for ref2
-      const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+      // Footnote pill for ref2 (PlateCard has ref1, Also row has ref2)
+      const alsoRow = renderer.root.findByProps({ 'data-testid': 'footnote-cites-row' });
+      const chip = alsoRow.findByProps({ 'data-testid': 'reference-time-chip' });
       expect(renderer.root.findAllByProps({ 'data-testid': 'cite-hover-card' })).toHaveLength(0);
 
       // Focus -> tooltip card appears
@@ -838,8 +845,9 @@ describe('ChatMessageBubble & display helpers', () => {
       // ref1 becomes PlateCard
       expect(renderer.root.findAllByProps({ 'data-testid': 'plate-card' })).toHaveLength(1);
 
-      // refNoOverlap becomes footnote pill
-      const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+      // refNoOverlap becomes footnote pill in footnote-cites-row
+      const alsoRow = renderer.root.findByProps({ 'data-testid': 'footnote-cites-row' });
+      const chip = alsoRow.findByProps({ 'data-testid': 'reference-time-chip' });
       expect(chip).toBeDefined();
 
       // Focusing or hovering it produces no tooltip
@@ -1216,7 +1224,8 @@ describe('ChatMessageBubble & display helpers', () => {
       expect(titleText.props.children).toBe('无链接引用');
 
       // Accessibility: button has focus-visible styling
-      const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+      const alsoRow = renderer.root.findByProps({ 'data-testid': 'footnote-cites-row' });
+      const chip = alsoRow.findByProps({ 'data-testid': 'reference-time-chip' });
       expect(chip.props.className).toContain('focus-visible:ring-1');
 
       // While not focused, aria-describedby is undefined
@@ -1226,10 +1235,145 @@ describe('ChatMessageBubble & display helpers', () => {
       act(() => {
         chip.props.onFocus();
       });
-      const updatedChip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+      const updatedChip = alsoRow.findByProps({ 'data-testid': 'reference-time-chip' });
       const tipCard = renderer.root.findByProps({ 'data-testid': 'cite-hover-card' });
-      expect(updatedChip.props['aria-describedby']).toBe('cite-tip-ref-nourl');
-      expect(tipCard.props.id).toBe('cite-tip-ref-nourl');
+      expect(updatedChip.props['aria-describedby']).toBe(tipCard.props.id);
+      expect(tipCard.props.id).toMatch(/^cite-tip-.*-ref-nourl$/);
+    });
+
+    it('Fix 1 (Final): one-reference PlateCard exposes both reference-time-chip and plate-jump-button, and click invokes handler', async () => {
+      const onRefTime = vi.fn();
+      const ref1: MessageReference = {
+        id: 'ref-single',
+        sourceId: 'source-1',
+        kind: 'video',
+        title: 'Ref Single',
+        url: 'https://example.com/v1',
+        video: { tid: 'generic', vid: 'video-1' },
+        fromMs: 1000,
+        toMs: 3000,
+      };
+
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '单条可引用测试',
+        references: [ref1],
+      };
+
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(
+          <ChatMessageBubble
+            entry={entry}
+            skin="exlibris"
+            currentVideo={videoCurrent}
+            currentCues={cuesSample}
+            onReferenceTime={onRefTime}
+          />
+        );
+      });
+
+      // Query BOTH contracts on visible elements
+      const jumpWrapper = renderer.root.findByProps({ 'data-testid': 'plate-jump-button' });
+      expect(jumpWrapper).toBeDefined();
+
+      const timeChip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+      expect(timeChip).toBeDefined();
+      expect(timeChip.type).toBe('button');
+      expect(timeChip.props.children).toContain('00:01 - 00:03');
+
+      // Click the real action
+      act(() => {
+        timeChip.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+      });
+      expect(onRefTime).toHaveBeenCalledTimes(1);
+      expect(onRefTime).toHaveBeenCalledWith(ref1);
+    });
+
+    it('Fix 2 (Final): tooltip DOM IDs are unique across multiple bubbles with identical reference ID, each aria-describedby points to own tooltip', async () => {
+      const sharedRef: MessageReference = {
+        id: 'identical-ref-id',
+        sourceId: 'source-shared',
+        kind: 'video',
+        title: 'Shared Reference',
+        url: 'https://example.com/v1',
+        video: { tid: 'generic', vid: 'video-1' },
+        fromMs: 1000,
+        toMs: 3000,
+      };
+
+      // To make them render footnote pills, prepend a dummy ref to make sharedRef a second ref,
+      // or supply a non-quotable first ref
+      const nonQuotableRef: MessageReference = {
+        id: 'non-quotable-ref',
+        sourceId: 'source-other',
+        kind: 'video',
+        title: 'Other',
+        url: 'https://example.com/other',
+        video: { tid: 'generic', vid: 'other-video' },
+        fromMs: 1000,
+        toMs: 3000,
+      };
+
+      const entry1: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '消息一',
+        references: [nonQuotableRef, sharedRef],
+      };
+      const entry2: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '消息二',
+        references: [nonQuotableRef, sharedRef],
+      };
+
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(
+          <div>
+            <ChatMessageBubble
+              entry={entry1}
+              skin="exlibris"
+              currentVideo={videoCurrent}
+              currentCues={cuesSample}
+            />
+            <ChatMessageBubble
+              entry={entry2}
+              skin="exlibris"
+              currentVideo={videoCurrent}
+              currentCues={cuesSample}
+            />
+          </div>
+        );
+      });
+
+      // Find the two chips corresponding to sharedRef
+      const chips = renderer.root.findAllByProps({ 'data-testid': 'reference-time-chip' })
+        .filter((c) => c.props.title === 'Shared Reference');
+      expect(chips).toHaveLength(2);
+
+      const chip1 = chips[0]!;
+      const chip2 = chips[1]!;
+
+      // Focus chip1
+      act(() => {
+        chip1.props.onFocus();
+      });
+      const tip1 = renderer.root.findAllByProps({ 'data-testid': 'cite-hover-card' });
+      expect(tip1).toHaveLength(1);
+      const tip1Id = tip1[0]!.props.id;
+      expect(chip1.props['aria-describedby']).toBe(tip1Id);
+
+      // Focus chip2
+      act(() => {
+        chip2.props.onFocus();
+      });
+      const tipsBoth = renderer.root.findAllByProps({ 'data-testid': 'cite-hover-card' });
+      expect(tipsBoth).toHaveLength(2);
+      const tip2Id = tipsBoth[1]!.props.id;
+      expect(chip2.props['aria-describedby']).toBe(tip2Id);
+
+      // Distinct IDs
+      expect(tip1Id).not.toBe(tip2Id);
     });
 
     it('Fix 8 (P2): Ex Libris skin renders trusted reference hierarchy independently of raw cite markers (valid or forged)', async () => {

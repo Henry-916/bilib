@@ -591,8 +591,9 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     expect(plate).toBeDefined();
     expect(plate.findByType('blockquote').props.children.join('')).toBe('“第一行字幕”');
 
-    // 2. Footnote pill for ref-2
-    const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+    // 2. Footnote pill for ref-2 in Also row
+    const alsoRow = renderer.root.findByProps({ 'data-testid': 'footnote-cites-row' });
+    const chip = alsoRow.findByProps({ 'data-testid': 'reference-time-chip' });
     expect(chip).toBeDefined();
 
     // 3. User bubble uses Ex Libris style without bg-accent
