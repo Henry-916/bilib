@@ -189,6 +189,43 @@
     }
   }
 
+  /*
+   * 侧边栏皮肤：中古藏书票。只在侧边栏生效——Workspace 与 Options 不使用
+   * 这些令牌，但 html 的 background-color 是全局的，所以必须限定作用域。
+   *
+   * 两个选择器都写上：与 `html.dark` 特指度相同，靠源码顺序取胜，
+   * 所以这个块必须在 `html.dark` 之后。
+   */
+  html[data-skin='exlibris'],
+  html[data-skin='exlibris'].dark {
+    --vsub-accent: #c49a6c;
+    --vsub-accent-hover: #ddb98e;
+    --vsub-accent-fg: #161514;
+    --vsub-accent-soft: rgba(196, 154, 108, 0.08);
+    --vsub-accent-soft-hover: rgba(196, 154, 108, 0.12);
+    --vsub-accent-border: rgba(196, 154, 108, 0.22);
+    --vsub-accent-text: #d3a978;
+
+    --vsub-panel: #161514;
+    --vsub-surface: #1b1a18;
+    --vsub-surface-hover: #1f1d1b;
+    --vsub-surface-strong: #252220;
+    --vsub-raised: rgba(25, 24, 22, 0.7);
+    --vsub-border: rgba(196, 154, 108, 0.12);
+    --vsub-border-strong: rgba(196, 154, 108, 0.2);
+
+    --vsub-fg: #f0e9df;
+    --vsub-fg-body: #d6cec2;
+    --vsub-fg-muted: #a29889;
+    --vsub-fg-subtle: #8a8073;
+
+    --vsub-cue-bg: rgba(196, 154, 108, 0.07);
+    --vsub-cue-border: rgba(196, 154, 108, 0.35);
+    --vsub-cue-text: #f0e9df;
+
+    color-scheme: dark;
+  }
+
   /* Timestamps and counters sit in columns; proportional digits make them jitter. */
   .font-mono,
   .tabular-nums,
@@ -270,6 +307,11 @@
   animation: cue-pulse 1.8s infinite ease-out;
 }
 
+@keyframes chip-in { from { opacity: 0; transform: scale(.94); } to { opacity: 1; transform: none; } }
+.chip-in { animation: chip-in .16s cubic-bezier(.2, 0, 0, 1) both; }
+@keyframes tip-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.tip-in { animation: tip-in .14s cubic-bezier(.2, 0, 0, 1) both; }
+
 @media (prefers-reduced-motion: reduce) {
   .animate-dot-1,
   .animate-dot-2,
@@ -278,7 +320,9 @@
     opacity: 0.7;
   }
 
-  .cue-marker-playing::before {
+  .cue-marker-playing::before,
+  .chip-in,
+  .tip-in {
     animation: none;
   }
 }

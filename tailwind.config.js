@@ -62,8 +62,21 @@ export default {
         title: ['14px', { lineHeight: '1.35' }],
         control: ['12.5px', { lineHeight: '1.3' }],
         meta: ['11.5px', { lineHeight: '1.45' }],
+        read: ['14px', { lineHeight: '1.78' }],
+        quote: ['18px', { lineHeight: '1.6' }],
+        stamp: ['9.5px', { lineHeight: '1.4', letterSpacing: '0.1em' }],
       },
       fontFamily: {
+        serif: [
+          'Newsreader',
+          'Georgia',
+          'Songti SC',
+          'Source Han Serif SC',
+          'Noto Serif SC',
+          'STSong',
+          'SimSun',
+          'serif',
+        ],
         // JetBrains Mono is used when the reader happens to have it installed;
         // the extension bundles no web font and loads none over the network.
         mono: [

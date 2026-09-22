@@ -12,7 +12,6 @@ import {
   type Settings,
   type SettingsPatch,
   type SubtitleSettings,
-  type Theme,
 } from '@/core/messaging';
 import {
   activeCueIndex,
@@ -36,7 +35,6 @@ import {
   exportToTxt,
   exportToVtt,
 } from '@/core/export';
-import { useTheme } from '@/ui/useTheme';
 import { ConversationDrawer } from './ConversationDrawer';
 import { ChatMessageBubble } from '@/entrypoints/shared/ChatMessageBubble';
 import { ProjectSelectDrawer } from './ProjectSelectDrawer';
@@ -68,7 +66,6 @@ import {
   FolderPlusIcon,
   HistoryIcon,
   InfoIcon,
-  MoonIcon,
   PlaySmallIcon,
   PlusIcon,
   RefreshIcon,
@@ -76,8 +73,6 @@ import {
   SendIcon,
   SettingsIcon,
   StopIcon,
-  SunIcon,
-  SystemIcon,
   WorkspaceIcon,
   XIcon,
 } from './icons';
@@ -132,7 +127,6 @@ export function useIsNarrow(maxWidth = 380): boolean {
 export function App() {
   const { tabId, state, loading, failure, refresh, fetchTranscript, seek } = useVideoState();
   const asr = useAsr(refresh);
-  const [theme, setTheme] = useTheme();
   const [tab, setTab] = useState<Tab>('chat');
   const savedTabRef = useRef<Tab | null>(null);
   const userInteractedTabRef = useRef(false);
@@ -805,29 +799,13 @@ export function App() {
       });
     }
 
-    items.push(
-      {
-        id: 'toggle-theme',
-        label: `主题：${THEME_LABEL[theme]}`,
-        icon:
-          theme === 'light' ? (
-            <SunIcon className="h-3.5 w-3.5" />
-          ) : theme === 'dark' ? (
-            <MoonIcon className="h-3.5 w-3.5" />
-          ) : (
-            <SystemIcon className="h-3.5 w-3.5" />
-          ),
-        onClick: () => setTheme(THEME_CYCLE[theme]),
-        'data-testid': 'overflow-menu-theme',
-      },
-      {
-        id: 'open-settings',
-        label: '设置',
-        icon: <SettingsIcon className="h-3.5 w-3.5" />,
-        onClick: () => void chrome.runtime.openOptionsPage(),
-        'data-testid': 'overflow-menu-settings',
-      },
-    );
+    items.push({
+      id: 'open-settings',
+      label: '设置',
+      icon: <SettingsIcon className="h-3.5 w-3.5" />,
+      onClick: () => void chrome.runtime.openOptionsPage(),
+      'data-testid': 'overflow-menu-settings',
+    });
 
     return items;
   }, [
@@ -836,10 +814,8 @@ export function App() {
     fetchTranscript,
     hasVideo,
     loading,
-    setTheme,
     state.transcript,
     tabId,
-    theme,
   ]);
 
   const handleExportConversation = useCallback(async (conversation: Conversation) => {
@@ -1343,29 +1319,6 @@ const SITE_LABEL: Record<Tid, string> = {
   bilibili: '哔哩哔哩',
   generic: '网页视频',
 };
-
-const THEME_CYCLE: Record<Theme, Theme> = { system: 'light', light: 'dark', dark: 'system' };
-const THEME_LABEL: Record<Theme, string> = { system: '跟随系统', light: '浅色', dark: '深色' };
-
-function ThemeToggle({ theme, onChange }: { theme: Theme; onChange: (next: Theme) => void }) {
-  return (
-    <button
-      type="button"
-      className="flex h-7 w-7 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
-      title={`主题：${THEME_LABEL[theme]}，点击切换`}
-      aria-label={`主题：${THEME_LABEL[theme]}`}
-      onClick={() => onChange(THEME_CYCLE[theme])}
-    >
-      {theme === 'light' ? (
-        <SunIcon className="h-4 w-4" />
-      ) : theme === 'dark' ? (
-        <MoonIcon className="h-4 w-4" />
-      ) : (
-        <SystemIcon className="h-4 w-4" />
-      )}
-    </button>
-  );
-}
 
 const FAILURE_MESSAGE: Record<FetchFailure, string> = {
   'no-video': '这个页面上没找到正在播放的视频。',
