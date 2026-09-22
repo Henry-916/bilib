@@ -2,6 +2,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MessageReference } from '@/core/references';
 import type { Cue, VideoInfo } from '@/core/transcript';
+import { computeTranscriptFingerprint } from '@/core/transcript';
 import { MarkdownMessage } from '@/entrypoints/sidepanel/MarkdownMessage';
 import {
   ChatMessageBubble,
@@ -146,6 +147,32 @@ describe('ChatMessageBubble & display helpers', () => {
       });
       expect(renderer.root.findAllByProps({ 'data-testid': 'reasoning-body' })).toHaveLength(0);
     });
+
+    it('Fix 5: Reasoning body retains border-t border-subtle in default skin and removes it in exlibris', () => {
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '',
+        reasoning: '思考中',
+      };
+
+      // 1. Default skin
+      let rDefault!: ReactTestRenderer;
+      act(() => {
+        rDefault = create(<ChatMessageBubble entry={entry} skin="default" />);
+      });
+      const bodyDefault = rDefault.root.findByProps({ 'data-testid': 'reasoning-body' });
+      expect(bodyDefault.props.className).toContain('border-t');
+      expect(bodyDefault.props.className).toContain('border-subtle');
+
+      // 2. Ex Libris skin
+      let rExlibris!: ReactTestRenderer;
+      act(() => {
+        rExlibris = create(<ChatMessageBubble entry={entry} skin="exlibris" />);
+      });
+      const bodyExlibris = rExlibris.root.findByProps({ 'data-testid': 'reasoning-body' });
+      expect(bodyExlibris.props.className).not.toContain('border-t');
+      expect(bodyExlibris.props.className).not.toContain('border-subtle');
+    });
   });
 
   describe('ToolStep & Confirm interaction', () => {
@@ -186,6 +213,48 @@ describe('ChatMessageBubble & display helpers', () => {
         rejectBtn.props.onClick();
       });
       expect(onConfirm).toHaveBeenCalledWith('tool-call-1', false);
+    });
+
+    it('Fix 5: ToolStep details retains border-t border-subtle in default skin and removes it in exlibris', () => {
+      const tool: ToolRunDisplay = {
+        id: 'tool-call-1',
+        name: 'test_tool',
+        args: '{"foo":"bar"}',
+        status: 'ok',
+        display: '测试工具',
+      };
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '',
+        tools: [tool],
+      };
+
+      // 1. Default skin
+      let rDefault!: ReactTestRenderer;
+      act(() => {
+        rDefault = create(<ChatMessageBubble entry={entry} skin="default" />);
+      });
+      // Click toggle to open details
+      const toggleDefault = rDefault.root.findByProps({ 'data-testid': 'tool-step-toggle' });
+      act(() => {
+        toggleDefault.props.onClick();
+      });
+      const detailsDefault = rDefault.root.findByProps({ 'data-testid': 'tool-step-details' });
+      expect(detailsDefault.props.className).toContain('border-t');
+      expect(detailsDefault.props.className).toContain('border-subtle');
+
+      // 2. Ex Libris skin
+      let rExlibris!: ReactTestRenderer;
+      act(() => {
+        rExlibris = create(<ChatMessageBubble entry={entry} skin="exlibris" />);
+      });
+      const toggleExlibris = rExlibris.root.findByProps({ 'data-testid': 'tool-step-toggle' });
+      act(() => {
+        toggleExlibris.props.onClick();
+      });
+      const detailsExlibris = rExlibris.root.findByProps({ 'data-testid': 'tool-step-details' });
+      expect(detailsExlibris.props.className).not.toContain('border-t');
+      expect(detailsExlibris.props.className).not.toContain('border-subtle');
     });
   });
 
@@ -843,6 +912,445 @@ describe('ChatMessageBubble & display helpers', () => {
       // Translated Chinese quote rendered
       const zhParagraph = plate.findAllByType('p').find((p) => p.children?.includes('第一行中文翻译。'));
       expect(zhParagraph).toBeDefined();
+    });
+
+    it('Fix 1 (P0): missing-ref.video URL-only and canonical-sourceId-only refs render clickable pills but no PlateCard or tip', async () => {
+      const onRefTime = vi.fn();
+      // URL-only matching ref (lacks ref.video)
+      const urlOnlyRef: MessageReference = {
+        id: 'url-only-ref',
+        sourceId: 'custom-src',
+        kind: 'video',
+        title: 'URL Only Ref',
+        url: 'https://example.com/v1',
+        fromMs: 1000,
+        toMs: 3000,
+      };
+      // Canonical-sourceId-only ref (lacks ref.video)
+      const sourceIdOnlyRef: MessageReference = {
+        id: 'source-id-only-ref',
+        sourceId: 'source:video:generic:video-1',
+        kind: 'video',
+        title: 'Source ID Only Ref',
+        url: 'https://example.com/other',
+        fromMs: 3000,
+        toMs: 6000,
+      };
+
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '严格身份来源测试',
+        references: [urlOnlyRef, sourceIdOnlyRef],
+      };
+
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(
+          <ChatMessageBubble
+            entry={entry}
+            skin="exlibris"
+            currentVideo={videoCurrent}
+            currentCues={cuesSample}
+            onReferenceTime={onRefTime}
+          />
+        );
+      });
+
+      // No PlateCard
+      expect(renderer.root.findAllByProps({ 'data-testid': 'plate-card' })).toHaveLength(0);
+      // No annotation count
+      expect(renderer.root.findAllByProps({ 'data-testid': 'assistant-annotation-count' })).toHaveLength(0);
+
+      // Both render clickable chips
+      const chips = renderer.root.findAllByProps({ 'data-testid': 'reference-time-chip' });
+      expect(chips).toHaveLength(2);
+
+      // No hover card on focus
+      act(() => {
+        chips[0]!.props.onFocus();
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'cite-hover-card' })).toHaveLength(0);
+
+      // Clicking works
+      act(() => {
+        chips[0]!.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+      });
+      expect(onRefTime).toHaveBeenCalledWith(urlOnlyRef);
+    });
+
+    it('Fix 2 (P0): passes sourceLang="en" and asserts GET_TRANSLATION includes exact nonempty-language fingerprint', async () => {
+      const sendMock = vi.fn(async () => null);
+      vi.stubGlobal('chrome', { runtime: { sendMessage: sendMock } });
+
+      const ref1: MessageReference = {
+        id: 'ref-1',
+        sourceId: 'source-1',
+        kind: 'video',
+        title: 'Ref 1',
+        url: 'https://example.com/v1',
+        video: { tid: 'generic', vid: 'video-1' },
+        fromMs: 1000,
+        toMs: 3000,
+      };
+
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '测试 sourceLang 透传',
+        references: [ref1],
+      };
+
+      await act(async () => {
+        create(
+          <ChatMessageBubble
+            entry={entry}
+            skin="exlibris"
+            currentVideo={videoCurrent}
+            currentCues={cuesSample}
+            sourceLang="en"
+            targetLang="zh-CN"
+          />
+        );
+      });
+
+      const getCalls = (sendMock.mock.calls as unknown as Array<[{ type: string; [key: string]: unknown }]>).filter(
+        (args) => args[0]?.type === 'GET_TRANSLATION',
+      );
+      expect(getCalls).toHaveLength(1);
+      const query = getCalls[0]![0];
+      const expectedFingerprint = computeTranscriptFingerprint(cuesSample, 'en');
+      expect(query?.originalFingerprint).toBe(expectedFingerprint);
+      expect(query?.targetLang).toBe('zh-CN');
+    });
+
+    it('Fix 3 (P1): quotation translation read clears translatedCues immediately when targetLang changes, preventing stale translation', async () => {
+      let resolveSecondTranslation!: (val: any) => void;
+      const secondTranslationPromise = new Promise((res) => {
+        resolveSecondTranslation = res;
+      });
+
+      const sendMock = vi.fn(async (msg: { type: string; targetLang?: string }) => {
+        if (msg.type === 'GET_TRANSLATION') {
+          if (msg.targetLang === 'zh-CN') {
+            return {
+              tid: 'generic',
+              vid: 'video-1',
+              lang: 'zh-CN',
+              cues: [{ idx: 0, fromMs: 1000, toMs: 3000, content: '中文译文一' }],
+            };
+          }
+          if (msg.targetLang === 'ja') {
+            return secondTranslationPromise;
+          }
+        }
+        return null;
+      });
+      vi.stubGlobal('chrome', { runtime: { sendMessage: sendMock } });
+
+      const ref1: MessageReference = {
+        id: 'ref-1',
+        sourceId: 'source-1',
+        kind: 'video',
+        title: 'Ref 1',
+        url: 'https://example.com/v1',
+        video: { tid: 'generic', vid: 'video-1' },
+        fromMs: 1000,
+        toMs: 3000,
+      };
+
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '测试切语言无旧译文残留',
+        references: [ref1],
+      };
+
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(
+          <ChatMessageBubble
+            entry={entry}
+            skin="exlibris"
+            currentVideo={videoCurrent}
+            currentCues={cuesSample}
+            sourceLang="en"
+            targetLang="zh-CN"
+          />
+        );
+        await Promise.resolve();
+      });
+
+      // Initial zh-CN translation is shown
+      expect(renderer.root.findAllByType('p').some((p) => p.children?.includes('中文译文一'))).toBe(true);
+
+      // Re-render with targetLang="ja" while second translation is pending
+      act(() => {
+        renderer.update(
+          <ChatMessageBubble
+            entry={entry}
+            skin="exlibris"
+            currentVideo={videoCurrent}
+            currentCues={cuesSample}
+            sourceLang="en"
+            targetLang="ja"
+          />
+        );
+      });
+
+      // Crucial assertion: prior zh-CN translation MUST NOT appear while ja request is in-flight
+      expect(renderer.root.findAllByType('p').some((p) => p.children?.includes('中文译文一'))).toBe(false);
+
+      // Now resolve ja
+      await act(async () => {
+        resolveSecondTranslation({
+          tid: 'generic',
+          vid: 'video-1',
+          lang: 'ja',
+          cues: [{ idx: 0, fromMs: 1000, toMs: 3000, content: '日本語訳' }],
+        });
+        await Promise.resolve();
+      });
+
+      expect(renderer.root.findAllByType('p').some((p) => p.children?.includes('日本語訳'))).toBe(true);
+    });
+
+    it('Fix 4 (P1): if references[0] is cross-video / non-quotable and a later ref is eligible, render ZERO PlateCards and all as pills', async () => {
+      // First ref is cross-video (not quotable)
+      const refCross: MessageReference = {
+        id: 'ref-cross',
+        sourceId: 'source-cross',
+        kind: 'video',
+        title: 'Cross Video',
+        url: 'https://example.com/v-cross',
+        video: { tid: 'generic', vid: 'other-video' },
+        fromMs: 1000,
+        toMs: 3000,
+      };
+      // Second ref is strictly quotable
+      const refQuotable: MessageReference = {
+        id: 'ref-quotable',
+        sourceId: 'source-1',
+        kind: 'video',
+        title: 'Quotable Video',
+        url: 'https://example.com/v1',
+        video: { tid: 'generic', vid: 'video-1' },
+        fromMs: 3000,
+        toMs: 6000,
+      };
+
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '首个引用不可引用测试',
+        references: [refCross, refQuotable],
+      };
+
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(
+          <ChatMessageBubble
+            entry={entry}
+            skin="exlibris"
+            currentVideo={videoCurrent}
+            currentCues={cuesSample}
+          />
+        );
+      });
+
+      // MUST render ZERO PlateCards per §3.3 primary hierarchy rule
+      expect(renderer.root.findAllByProps({ 'data-testid': 'plate-card' })).toHaveLength(0);
+
+      // ALL references render as clickable pills
+      const chips = renderer.root.findAllByProps({ 'data-testid': 'reference-time-chip' });
+      expect(chips).toHaveLength(2);
+    });
+
+    it('Fix 6 (P1) & Fix 7 (P1): semantic testids are on real visible elements, and focus-visible/aria-describedby accessibility are enforced', async () => {
+      const refWithUrl: MessageReference = {
+        id: 'ref-url',
+        sourceId: 'source-1',
+        kind: 'video',
+        title: '带链接引用',
+        url: 'https://example.com/v1',
+        video: { tid: 'generic', vid: 'video-1' },
+        fromMs: 1000,
+        toMs: 3000,
+      };
+      const refWithoutUrl: MessageReference = {
+        id: 'ref-nourl',
+        sourceId: 'source-1',
+        kind: 'video',
+        title: '无链接引用',
+        url: '',
+        video: { tid: 'generic', vid: 'video-1' },
+        fromMs: 10000,
+        toMs: 15000,
+      };
+
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '语义宿主与无障碍测试',
+        references: [refWithUrl, refWithoutUrl],
+      };
+
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(
+          <ChatMessageBubble
+            entry={entry}
+            skin="exlibris"
+            currentVideo={videoCurrent}
+            currentCues={cuesSample}
+          />
+        );
+      });
+
+      // Semantic testid check: PlateCard has real visible reference-title-link
+      const plateTitleLink = renderer.root.findByProps({ 'data-testid': 'reference-title-link' });
+      expect(plateTitleLink.type).toBe('a');
+      expect(plateTitleLink.props.href).toBe('https://example.com/v1');
+
+      // Footnote item carries reference-item and reference-title-text (since refWithoutUrl has no URL)
+      const items = renderer.root.findAllByProps({ 'data-testid': 'reference-item' });
+      expect(items.length).toBeGreaterThanOrEqual(2);
+
+      const titleText = renderer.root.findByProps({ 'data-testid': 'reference-title-text' });
+      expect(titleText.type).toBe('span');
+      expect(titleText.props.children).toBe('无链接引用');
+
+      // Accessibility: button has focus-visible styling
+      const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+      expect(chip.props.className).toContain('focus-visible:ring-1');
+
+      // While not focused, aria-describedby is undefined
+      expect(chip.props['aria-describedby']).toBeUndefined();
+
+      // Focus -> aria-describedby connects to tooltip id
+      act(() => {
+        chip.props.onFocus();
+      });
+      const updatedChip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+      const tipCard = renderer.root.findByProps({ 'data-testid': 'cite-hover-card' });
+      expect(updatedChip.props['aria-describedby']).toBe('cite-tip-ref-nourl');
+      expect(tipCard.props.id).toBe('cite-tip-ref-nourl');
+    });
+
+    it('Fix 8 (P2): Ex Libris skin renders trusted reference hierarchy independently of raw cite markers (valid or forged)', async () => {
+      const ref1: MessageReference = {
+        id: 'ref-1',
+        chunkId: 'c1',
+        sourceId: 'source-1',
+        kind: 'video',
+        title: 'Ref 1',
+        url: 'https://example.com/v1',
+        video: { tid: 'generic', vid: 'video-1' },
+        fromMs: 1000,
+        toMs: 3000,
+      };
+
+      // 1. Text with forged cite marker [[cite:forged-marker]]
+      const entryForged: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '包含伪造标记 [[cite:forged-marker]] 的文本',
+        references: [ref1],
+      };
+
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(
+          <ChatMessageBubble
+            entry={entryForged}
+            skin="exlibris"
+            currentVideo={videoCurrent}
+            currentCues={cuesSample}
+          />
+        );
+      });
+
+      // PlateCard MUST STILL render on Ex Libris skin!
+      expect(renderer.root.findAllByProps({ 'data-testid': 'plate-card' })).toHaveLength(1);
+
+      // 2. Text with valid cite marker [[cite:c1]]
+      const entryValid: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '包含有效标记 [[cite:c1]] 的文本',
+        references: [ref1],
+      };
+
+      await act(async () => {
+        renderer.update(
+          <ChatMessageBubble
+            entry={entryValid}
+            skin="exlibris"
+            currentVideo={videoCurrent}
+            currentCues={cuesSample}
+          />
+        );
+      });
+
+      // PlateCard is still rendered
+      expect(renderer.root.findAllByProps({ 'data-testid': 'plate-card' })).toHaveLength(1);
+    });
+
+    it('Fix 9: concrete split cases for non-quotable references', async () => {
+      const refBase: MessageReference = {
+        id: 'ref-base',
+        sourceId: 'source-1',
+        kind: 'video',
+        title: 'Ref Base',
+        url: 'https://example.com/v1',
+        video: { tid: 'generic', vid: 'video-1' },
+        fromMs: 1000,
+        toMs: 3000,
+      };
+
+      // Case A: cross-video (video tid/vid does not match)
+      const refCross: MessageReference = {
+        ...refBase,
+        video: { tid: 'generic', vid: 'other-vid' },
+      };
+      let rA!: ReactTestRenderer;
+      await act(async () => {
+        rA = create(
+          <ChatMessageBubble
+            entry={{ role: 'assistant', text: 'A', references: [refCross] }}
+            skin="exlibris"
+            currentVideo={videoCurrent}
+            currentCues={cuesSample}
+          />
+        );
+      });
+      expect(rA.root.findAllByProps({ 'data-testid': 'plate-card' })).toHaveLength(0);
+
+      // Case B: no loaded transcript cues
+      let rB!: ReactTestRenderer;
+      await act(async () => {
+        rB = create(
+          <ChatMessageBubble
+            entry={{ role: 'assistant', text: 'B', references: [refBase] }}
+            skin="exlibris"
+            currentVideo={videoCurrent}
+            currentCues={[]}
+          />
+        );
+      });
+      expect(rB.root.findAllByProps({ 'data-testid': 'plate-card' })).toHaveLength(0);
+
+      // Case C: no overlapping cue in the specified time range
+      const refNoOverlap: MessageReference = {
+        ...refBase,
+        fromMs: 90000,
+        toMs: 99000,
+      };
+      let rC!: ReactTestRenderer;
+      await act(async () => {
+        rC = create(
+          <ChatMessageBubble
+            entry={{ role: 'assistant', text: 'C', references: [refNoOverlap] }}
+            skin="exlibris"
+            currentVideo={videoCurrent}
+            currentCues={cuesSample}
+          />
+        );
+      });
+      expect(rC.root.findAllByProps({ 'data-testid': 'plate-card' })).toHaveLength(0);
     });
   });
 });

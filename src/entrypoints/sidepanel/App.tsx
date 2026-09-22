@@ -1348,6 +1348,7 @@ export function App() {
             onDismissQueueError={() => setQueueError(null)}
             onOpenWorkspace={handleOpenWorkspace}
             currentCues={state.transcript?.cues ?? asr.cues}
+            sourceLang={state.transcript?.lang}
             targetLang={subtitleSettings.targetLang}
           />
         </div>
@@ -1443,6 +1444,7 @@ function ChatPane({
   onDismissQueueError,
   onOpenWorkspace,
   currentCues,
+  sourceLang,
   targetLang,
 }: {
   chat: ReturnType<typeof useChat>;
@@ -1463,6 +1465,7 @@ function ChatPane({
   onDismissQueueError: () => void;
   onOpenWorkspace?: () => void;
   currentCues?: Cue[];
+  sourceLang?: string;
   targetLang?: string;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -1527,6 +1530,7 @@ function ChatPane({
             onReferenceTime={onReferenceTime}
             currentVideo={currentVideo}
             currentCues={currentCues}
+            sourceLang={sourceLang}
             targetLang={targetLang}
           />
         ))}

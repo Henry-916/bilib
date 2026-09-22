@@ -248,4 +248,24 @@ describe('MarkdownMessage skin and border-b boundary regression', () => {
     const codeCardHeader = copyBtn.parent!;
     expect(codeCardHeader.props.className).not.toContain('border-b');
   });
+
+  it('renders default vs exlibris classes for inline code, paragraphs, and tables', () => {
+    const md = '`inline_code`\n\n| H |\n| --- |\n| D |';
+
+    let rDefault!: ReactTestRenderer;
+    act(() => {
+      rDefault = create(<MarkdownMessage content={md} />);
+    });
+    const codeDefault = rDefault.root.findByType('code');
+    expect(codeDefault.props.className).toContain('rounded-md');
+    expect(codeDefault.props.className).toContain('bg-accent-soft');
+
+    let rExlibris!: ReactTestRenderer;
+    act(() => {
+      rExlibris = create(<MarkdownMessage content={md} skin="exlibris" />);
+    });
+    const codeExlibris = rExlibris.root.findByType('code');
+    expect(codeExlibris.props.className).toContain('rounded-[4px]');
+    expect(codeExlibris.props.className).toContain('bg-surface');
+  });
 });

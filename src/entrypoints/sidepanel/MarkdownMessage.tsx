@@ -55,6 +55,7 @@ export function MarkdownMessage({
                 reference={ref}
                 shortLabel={shortLabel}
                 onClick={onReferenceClick ? () => onReferenceClick(ref) : undefined}
+                skin={skin}
               />
             );
           }

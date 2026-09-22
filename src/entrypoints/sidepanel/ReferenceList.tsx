@@ -26,6 +26,7 @@ export interface ReferenceListProps {
   currentVideo?: VideoInfo | null;
   getActionMode?: (reference: MessageReferenceWithVideo) => ReferenceActionMode;
   className?: string;
+  skin?: 'default' | 'exlibris';
 }
 
 export function ExternalLinkIcon({ className = 'w-3 h-3' }: { className?: string }) {
@@ -287,6 +288,7 @@ export function ReferenceList({
   currentVideo,
   getActionMode,
   className = '',
+  skin = 'default',
 }: ReferenceListProps) {
   const uniqueRefs = useMemo(
     () => (references ? dedupeReferences(references) : []),
@@ -380,7 +382,11 @@ export function ReferenceList({
                     e.stopPropagation();
                     effectiveOnReferenceTime(ref);
                   }}
-                  className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[3px] border border-[rgba(196,154,108,0.22)] bg-accent-soft px-2 font-mono text-[10.5px] font-medium leading-none text-accent-text transition hover:bg-accent-soft-hover motion-safe:active:scale-95"
+                  className={
+                    skin === 'exlibris'
+                      ? 'inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[3px] border border-[rgba(196,154,108,0.22)] bg-accent-soft px-2 font-mono text-[10.5px] font-medium leading-none text-accent-text transition hover:bg-accent-soft-hover motion-safe:active:scale-95'
+                      : 'inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-200/80 bg-blue-50/90 px-1.5 py-0.5 font-mono text-[10px] font-medium text-blue-700 transition hover:bg-blue-100 hover:text-blue-900 motion-safe:active:scale-95 dark:border-blue-900/60 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/80'
+                  }
                   title={actionLabel}
                   aria-label={actionLabel}
                   data-testid="reference-time-chip"

@@ -54,12 +54,14 @@ export interface ChatMessageBubbleProps {
   currentVideo?: VideoInfo | null;
   skin?: 'default' | 'exlibris';
   currentCues?: Cue[];
+  sourceLang?: string;
   targetLang?: string;
 }
 
 /**
  * Derives source passage text by slicing loaded current video cues overlapping [fromMs, toMs].
- * Returns null if ref does not match current video, cues are empty, or no cues overlap.
+ * Strict provenance: ref.video != null && ref.video.tid === currentVideo.tid && ref.video.vid === currentVideo.vid
+ * Returns null if ref does not match current video identity, cues are empty, or no cues overlap.
  */
 function getSourceQuote(
   ref: MessageReferenceWithVideo,
@@ -67,7 +69,13 @@ function getSourceQuote(
   currentCues: Cue[] | undefined,
 ): string | null {
   if (!currentVideo || !currentCues || currentCues.length === 0) return null;
-  if (!isCurrentVideoReference(ref, currentVideo)) return null;
+  if (
+    !ref.video ||
+    ref.video.tid !== currentVideo.tid ||
+    ref.video.vid !== currentVideo.vid
+  ) {
+    return null;
+  }
   if (typeof ref.fromMs !== 'number' || typeof ref.toMs !== 'number') return null;
 
   const overlapping = currentCues.filter(
@@ -81,6 +89,7 @@ function getSourceQuote(
 
 /**
  * Counts total distinct cues from current video covered by the message's trusted references.
+ * Strict provenance: ref.video != null && ref.video.tid === currentVideo.tid && ref.video.vid === currentVideo.vid
  * Returns null if no genuine count can be determined (cross-video, no cues, or no overlap).
  */
 function getCoveredCueCount(
@@ -92,7 +101,13 @@ function getCoveredCueCount(
 
   const matchedIndices = new Set<number>();
   for (const ref of references) {
-    if (!isCurrentVideoReference(ref, currentVideo)) continue;
+    if (
+      !ref.video ||
+      ref.video.tid !== currentVideo.tid ||
+      ref.video.vid !== currentVideo.vid
+    ) {
+      continue;
+    }
     if (typeof ref.fromMs !== 'number' || typeof ref.toMs !== 'number') continue;
 
     for (const cue of currentCues) {
@@ -113,6 +128,7 @@ export function ChatMessageBubble({
   currentVideo,
   skin = 'default',
   currentCues = [],
+  sourceLang,
   targetLang = 'zh-CN',
 }: ChatMessageBubbleProps) {
   const effectiveOnReferenceTime =
@@ -156,7 +172,9 @@ export function ChatMessageBubble({
   const references = entry.references ?? [];
   const hasReferences = references.length > 0;
   const hasCitationMarkers = /\[\[cite:[^\]]+\]\]/.test(entry.text || '');
-  const shouldShowLegacyReferenceList = hasReferences && !hasCitationMarkers;
+  // Fix 8: In Ex Libris skin, render trusted reference section independently of raw cite markers
+  const shouldShowLegacyReferenceList =
+    hasReferences && (skin === 'exlibris' || !hasCitationMarkers);
   const idle =
     Boolean(entry.pending) &&
     !entry.text &&
@@ -220,6 +238,7 @@ export function ChatMessageBubble({
                 references={references}
                 currentVideo={currentVideo}
                 currentCues={currentCues}
+                sourceLang={sourceLang}
                 targetLang={targetLang}
                 onReferenceTime={effectiveOnReferenceTime}
               />
@@ -239,86 +258,101 @@ export function ChatMessageBubble({
 
 /**
  * Ex Libris two-level citation rendering hierarchy per §3.3:
- * Level 1: PlateCard for the first locally quotable reference (original quote + optional translation + seek footer).
+ * Level 1: PlateCard for the first reference IF AND ONLY IF references[0] is strictly locally quotable.
  * Level 2: Footnote time pills for all other references ("Also ✦1:19:04...").
- * Fallback: If no references can be locally quoted, renders footnote time pills for all refs.
+ * Fallback: If references[0] is not locally quotable, render zero PlateCards and ALL refs as clickable pills.
  */
 function ExLibrisReferenceSection({
   references,
   currentVideo,
   currentCues,
+  sourceLang,
   targetLang,
   onReferenceTime,
 }: {
   references: MessageReferenceWithVideo[];
   currentVideo?: VideoInfo | null;
   currentCues?: Cue[];
+  sourceLang?: string;
   targetLang: string;
   onReferenceTime: (reference: MessageReferenceWithVideo) => void;
 }) {
-  const [translatedCues, setTranslatedCues] = useState<Cue[] | null>(null);
+  const [translatedData, setTranslatedData] = useState<{
+    key: string;
+    cues: Cue[];
+  } | null>(null);
 
-  // Stored translation lookup with race/stale guard
+  const tid = currentVideo?.tid ?? '';
+  const vid = currentVideo?.vid ?? '';
+  const fp = currentCues && currentCues.length > 0
+    ? computeTranscriptFingerprint(currentCues, sourceLang ?? '')
+    : '';
+  const liveLookupKey = `${tid}:${vid}:${fp}:${targetLang}`;
+
+  // Stored translation lookup with immediate clearing and key association (Fix 2 & Fix 3)
   useEffect(() => {
-    if (!currentVideo || !currentCues || currentCues.length === 0) {
-      setTranslatedCues(null);
+    // Immediately clear translatedCues before async query resolution
+    setTranslatedData(null);
+
+    if (!currentVideo || !currentCues || currentCues.length === 0 || !tid || !vid) {
       return;
     }
 
     let active = true;
-    const tid = currentVideo.tid;
-    const vid = currentVideo.vid;
-    const fp = computeTranscriptFingerprint(currentCues, '');
+    const requestKey = `${tid}:${vid}:${fp}:${targetLang}`;
 
     void send({
       type: 'GET_TRANSLATION',
-      videoRef: { tid, vid },
+      videoRef: { tid: currentVideo.tid, vid: currentVideo.vid },
       targetLang,
       originalFingerprint: fp,
     }).then((stored) => {
       if (!active) return;
       if (stored && stored.cues && stored.cues.length > 0) {
-        setTranslatedCues(stored.cues);
+        setTranslatedData({ key: requestKey, cues: stored.cues });
       } else {
-        setTranslatedCues(null);
+        setTranslatedData(null);
       }
     }).catch(() => {
-      if (active) setTranslatedCues(null);
+      if (active) setTranslatedData(null);
     });
 
     return () => {
       active = false;
     };
-  }, [currentVideo?.tid, currentVideo?.vid, currentCues, targetLang]);
+  }, [tid, vid, fp, targetLang]);
 
-  // Identify the first eligible locally-quotable reference for Level 1 PlateCard
-  const quotableIndices: number[] = [];
-  const quotesMap = new Map<number, { en: string; zh: string | null }>();
+  const translatedCues = translatedData && translatedData.key === liveLookupKey
+    ? translatedData.cues
+    : null;
 
-  references.forEach((ref, index) => {
-    const en = getSourceQuote(ref, currentVideo, currentCues);
-    if (en) {
-      quotableIndices.push(index);
-      const zh = translatedCues ? getSourceQuote(ref, currentVideo, translatedCues) : null;
-      quotesMap.set(index, { en, zh });
-    }
-  });
+  // Fix 4: Only references[0] may become PlateCard if it is strictly locally quotable
+  const firstRef = references[0];
+  const firstRefEn = firstRef ? getSourceQuote(firstRef, currentVideo, currentCues) : null;
+  const isFirstQuotable = Boolean(firstRefEn);
 
-  const hasPlate = quotableIndices.length > 0;
-  const plateIndex = hasPlate ? quotableIndices[0]! : -1;
-  const plateRef = hasPlate ? references[plateIndex]! : null;
-  const plateQuote = hasPlate ? quotesMap.get(plateIndex)! : null;
+  const plateRef = isFirstQuotable ? firstRef! : null;
+  const plateQuote = isFirstQuotable && plateRef
+    ? {
+        en: firstRefEn!,
+        zh: translatedCues ? getSourceQuote(plateRef, currentVideo, translatedCues) : null,
+      }
+    : null;
 
-  // Remaining references for Level 2 Footnote time capsules
+  // Footnote references: all remaining references (or all references if first is not quotable)
   const footnoteRefs: Array<{
     ref: MessageReferenceWithVideo;
     sourceQuote?: { en: string; zh: string | null };
   }> = [];
 
   references.forEach((ref, index) => {
-    if (index === plateIndex) return; // Served by PlateCard
-    const sourceQuote = quotesMap.get(index);
-    footnoteRefs.push({ ref, sourceQuote });
+    if (index === 0 && isFirstQuotable) return; // Served by PlateCard
+    const en = getSourceQuote(ref, currentVideo, currentCues);
+    const zh = en && translatedCues ? getSourceQuote(ref, currentVideo, translatedCues) : null;
+    footnoteRefs.push({
+      ref,
+      sourceQuote: en ? { en, zh } : undefined,
+    });
   });
 
   const getFooterTimeLabel = (ref: MessageReferenceWithVideo) => {
@@ -329,38 +363,67 @@ function ExLibrisReferenceSection({
   return (
     <div className="mt-3.5 space-y-3" data-testid="reference-section">
       {plateRef && plateQuote ? (
-        <PlateCard
-          label="Cited Passage"
-          testId="plate-card"
-          footer={
-            <button
-              type="button"
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onReferenceTime(plateRef);
-              }}
-              className="inline-flex cursor-pointer items-center justify-center border-0 bg-transparent p-0 font-mono text-[9.5px] tracking-[0.1em] text-accent-text transition-colors hover:text-accent"
-              title={getFooterTimeLabel(plateRef)}
-              aria-label={getFooterTimeLabel(plateRef)}
-              data-testid="plate-jump-button"
-            >
-              {getFooterTimeLabel(plateRef)}
-            </button>
-          }
-        >
-          <blockquote
-            lang="en"
-            className="my-3 text-center font-serif text-[15px] italic leading-[1.6] text-fg"
+        <div data-testid="reference-item">
+          <PlateCard
+            label="Cited Passage"
+            testId="plate-card"
+            footer={
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onReferenceTime(plateRef);
+                }}
+                className="inline-flex cursor-pointer items-center justify-center border-0 bg-transparent p-0 font-mono text-[9.5px] tracking-[0.1em] text-accent-text transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                title={getFooterTimeLabel(plateRef)}
+                aria-label={getFooterTimeLabel(plateRef)}
+                data-testid="plate-jump-button"
+              >
+                {getFooterTimeLabel(plateRef)}
+              </button>
+            }
           >
-            “{plateQuote.en}”
-          </blockquote>
-          {plateQuote.zh ? (
-            <p className="my-2 text-center font-serif text-[12.5px] leading-[1.65] text-fg-muted">
-              {plateQuote.zh}
-            </p>
-          ) : null}
-        </PlateCard>
+            <blockquote
+              lang="en"
+              className="my-3 text-center font-serif text-[15px] italic leading-[1.6] text-fg"
+            >
+              “{plateQuote.en}”
+            </blockquote>
+            {plateQuote.zh ? (
+              <p className="my-2 text-center font-serif text-[12.5px] leading-[1.65] text-fg-muted">
+                {plateQuote.zh}
+              </p>
+            ) : null}
+            {/* Real visible semantic source identity title/link per Fix 6 */}
+            <div className="mt-2 text-center font-mono text-[10px] text-fg-subtle">
+              {plateRef.url ? (
+                <a
+                  href={plateRef.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    openExternalUrl(plateRef.url!);
+                  }}
+                  className="hover:text-accent-text hover:underline"
+                  data-testid="reference-title-link"
+                  title={plateRef.title || plateRef.url}
+                  aria-label={plateRef.title || plateRef.url}
+                >
+                  {plateRef.title || plateRef.url}
+                </a>
+              ) : (
+                <span
+                  data-testid="reference-title-text"
+                  title={plateRef.title}
+                >
+                  {plateRef.title || '未知来源'}
+                </span>
+              )}
+            </div>
+          </PlateCard>
+        </div>
       ) : null}
 
       {footnoteRefs.length > 0 ? (
@@ -368,34 +431,15 @@ function ExLibrisReferenceSection({
           <span className="font-serif text-[11px] uppercase tracking-[0.14em] text-fg-subtle">
             Also
           </span>
-          {footnoteRefs.map(({ ref, sourceQuote }) => (
+          {footnoteRefs.map(({ ref, sourceQuote }, index) => (
             <FootnotePill
               key={ref.id}
+              index={index}
               reference={ref}
               sourceQuote={sourceQuote}
               onReferenceTime={onReferenceTime}
             />
           ))}
-          {/* Preserve reference-title-link for external references so legacy accessibility/navigation tests find semantic links */}
-          <div className="sr-only">
-            {references.filter((r) => r.url).map((r) => (
-              <a
-                key={r.id}
-                href={r.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={(e) => {
-                  e.preventDefault();
-                  openExternalUrl(r.url!);
-                }}
-                data-testid="reference-title-link"
-                title={r.title || r.url}
-                aria-label={r.title || r.url}
-              >
-                {r.title || r.url}
-              </a>
-            ))}
-          </div>
         </div>
       ) : null}
     </div>
@@ -404,10 +448,12 @@ function ExLibrisReferenceSection({
 
 function FootnotePill({
   reference,
+  index,
   sourceQuote,
   onReferenceTime,
 }: {
   reference: MessageReferenceWithVideo;
+  index: number;
   sourceQuote?: { en: string; zh: string | null };
   onReferenceTime: (reference: MessageReferenceWithVideo) => void;
 }) {
@@ -419,10 +465,12 @@ function FootnotePill({
   );
   const stampLabel = timeRange ? `✦ ${timeRange}` : '✦ 来源';
   const hasTip = Boolean(sourceQuote?.en);
+  const tipId = `cite-tip-${reference.id || index}`;
 
   return (
     <div
-      className="relative inline-flex items-center"
+      className="relative inline-flex items-center gap-1"
+      data-testid="reference-item"
       onMouseEnter={() => hasTip && setShowTip(true)}
       onMouseLeave={() => setShowTip(false)}
     >
@@ -437,14 +485,43 @@ function FootnotePill({
         onBlur={() => setShowTip(false)}
         title={reference.title || stampLabel}
         aria-label={reference.title || stampLabel}
+        aria-describedby={showTip && hasTip ? tipId : undefined}
         data-testid="reference-time-chip"
-        className="inline-flex h-[22px] cursor-pointer items-center rounded-[3px] border border-[rgba(196,154,108,0.22)] bg-accent-soft px-2 font-mono text-[10.5px] font-medium leading-none text-accent-text transition-colors hover:bg-accent-soft-hover focus:outline-none"
+        className="inline-flex h-[22px] cursor-pointer items-center rounded-[3px] border border-[rgba(196,154,108,0.22)] bg-accent-soft px-2 font-mono text-[10.5px] font-medium leading-none text-accent-text transition-colors hover:bg-accent-soft-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
       >
         {stampLabel}
       </button>
 
+      {/* Real visible semantic source title or link (understated, faithful to layout) */}
+      {reference.url ? (
+        <a
+          href={reference.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => {
+            e.preventDefault();
+            openExternalUrl(reference.url!);
+          }}
+          className="max-w-[120px] truncate font-mono text-[10px] text-fg-subtle hover:text-accent-text hover:underline"
+          data-testid="reference-title-link"
+          title={reference.title || reference.url}
+          aria-label={reference.title || reference.url}
+        >
+          {reference.title || reference.url}
+        </a>
+      ) : (
+        <span
+          className="max-w-[120px] truncate font-mono text-[10px] text-fg-subtle"
+          data-testid="reference-title-text"
+          title={reference.title}
+        >
+          {reference.title || '未知来源'}
+        </span>
+      )}
+
       {showTip && sourceQuote ? (
         <div
+          id={tipId}
           role="tooltip"
           data-testid="cite-hover-card"
           className="tip-in pointer-events-none absolute bottom-full left-0 z-50 mb-[9px] min-w-[200px] max-w-[280px] rounded-[6px] border border-[rgba(196,154,108,0.22)] bg-[rgba(28,26,24,0.94)] p-[11px_13px] shadow-[0_14px_34px_rgba(0,0,0,0.55)] backdrop-blur-[14px]"
@@ -474,6 +551,7 @@ export interface ChatMessageListProps {
   currentVideo?: VideoInfo | null;
   skin?: 'default' | 'exlibris';
   currentCues?: Cue[];
+  sourceLang?: string;
   targetLang?: string;
 }
 
@@ -485,6 +563,7 @@ export function ChatMessageList({
   currentVideo,
   skin = 'default',
   currentCues = [],
+  sourceLang,
   targetLang = 'zh-CN',
 }: ChatMessageListProps) {
   return (
@@ -499,6 +578,7 @@ export function ChatMessageList({
           currentVideo={currentVideo}
           skin={skin}
           currentCues={currentCues}
+          sourceLang={sourceLang}
           targetLang={targetLang}
         />
       ))}
@@ -563,7 +643,9 @@ export function Reasoning({
       {open && (
         <div
           ref={bodyRef}
-          className="max-h-40 overflow-y-auto whitespace-pre-wrap px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all text-fg-body"
+          className={`max-h-40 overflow-y-auto whitespace-pre-wrap px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all text-fg-body ${
+            skin === 'exlibris' ? '' : 'border-t border-subtle'
+          }`}
           data-testid="reasoning-body"
         >
           {text}
@@ -632,7 +714,9 @@ export function ToolStep({
       </button>
       {open && (
         <div
-          className="space-y-1.5 px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all"
+          className={`space-y-1.5 px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all ${
+            skin === 'exlibris' ? '' : 'border-t border-subtle'
+          }`}
           data-testid="tool-step-details"
         >
           <Snippet label="参数" body={prettyJson(tool.args)} />

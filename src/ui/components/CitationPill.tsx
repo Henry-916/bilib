@@ -12,6 +12,7 @@ export interface CitationPillProps {
   onClick?: () => void;
   className?: string;
   'data-testid'?: string;
+  skin?: 'default' | 'exlibris';
 }
 
 /**
@@ -148,6 +149,7 @@ export function CitationPill({
   onClick,
   className = '',
   'data-testid': dataTestId = 'citation-pill',
+  skin = 'default',
 }: CitationPillProps) {
   const labelPrefix =
     shortLabel || extractCandidatePrefix(reference.title || '') || reference.title || '来源';
@@ -175,6 +177,11 @@ export function CitationPill({
     }
   };
 
+  const defaultClasses =
+    'mx-0.5 inline-flex cursor-pointer items-center whitespace-nowrap rounded-full border border-accent-soft bg-accent-soft px-1.5 py-[1px] align-[1px] text-[10.5px] font-medium leading-[1.4] tabular-nums text-accent-text transition-colors hover:bg-accent-soft-hover';
+  const exlibrisClasses =
+    'mx-0.5 inline-flex h-[22px] cursor-pointer items-center whitespace-nowrap rounded-[3px] border border-[rgba(196,154,108,0.22)] bg-accent-soft px-2 align-[1px] font-mono text-[10.5px] leading-none tabular-nums text-accent-text transition-colors hover:bg-accent-soft-hover';
+
   return (
     <button
       type="button"
@@ -182,7 +189,7 @@ export function CitationPill({
       title={tooltip}
       aria-label={tooltip}
       data-testid={dataTestId}
-      className={`mx-0.5 inline-flex h-[22px] cursor-pointer items-center whitespace-nowrap rounded-[3px] border border-[rgba(196,154,108,0.22)] bg-accent-soft px-2 align-[1px] font-mono text-[10.5px] leading-none tabular-nums text-accent-text transition-colors hover:bg-accent-soft-hover ${className}`}
+      className={`${skin === 'exlibris' ? exlibrisClasses : defaultClasses} ${className}`}
     >
       {displayText}
     </button>

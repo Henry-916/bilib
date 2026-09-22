@@ -157,6 +157,26 @@ describe('CitationPill component', () => {
     expect(pill.props.children).toBe('P3 · 04:12');
     expect(pill.props.title).toContain('P3 · 深度学习');
     expect(pill.props.title).toContain('04:12 - 04:30');
+    // Default skin has rounded-full
+    expect(pill.props.className).toContain('rounded-full');
+  });
+
+  it('renders exlibris skin classes when skin="exlibris"', () => {
+    const ref: MessageReference = testRef({
+      id: 'ref-exlibris',
+      title: 'Ex Libris Ref',
+      fromMs: 60000,
+    });
+
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<CitationPill reference={ref} skin="exlibris" />);
+    });
+
+    const pill = renderer.root.findByProps({ 'data-testid': 'citation-pill' });
+    expect(pill.props.className).toContain('h-[22px]');
+    expect(pill.props.className).toContain('rounded-[3px]');
+    expect(pill.props.className).toContain('font-mono');
   });
 
   it('renders short label only when fromMs is absent or invalid', () => {

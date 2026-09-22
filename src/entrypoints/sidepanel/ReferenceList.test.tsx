@@ -1086,5 +1086,30 @@ describe('ReferenceList Component & Interaction Layer', () => {
         });
       });
     });
+
+    describe('skin styling classes', () => {
+      it('renders default blue styling when skin is default or omitted', () => {
+        const ref = makeReference({ fromMs: 10000, toMs: 20000 });
+        let renderer!: ReactTestRenderer;
+        act(() => {
+          renderer = create(<ReferenceList references={[ref]} />);
+        });
+        const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+        expect(chip.props.className).toContain('text-blue-700');
+        expect(chip.props.className).toContain('bg-blue-50/90');
+      });
+
+      it('renders exlibris copper styling when skin="exlibris"', () => {
+        const ref = makeReference({ fromMs: 10000, toMs: 20000 });
+        let renderer!: ReactTestRenderer;
+        act(() => {
+          renderer = create(<ReferenceList references={[ref]} skin="exlibris" />);
+        });
+        const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+        expect(chip.props.className).toContain('h-[22px]');
+        expect(chip.props.className).toContain('bg-accent-soft');
+        expect(chip.props.className).toContain('text-accent-text');
+      });
+    });
   });
 });

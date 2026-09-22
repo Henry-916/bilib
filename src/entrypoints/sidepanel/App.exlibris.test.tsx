@@ -608,5 +608,24 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
 
     // 5. Total border-b class count in DOM remains strictly 0
     expect(countBorderBClasses(renderer.toJSON())).toBe(0);
+
+    // 6. Real visible semantic hosts: reference-section, reference-item, reference-title-link, reference-time-chip
+    const refSection = renderer.root.findByProps({ 'data-testid': 'reference-section' });
+    expect(refSection).toBeDefined();
+
+    const items = renderer.root.findAllByProps({ 'data-testid': 'reference-item' });
+    expect(items.length).toBeGreaterThanOrEqual(2);
+
+    const titleLinks = renderer.root.findAllByProps({ 'data-testid': 'reference-title-link' });
+    expect(titleLinks.length).toBeGreaterThanOrEqual(2);
+    expect(titleLinks[0]!.type).toBe('a');
+    expect(titleLinks[0]!.props.href).toBe('https://example.com/watch?v=video-exlibris-1');
+
+    const jumpBtn = renderer.root.findByProps({ 'data-testid': 'plate-jump-button' });
+    expect(jumpBtn).toBeDefined();
+
+    const timeChips = renderer.root.findAllByProps({ 'data-testid': 'reference-time-chip' });
+    expect(timeChips.length).toBeGreaterThanOrEqual(1);
+    expect(timeChips[0]!.props.className).toContain('focus-visible:ring-1');
   });
 });
