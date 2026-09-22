@@ -222,7 +222,7 @@ export function OverflowMenu({
         data-testid={`${containerTestId}-trigger`}
       />
 
-      {isOpen ? (
+      {isOpen && (
         <div
           ref={menuRef}
           role="menu"
@@ -238,7 +238,6 @@ export function OverflowMenu({
               key={item.id || index}
               item={item}
               index={index}
-              isInteractive={true}
               containerTestId={containerTestId}
               focusedIndex={focusedIndex}
               onItemClick={handleItemClick}
@@ -253,29 +252,6 @@ export function OverflowMenu({
             />
           ))}
         </div>
-      ) : (
-        <div hidden className="hidden" aria-hidden="true">
-          {items.map((item, index) => (
-            <MenuItemRow
-              key={item.id || index}
-              item={item}
-              index={index}
-              isInteractive={false}
-              containerTestId={containerTestId}
-              focusedIndex={focusedIndex}
-              onItemClick={handleItemClick}
-              aria-label={item['aria-label'] || item.ariaLabel || item.label}
-              title={item.title || item.label}
-              disabled={item.disabled}
-              onClick={item.onClick}
-              data-testid={
-                !item['data-testid']?.startsWith('overflow-menu-')
-                  ? item['data-testid'] || item.testId
-                  : undefined
-              }
-            />
-          ))}
-        </div>
       )}
     </div>
   );
@@ -284,7 +260,6 @@ export function OverflowMenu({
 interface MenuItemRowProps {
   item: OverflowMenuItem;
   index: number;
-  isInteractive: boolean;
   containerTestId: string;
   focusedIndex: number;
   onItemClick: (item: OverflowMenuItem) => void;
@@ -299,7 +274,6 @@ interface MenuItemRowProps {
 function MenuItemRow({
   item,
   index,
-  isInteractive,
   containerTestId,
   focusedIndex,
   onItemClick,
@@ -309,10 +283,6 @@ function MenuItemRow({
     item['data-testid'] ||
     item.testId ||
     `${containerTestId}-item-${index}`;
-  const resolvedTestId =
-    isInteractive || !itemTestId?.startsWith('overflow-menu-')
-      ? itemTestId
-      : undefined;
   const isDanger = item.danger;
   const resolvedAriaLabel = item['aria-label'] || item.ariaLabel || item.label;
   const resolvedTitle = item.title || item.label;
@@ -324,10 +294,10 @@ function MenuItemRow({
       type="button"
       role="menuitem"
       disabled={item.disabled}
-      tabIndex={isInteractive && focusedIndex === index ? 0 : -1}
+      tabIndex={focusedIndex === index ? 0 : -1}
       title={resolvedTitle}
       aria-label={resolvedAriaLabel}
-      data-testid={resolvedTestId}
+      data-testid={itemTestId}
       onClick={() => {
         if (item.disabled) return;
         onItemClick(item);

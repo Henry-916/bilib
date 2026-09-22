@@ -251,13 +251,47 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     expect(countBorderBClasses(renderer.toJSON())).toBe(0);
 
     // 1.3 打开历史会话 ConversationDrawer 时测试
-    const historyItem = renderer.root.findByProps({ 'aria-label': '历史会话' });
+    const visibleMenu = renderer.root.findByProps({ role: 'menu' });
+    const historyItem = visibleMenu.findByProps({ 'aria-label': '历史会话' });
     await act(async () => {
       historyItem.props.onClick();
     });
     expect(countBorderBClasses(renderer.toJSON())).toBe(0);
 
-    // 1.4 在字幕 tab 且有字幕状态下测试
+    // 1.4 打开加入项目 ProjectSelectDrawer 时测试（单独挂载实例测试抽屉展开态 DOM）
+    let projectDrawerRenderer!: ReactTestRenderer;
+    await act(async () => {
+      projectDrawerRenderer = create(<App />);
+      renderers.push(projectDrawerRenderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const pTrigger = projectDrawerRenderer.root.findByProps({ 'data-testid': 'sidepanel-overflow-menu-trigger' });
+    await act(async () => {
+      pTrigger.props.onClick();
+    });
+    const pMenu = projectDrawerRenderer.root.findByProps({ role: 'menu' });
+    const joinItem = pMenu.findByProps({ 'aria-label': '加入项目' });
+    await act(async () => {
+      joinItem.props.onClick();
+    });
+    expect(countBorderBClasses(projectDrawerRenderer.toJSON())).toBe(0);
+
+    // 1.5 在 Markdown 渲染各种块（h1, 表格, 代码块）时测试
+    let markdownRenderer!: ReactTestRenderer;
+    await act(async () => {
+      const { MarkdownMessage } = await import('./MarkdownMessage');
+      markdownRenderer = create(
+        <MarkdownMessage
+          content={'# 标题1\n\n| Col A | Col B |\n|---|---|\n| Val 1 | Val 2 |\n\n```ts\nconst x = 1;\n```'}
+        />,
+      );
+      renderers.push(markdownRenderer);
+      await Promise.resolve();
+    });
+    expect(countBorderBClasses(markdownRenderer.toJSON())).toBe(0);
+
+    // 1.6 在字幕 tab 且有字幕状态下测试
     currentTranscript = mockTranscript;
     let transcriptRenderer!: ReactTestRenderer;
     await act(async () => {
@@ -274,7 +308,7 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     });
     expect(countBorderBClasses(transcriptRenderer.toJSON())).toBe(0);
 
-    // 1.5 在无视频态下测试
+    // 1.6 在无视频态下测试
     currentVideo = null;
     currentTranscript = null;
     let noVideoRenderer!: ReactTestRenderer;
@@ -311,21 +345,31 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
       await Promise.resolve();
     });
 
+    // 菜单关闭时：role="menu" 不存在，这些菜单项均不在 DOM 中
+    expect(renderer.root.findAllByProps({ role: 'menu' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'aria-label': '历史会话' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'aria-label': '加入项目' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'open-workspace-btn' })).toHaveLength(0);
+
     const trigger = renderer.root.findByProps({ 'data-testid': 'sidepanel-overflow-menu-trigger' });
     await act(async () => {
       trigger.props.onClick();
     });
 
-    const historyItem = renderer.root.findByProps({ 'aria-label': '历史会话' });
+    // 菜单打开后：限定从当前可见 role="menu" 内查询菜单项
+    const visibleMenu = renderer.root.findByProps({ role: 'menu' });
+    expect(visibleMenu).toBeDefined();
+
+    const historyItem = visibleMenu.findByProps({ 'aria-label': '历史会话' });
     expect(historyItem).toBeDefined();
 
-    const joinProjectItem = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    const joinProjectItem = visibleMenu.findByProps({ 'aria-label': '加入项目' });
     expect(joinProjectItem).toBeDefined();
     // 徽标数字改为菜单项右侧计数文字
     const badge = joinProjectItem.findByProps({ 'data-testid': 'icon-button-badge' });
     expect(getNodeText(badge)).toBe('2');
 
-    const openWorkspaceBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    const openWorkspaceBtn = visibleMenu.findByProps({ 'data-testid': 'open-workspace-btn' });
     expect(openWorkspaceBtn).toBeDefined();
   });
 

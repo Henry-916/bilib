@@ -132,7 +132,7 @@ export function MarkdownMessage({
     ),
 
     h1: ({ children }) => (
-      <h1 className="mt-3.5 mb-1.5 border-b border-subtle pb-1 text-[15px] font-semibold leading-snug text-fg">
+      <h1 className="mt-3.5 mb-1.5 pb-1 text-[15px] font-semibold leading-snug text-fg">
         {children}
       </h1>
     ),
@@ -182,13 +182,13 @@ export function MarkdownMessage({
     ),
 
     th: ({ children }) => (
-      <th className="border-b border-subtle px-2.5 py-1.5 font-semibold">
+      <th className="px-2.5 py-1.5 font-semibold">
         {children}
       </th>
     ),
 
     td: ({ children }) => (
-      <td className="border-b border-subtle px-2.5 py-1.5 last:border-b-0">
+      <td className="px-2.5 py-1.5">
         {children}
       </td>
     ),
@@ -258,7 +258,7 @@ function CodeCard({ language, rawCode }: { language: string; rawCode: string }) 
 
   return (
     <div className="my-2.5 overflow-hidden rounded-xl border border-subtle bg-accent-soft">
-      <div className="flex items-center justify-between border-b border-subtle px-3 py-1 font-mono text-meta text-fg-muted">
+      <div className="flex items-center justify-between px-3 py-1 font-mono text-meta text-fg-muted">
         <span className="lowercase">{language}</span>
         <button
           type="button"

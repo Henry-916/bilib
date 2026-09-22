@@ -185,8 +185,14 @@ describe('OverflowMenu DOM focus and keyboard interactions', () => {
     expect(trigger.props['aria-expanded']).toBe(false);
     expect(trigger.props['aria-label']).toBe('更多操作');
 
+    // Menu dropdown and menu items should not exist when closed
     const dropdowns = renderer.root.findAllByProps({ 'data-testid': 'overflow-menu-dropdown' });
     expect(dropdowns).toHaveLength(0);
+    const menuRoles = renderer.root.findAllByProps({ role: 'menu' });
+    expect(menuRoles).toHaveLength(0);
+    const menuItems = renderer.root.findAllByProps({ role: 'menuitem' });
+    expect(menuItems).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'overflow-menu-item-0' })).toHaveLength(0);
   });
 
   it('opens menu on trigger click and really focuses the first enabled item', () => {
@@ -204,12 +210,12 @@ describe('OverflowMenu DOM focus and keyboard interactions', () => {
     expect(dropdown).toBeDefined();
     expect(dropdown.props.role).toBe('menu');
 
-    const item0 = renderer.root.findByProps({ 'data-testid': 'overflow-menu-item-0' });
+    const item0 = dropdown.findByProps({ 'data-testid': 'overflow-menu-item-0' });
     expect(item0).toBeDefined();
     expect(item0.props.role).toBe('menuitem');
     expect(getTextContent(item0)).toContain('重新抓取');
 
-    const item1 = renderer.root.findByProps({ 'data-testid': 'overflow-menu-item-1' });
+    const item1 = dropdown.findByProps({ 'data-testid': 'overflow-menu-item-1' });
     expect(item1.props.disabled).toBe(true);
 
     const item0Mock = nodeMocks.get('overflow-menu-item-0');
@@ -430,15 +436,29 @@ describe('OverflowMenu DOM focus and keyboard interactions', () => {
       renderer = create(<OverflowMenu items={itemsWithAttrs} />);
     });
 
+    // When closed, item does not exist in DOM
+    expect(renderer.root.findAllByProps({ 'data-testid': 'custom-join-item' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ role: 'menu' })).toHaveLength(0);
+
     const trigger = renderer.root.findByProps({ 'data-testid': 'overflow-menu-trigger' });
     act(() => {
       trigger.props.onClick({ preventDefault: vi.fn() });
     });
 
-    const item = renderer.root.findByProps({ 'data-testid': 'custom-join-item' });
+    const menu = renderer.root.findByProps({ role: 'menu' });
+    expect(menu).toBeDefined();
+
+    const item = menu.findByProps({ 'data-testid': 'custom-join-item' });
     expect(item.props['aria-label']).toBe('加入项目');
     expect(item.props.title).toBe('将当前视频加入项目');
     const countBadge = item.findByProps({ 'data-testid': 'icon-button-badge' });
     expect(getTextContent(countBadge)).toBe('5');
+
+    // Close menu again and confirm item disappears
+    act(() => {
+      trigger.props.onClick({ preventDefault: vi.fn() });
+    });
+    expect(renderer.root.findAllByProps({ role: 'menu' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'custom-join-item' })).toHaveLength(0);
   });
 });

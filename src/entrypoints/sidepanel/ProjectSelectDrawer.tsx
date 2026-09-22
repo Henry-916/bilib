@@ -364,7 +364,7 @@ export function ProjectSelectDrawer({
   return (
     <div className="absolute inset-0 z-20 flex flex-col bg-white/95 backdrop-blur-sm dark:bg-neutral-900/95">
       {/* Top Header */}
-      <div className="flex items-center justify-between border-b border-neutral-200/80 px-3 py-2.5 dark:border-neutral-800">
+      <div className="flex items-center justify-between px-3 py-2.5">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-neutral-800 dark:text-neutral-100">
           <FolderIcon className="h-4 w-4 text-neutral-500 dark:text-neutral-400" />
           <span>加入项目</span>
@@ -401,7 +401,7 @@ export function ProjectSelectDrawer({
       {/* Target Video Strip */}
       {video ? (
         <>
-          <div className="flex items-center justify-between border-b border-neutral-100 bg-neutral-50/70 px-3 py-1.5 text-[11px] text-neutral-600 dark:border-neutral-800/60 dark:bg-neutral-800/40 dark:text-neutral-400">
+          <div className="flex items-center justify-between bg-neutral-50/70 px-3 py-1.5 text-[11px] text-neutral-600 dark:bg-neutral-800/40 dark:text-neutral-400">
             <div className="flex min-w-0 items-center gap-1.5">
               <span className="shrink-0 text-neutral-400">当前视频：</span>
               <span className="truncate font-medium text-neutral-700 dark:text-neutral-300" title={videoTitle}>
@@ -417,7 +417,7 @@ export function ProjectSelectDrawer({
 
           <div
             data-testid="current-video-projects"
-            className="flex flex-wrap items-center gap-1.5 border-b border-neutral-100 bg-neutral-50/50 px-3 py-1.5 text-xs text-neutral-600 dark:border-neutral-800/60 dark:bg-neutral-800/30 dark:text-neutral-400"
+            className="flex flex-wrap items-center gap-1.5 bg-neutral-50/50 px-3 py-1.5 text-xs text-neutral-600 dark:bg-neutral-800/30 dark:text-neutral-400"
           >
             <span className="text-[11px] text-neutral-400 dark:text-neutral-500">所属项目:</span>
             {hook.loadingMemberships ||
@@ -457,7 +457,7 @@ export function ProjectSelectDrawer({
           </div>
         </>
       ) : (
-        <div className="flex items-center gap-1.5 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+        <div className="flex items-center gap-1.5 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
           <AlertCircleIcon className="h-3.5 w-3.5 shrink-0" />
           <span>当前标签页未检测到视频，无法将视频加入项目</span>
         </div>
@@ -467,7 +467,7 @@ export function ProjectSelectDrawer({
       {hasMultiParts && partsInfo && (
         <div
           data-testid="bilibili-part-selector"
-          className="border-b border-neutral-200/80 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-800/40"
+          className="bg-neutral-50/70 p-2.5 dark:bg-neutral-800/40"
         >
           <div className="mb-2 flex items-center justify-between">
             <div className="flex items-center gap-1.5 text-[11px] font-medium text-neutral-700 dark:text-neutral-200">
@@ -534,7 +534,7 @@ export function ProjectSelectDrawer({
       {displayError && (
         <div
           role="alert"
-          className="flex items-center justify-between border-b border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200"
+          className="flex items-center justify-between bg-rose-50 px-3 py-1.5 text-[11px] text-rose-800 dark:bg-rose-950/40 dark:text-rose-200"
         >
           <div className="flex items-center gap-1.5 truncate">
             <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-rose-500" />
@@ -556,7 +556,7 @@ export function ProjectSelectDrawer({
 
       {/* Success Notification */}
       {successMessage && (
-        <div className="flex items-center justify-between border-b border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+        <div className="flex items-center justify-between bg-emerald-50 px-3 py-1.5 text-[11px] text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
           <div className="flex items-center gap-1.5 truncate">
             <CheckIcon className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
             <span className="truncate">{successMessage}</span>
@@ -576,7 +576,7 @@ export function ProjectSelectDrawer({
       {Boolean(importTarget || importJob) && (
         <div
           data-testid="bilibili-batch-import-panel"
-          className="border-b border-blue-200/80 bg-blue-50/80 px-3 py-2 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200"
+          className="bg-blue-50/80 px-3 py-2 text-xs text-blue-900 dark:bg-blue-950/40 dark:text-blue-200"
         >
           {batchState.status === 'idle' && importTarget && (
             <div className="flex items-center justify-between gap-2">
@@ -737,7 +737,7 @@ export function ProjectSelectDrawer({
 
       {/* Inline Create Form */}
       {isCreateOpen && (
-        <div className="border-b border-neutral-200/80 bg-neutral-50/90 p-3 dark:border-neutral-800 dark:bg-neutral-800/50">
+        <div className="bg-neutral-50/90 p-3 dark:bg-neutral-800/50">
           <form onSubmit={handleCreateProject} className="space-y-2">
             <div className="text-[11px] font-medium text-neutral-600 dark:text-neutral-300">
               {!isDefaultCurrentOnly ? '新建项目并加入所选 P' : '新建项目并加入当前视频'}
@@ -801,7 +801,7 @@ export function ProjectSelectDrawer({
 
       {/* Filter / Search if multiple projects exist */}
       {projects.length > 2 && (
-        <div className="border-b border-neutral-100 px-3 py-1.5 dark:border-neutral-800/80">
+        <div className="px-3 py-1.5">
           <div className="relative flex items-center">
             <SearchIcon className="absolute left-2.5 h-3.5 w-3.5 text-neutral-400" />
             <input

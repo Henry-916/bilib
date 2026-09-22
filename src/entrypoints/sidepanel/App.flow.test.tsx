@@ -502,8 +502,13 @@ describe('App executable chat message flow', () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
 
-    // History button fixed reading "历史会话"
-    const historyBtn = renderer.root.findAllByType('button').find(
+    // History item in overflow menu
+    const overflowTrigger = renderer.root.findByProps({ 'data-testid': 'sidepanel-overflow-menu-trigger' });
+    await act(async () => {
+      overflowTrigger.props.onClick();
+    });
+    const menu = renderer.root.findByProps({ role: 'menu' });
+    const historyBtn = menu.findAllByType('button').find(
       (b) => b.props.title === '历史会话' && b.props['aria-label'] === '历史会话',
     );
     expect(historyBtn).toBeDefined();
@@ -562,8 +567,13 @@ describe('App executable chat message flow', () => {
       await Promise.resolve();
     });
 
-    // History button still exists
-    const historyBtn = renderer.root.findAllByType('button').find(
+    // History button in overflow menu
+    const overflowTrigger = renderer.root.findByProps({ 'data-testid': 'sidepanel-overflow-menu-trigger' });
+    await act(async () => {
+      overflowTrigger.props.onClick();
+    });
+    const menu = renderer.root.findByProps({ role: 'menu' });
+    const historyBtn = menu.findAllByType('button').find(
       (b) => b.props.title === '历史会话',
     );
     expect(historyBtn).toBeDefined();
