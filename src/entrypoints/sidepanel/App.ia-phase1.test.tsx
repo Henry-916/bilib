@@ -264,6 +264,21 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     vi.unstubAllGlobals();
   });
 
+  async function openOverflowMenu(renderer: ReactTestRenderer) {
+    if (renderer.root.findAllByProps({ role: 'menu' }).length === 0) {
+      const trigger = renderer.root.findByProps({ 'data-testid': 'sidepanel-overflow-menu-trigger' });
+      await act(async () => {
+        trigger.props.onClick();
+      });
+    }
+    return renderer.root.findByProps({ role: 'menu' });
+  }
+
+  async function getMenuItem(renderer: ReactTestRenderer, props: Record<string, unknown>) {
+    const menu = await openOverflowMenu(renderer);
+    return menu.findByProps(props);
+  }
+
   it('1. converges header bands to exactly three horizontal bands and migrates testids', async () => {
     memberships.add('p1');
     memberships.add('p2');
@@ -276,20 +291,20 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
       await Promise.resolve();
     });
 
-    // Band 1: 视频行 (Title, 加入项目 with badge=2, Workspace button, OverflowMenu)
+    // Band 1: 视频行 (Title, OverflowMenu 包含加入项目 with badge=2, Workspace button)
     const videoTitle = renderer.root
       .findAllByType('div')
       .find((d) => d.props.title === 'IA 重构测试视频' && d.props.className?.includes('truncate'));
     expect(videoTitle).toBeDefined();
 
-    const joinProjectBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    const joinProjectBtn = await getMenuItem(renderer, { 'aria-label': '加入项目' });
     expect(joinProjectBtn).toBeDefined();
     // Badge reflects joined count = 2
     const badge = joinProjectBtn.findByProps({ 'data-testid': 'icon-button-badge' });
     expect(getNodeText(badge)).toBe('2');
 
-    // Contract testid: open-workspace-btn
-    const openWorkspaceBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    // Contract testid: open-workspace-btn inside overflow menu
+    const openWorkspaceBtn = await getMenuItem(renderer, { 'data-testid': 'open-workspace-btn' });
     expect(openWorkspaceBtn).toBeDefined();
 
     // While drawer is closed, no hidden compatibility container exists
@@ -340,7 +355,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     const newConvBtn = renderer.root.findByProps({ 'aria-label': '新建会话' });
     expect(newConvBtn).toBeDefined();
     await ensureChatTab(renderer);
-    const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
+    const historyBtn = await getMenuItem(renderer, { 'aria-label': '历史会话' });
     expect(historyBtn).toBeDefined();
 
     // Band 3: Tabs ([对话], [字幕])
@@ -683,7 +698,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
       await Promise.resolve();
     });
 
-    const openWsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    const openWsBtn = await getMenuItem(renderer, { 'data-testid': 'open-workspace-btn' });
     await act(async () => {
       openWsBtn.props.onClick();
     });
@@ -709,7 +724,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
       await Promise.resolve();
     });
 
-    const openWsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    const openWsBtn = await getMenuItem(renderer, { 'data-testid': 'open-workspace-btn' });
 
     // Double click in rapid succession
     act(() => {
@@ -743,7 +758,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
       await Promise.resolve();
     });
 
-    const openWsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    const openWsBtn = await getMenuItem(renderer, { 'data-testid': 'open-workspace-btn' });
     await act(async () => {
       openWsBtn.props.onClick();
       await Promise.resolve();
@@ -1005,7 +1020,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
 
     // Open history drawer
     await ensureChatTab(renderer);
-    const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
+    const historyBtn = await getMenuItem(renderer, { 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
     });
@@ -1052,7 +1067,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     });
 
     // Open ProjectSelectDrawer
-    const joinBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    const joinBtn = await getMenuItem(renderer, { 'aria-label': '加入项目' });
     await act(async () => {
       joinBtn.props.onClick();
     });
@@ -1131,7 +1146,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
 
     // Open history drawer
     await ensureChatTab(renderer);
-    const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
+    const historyBtn = await getMenuItem(renderer, { 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
     });
@@ -1287,7 +1302,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     });
 
     await ensureChatTab(renderer);
-    const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
+    const historyBtn = await getMenuItem(renderer, { 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
     });
@@ -1371,7 +1386,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
 
     // Open history drawer
     await ensureChatTab(renderer);
-    const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
+    const historyBtn = await getMenuItem(renderer, { 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
     });
@@ -1448,7 +1463,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
 
     // Open drawer and export active conversation
     await ensureChatTab(renderer);
-    const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
+    const historyBtn = await getMenuItem(renderer, { 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
     });
@@ -1522,7 +1537,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     });
 
     await ensureChatTab(renderer);
-    const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
+    const historyBtn = await getMenuItem(renderer, { 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
     });
@@ -1591,7 +1606,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
 
     // Open history drawer and click export
     await ensureChatTab(renderer);
-    const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
+    const historyBtn = await getMenuItem(renderer, { 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
     });
@@ -1677,7 +1692,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     });
 
     await ensureChatTab(renderer);
-    const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
+    const historyBtn = await getMenuItem(renderer, { 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
     });
@@ -1776,7 +1791,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
 
     // Open history drawer and click export while session is restoring/not ready
     await ensureChatTab(renderer);
-    const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
+    const historyBtn = await getMenuItem(renderer, { 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
     });

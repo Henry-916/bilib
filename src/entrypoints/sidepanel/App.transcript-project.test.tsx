@@ -190,6 +190,21 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
     return renderer.root.findByProps({ 'data-testid': 'transcript-pane' });
   }
 
+  async function openOverflowMenu(renderer: ReactTestRenderer) {
+    if (renderer.root.findAllByProps({ role: 'menu' }).length === 0) {
+      const trigger = renderer.root.findByProps({ 'data-testid': 'sidepanel-overflow-menu-trigger' });
+      await act(async () => {
+        trigger.props.onClick();
+      });
+    }
+    return renderer.root.findByProps({ role: 'menu' });
+  }
+
+  async function getMenuItem(renderer: ReactTestRenderer, props: Record<string, unknown>) {
+    const menu = await openOverflowMenu(renderer);
+    return menu.findByProps(props);
+  }
+
   it('(a) no membership: clicking "加入项目" opens existing ProjectSelectDrawer and no INDEX_TRANSCRIPT is sent', async () => {
     memberships = new Set(); // no projects
     let renderer!: ReactTestRenderer;
@@ -200,9 +215,9 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
 
     await switchToTranscriptTab(renderer);
 
-    const pane = getTranscriptPane(renderer);
-    // Locate the "加入项目" button in TranscriptPane
-    const joinBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    getTranscriptPane(renderer);
+    // Locate the "加入项目" button in overflow menu
+    const joinBtn = await getMenuItem(renderer, { 'aria-label': '加入项目' });
     expect(joinBtn).toBeDefined();
     expect(joinBtn.props['aria-label']).toBe('加入项目');
     expect(getNodeText(joinBtn)).toContain('加入项目');
@@ -211,7 +226,7 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
     // Verify ProjectSelectDrawer is closed initially
     expect(renderer.root.findAllByProps({ children: '新建项目' }).length).toBe(0);
 
-    // Click "加入项目" in TranscriptPane
+    // Click "加入项目" in overflow menu
     await act(async () => {
       joinBtn.props.onClick();
     });
@@ -286,9 +301,9 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
     await switchToTranscriptTab(renderer);
 
     getTranscriptPane(renderer);
-    // The join affordance now lives only in the header; it stays inert until
+    // The join affordance now lives only in the overflow menu; it stays inert until
     // memberships resolve.
-    const joinBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    const joinBtn = await getMenuItem(renderer, { 'aria-label': '加入项目' });
     expect(joinBtn.props.disabled).toBe(true);
 
     // Attempting to click does not dispatch INDEX_TRANSCRIPT
@@ -305,8 +320,8 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
       resolveSourceProjects([]);
     });
 
-    // Enabled once settled with no memberships
-    const settledBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    // Enabled once settled with no memberships inside menu
+    const settledBtn = await getMenuItem(renderer, { 'aria-label': '加入项目' });
     expect(settledBtn.props.disabled).toBe(false);
   });
 

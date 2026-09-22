@@ -94,6 +94,8 @@ describe('App project integration in sidepanel', () => {
     });
     vi.stubGlobal('document', {
       documentElement: { classList: { toggle: vi.fn() }, setAttribute: vi.fn() },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
     });
     vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn() } });
 
@@ -159,6 +161,21 @@ describe('App project integration in sidepanel', () => {
     vi.unstubAllGlobals();
   });
 
+  async function openOverflowMenu(renderer: ReactTestRenderer) {
+    if (renderer.root.findAllByProps({ role: 'menu' }).length === 0) {
+      const trigger = renderer.root.findByProps({ 'data-testid': 'sidepanel-overflow-menu-trigger' });
+      await act(async () => {
+        trigger.props.onClick();
+      });
+    }
+    return renderer.root.findByProps({ role: 'menu' });
+  }
+
+  async function getMenuItem(renderer: ReactTestRenderer, props: Record<string, unknown>) {
+    const menu = await openOverflowMenu(renderer);
+    return menu.findByProps(props);
+  }
+
   it('renders "加入项目" button and enables it when video is present', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
@@ -166,7 +183,7 @@ describe('App project integration in sidepanel', () => {
       renderers.push(renderer);
     });
 
-    const projectBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    const projectBtn = await getMenuItem(renderer, { 'aria-label': '加入项目' });
     expect(projectBtn).toBeDefined();
     expect(projectBtn.props.disabled).toBe(false);
   });
@@ -179,7 +196,7 @@ describe('App project integration in sidepanel', () => {
       renderers.push(renderer);
     });
 
-    const projectBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    const projectBtn = await getMenuItem(renderer, { 'aria-label': '加入项目' });
     expect(projectBtn).toBeDefined();
     expect(projectBtn.props.disabled).toBe(true);
   });
@@ -191,11 +208,8 @@ describe('App project integration in sidepanel', () => {
       renderers.push(renderer);
     });
 
-    // Initially drawer is closed
-    expect(renderer.root.findAllByProps({ children: '加入项目' }).length).toBe(1); // just button text
-
-    // Click "加入项目" button
-    const projectBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    // Click "加入项目" button inside overflow menu
+    const projectBtn = await getMenuItem(renderer, { 'aria-label': '加入项目' });
     await act(async () => {
       projectBtn.props.onClick();
     });
@@ -225,7 +239,7 @@ describe('App project integration in sidepanel', () => {
     expect(send.mock.calls.some(([msg]) => msg.type === 'GET_SOURCE_PROJECTS')).toBe(true);
 
     // Open Project drawer to inspect visible semantic membership chip
-    const projectBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    const projectBtn = await getMenuItem(renderer, { 'aria-label': '加入项目' });
     await act(async () => {
       projectBtn.props.onClick();
     });
@@ -267,7 +281,7 @@ describe('App project integration in sidepanel', () => {
     });
 
     // Open project drawer to view visible membership section
-    const projectBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    const projectBtn = await getMenuItem(renderer, { 'aria-label': '加入项目' });
     await act(async () => {
       projectBtn.props.onClick();
     });
@@ -343,7 +357,7 @@ describe('App project integration in sidepanel', () => {
     });
 
     // Open project drawer to view visible membership section
-    const projectBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    const projectBtn = await getMenuItem(renderer, { 'aria-label': '加入项目' });
     await act(async () => {
       projectBtn.props.onClick();
     });
@@ -395,7 +409,7 @@ describe('App project integration in sidepanel', () => {
       renderers.push(renderer);
     });
 
-    const wsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    const wsBtn = await getMenuItem(renderer, { 'data-testid': 'open-workspace-btn' });
     expect(wsBtn).toBeDefined();
     expect(wsBtn.props.title).toBe('打开 Workspace');
     expect(wsBtn.props['aria-label']).toBe('打开 Workspace');
@@ -429,7 +443,7 @@ describe('App project integration in sidepanel', () => {
       renderers.push(renderer);
     });
 
-    const wsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    const wsBtn = await getMenuItem(renderer, { 'data-testid': 'open-workspace-btn' });
     await act(async () => {
       wsBtn.props.onClick();
     });
@@ -460,7 +474,7 @@ describe('App project integration in sidepanel', () => {
       renderers.push(renderer);
     });
 
-    const wsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    const wsBtn = await getMenuItem(renderer, { 'data-testid': 'open-workspace-btn' });
     await act(async () => {
       wsBtn.props.onClick();
     });
@@ -493,7 +507,7 @@ describe('App project integration in sidepanel', () => {
       renderers.push(renderer);
     });
 
-    const wsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    const wsBtn = await getMenuItem(renderer, { 'data-testid': 'open-workspace-btn' });
     await act(async () => {
       wsBtn.props.onClick();
     });
@@ -513,7 +527,7 @@ describe('App project integration in sidepanel', () => {
       renderers.push(renderer);
     });
 
-    const wsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    const wsBtn = await getMenuItem(renderer, { 'data-testid': 'open-workspace-btn' });
     await expect(
       act(async () => {
         wsBtn.props.onClick();
@@ -560,7 +574,7 @@ describe('App project integration in sidepanel', () => {
       renderers.push(renderer);
     });
 
-    const wsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    const wsBtn = await getMenuItem(renderer, { 'data-testid': 'open-workspace-btn' });
 
     // Trigger two immediate clicks in parallel
     await act(async () => {
@@ -602,7 +616,7 @@ describe('App project integration in sidepanel', () => {
       renderers.push(renderer);
     });
 
-    const wsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    const wsBtn = await getMenuItem(renderer, { 'data-testid': 'open-workspace-btn' });
     await act(async () => {
       wsBtn.props.onClick();
     });
@@ -636,7 +650,7 @@ describe('App project integration in sidepanel', () => {
       renderers.push(renderer);
     });
 
-    const wsBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    const wsBtn = await getMenuItem(renderer, { 'data-testid': 'open-workspace-btn' });
     await act(async () => {
       wsBtn.props.onClick();
     });
@@ -692,7 +706,7 @@ describe('App project integration in sidepanel', () => {
     });
 
     // Open project drawer to view visible membership section
-    const projectBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    const projectBtn = await getMenuItem(renderer, { 'aria-label': '加入项目' });
     await act(async () => {
       projectBtn.props.onClick();
     });
@@ -739,7 +753,7 @@ describe('App project integration in sidepanel', () => {
     send.mockClear();
 
     // Drawer closed -> open transition
-    const projectBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    const projectBtn = await getMenuItem(renderer, { 'aria-label': '加入项目' });
     await act(async () => {
       projectBtn.props.onClick();
     });
@@ -773,7 +787,7 @@ describe('App project integration in sidepanel', () => {
     });
 
     // Open drawer (showProjects: true -> mutationActive: true)
-    const openBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    const openBtn = await getMenuItem(renderer, { 'aria-label': '加入项目' });
     await act(async () => {
       openBtn.props.onClick();
     });
@@ -796,8 +810,8 @@ describe('App project integration in sidepanel', () => {
       closeBtn.props.onClick();
     });
 
-    // Verify badge on the join button reflects joined count 1
-    const closedBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    // Verify badge on the join button reflects joined count 1 inside menu
+    const closedBtn = await getMenuItem(renderer, { 'aria-label': '加入项目' });
     const badge = closedBtn.findByProps({ 'data-testid': 'icon-button-badge' });
     expect(badge.props.children).toBe(1);
   });

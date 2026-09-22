@@ -124,6 +124,8 @@ describe('App conversation-scope integration in sidepanel', () => {
     });
     vi.stubGlobal('document', {
       documentElement: { classList: { toggle: vi.fn() }, setAttribute: vi.fn() },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
     });
     vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn() } });
 
@@ -179,6 +181,21 @@ describe('App conversation-scope integration in sidepanel', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
+
+  async function openOverflowMenu(renderer: ReactTestRenderer) {
+    if (renderer.root.findAllByProps({ role: 'menu' }).length === 0) {
+      const trigger = renderer.root.findByProps({ 'data-testid': 'sidepanel-overflow-menu-trigger' });
+      await act(async () => {
+        trigger.props.onClick();
+      });
+    }
+    return renderer.root.findByProps({ role: 'menu' });
+  }
+
+  async function getMenuItem(renderer: ReactTestRenderer, props: Record<string, unknown>) {
+    const menu = await openOverflowMenu(renderer);
+    return menu.findByProps(props);
+  }
 
   // (b) no Drawer / "知识范围" scope editor opener remains
   it('verifies no Drawer or "知识范围" scope editor opener remains in chat header or component tree', async () => {
@@ -303,7 +320,7 @@ describe('App conversation-scope integration in sidepanel', () => {
 
     // 2. Switch to conv-multi via History Drawer
     await ensureChatTab(renderer);
-    const historyBtn = renderer.root.findByProps({ 'aria-label': '历史会话' });
+    const historyBtn = await getMenuItem(renderer, { 'aria-label': '历史会话' });
     await act(async () => {
       historyBtn.props.onClick();
     });
@@ -323,8 +340,9 @@ describe('App conversation-scope integration in sidepanel', () => {
     expect(scopeChips.map((c) => c.props.title)).toEqual(['项目一', '项目二']);
 
     // 3. Switch to conv-none via History Drawer
+    const reopenedHistoryBtn = await getMenuItem(renderer, { 'aria-label': '历史会话' });
     await act(async () => {
-      historyBtn.props.onClick();
+      reopenedHistoryBtn.props.onClick();
     });
     const convNoneBtn = renderer.root.findAllByType('button').find(
       (b) => b.props.className?.includes('truncate') && b.findAll((n) => n.children?.includes('无项目会话')).length > 0,
@@ -363,7 +381,7 @@ describe('App conversation-scope integration in sidepanel', () => {
     });
 
     // 1. Video membership in current video area shows p2 ('项目二') when project drawer is opened
-    const joinBtn = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    const joinBtn = await getMenuItem(renderer, { 'aria-label': '加入项目' });
     await act(async () => {
       joinBtn.props.onClick();
     });
