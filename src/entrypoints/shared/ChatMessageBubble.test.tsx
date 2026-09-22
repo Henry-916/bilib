@@ -1,6 +1,7 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MessageReference } from '@/core/references';
+import type { Cue, VideoInfo } from '@/core/transcript';
 import { MarkdownMessage } from '@/entrypoints/sidepanel/MarkdownMessage';
 import {
   ChatMessageBubble,
@@ -33,6 +34,24 @@ describe('ChatMessageBubble & display helpers', () => {
       const bubble = renderer.root.findByProps({ 'data-testid': 'user-message-bubble' });
       expect(bubble).toBeDefined();
       expect(bubble.children.some((n: any) => n.props?.children === '你好，请帮我分析架构')).toBe(true);
+    });
+
+    it('renders user bubble with bg-surface-hover and rounded-[4px] without bg-accent when skin="exlibris"', () => {
+      const entry: ChatEntryDisplay = {
+        role: 'user',
+        text: '这是中古藏书票风格的用户提问',
+      };
+
+      let renderer!: ReactTestRenderer;
+      act(() => {
+        renderer = create(<ChatMessageBubble entry={entry} skin="exlibris" />);
+      });
+
+      const bubble = renderer.root.findByProps({ 'data-testid': 'user-message-bubble' });
+      const inner = bubble.children[0] as any;
+      expect(inner.props.className).toContain('rounded-[4px]');
+      expect(inner.props.className).toContain('bg-surface-hover');
+      expect(inner.props.className).not.toContain('bg-accent');
     });
 
     it('renders user attachments when present', () => {
@@ -500,6 +519,330 @@ describe('ChatMessageBubble & display helpers', () => {
       });
       const mdList = listRenderer.root.findByType(MarkdownMessage);
       expect(mdList.props.skin).toBe('exlibris');
+    });
+  });
+
+  describe('Group 3 Ex Libris citation hierarchy & §3.3 / §3.3.1 contracts', () => {
+    const videoCurrent: VideoInfo = {
+      tid: 'generic',
+      vid: 'video-1',
+      title: 'Current Video',
+      url: 'https://example.com/v1',
+      durationMs: 300000,
+    };
+
+    const cuesSample: Cue[] = [
+      { idx: 0, fromMs: 1000, toMs: 3000, content: 'First line.' },
+      { idx: 1, fromMs: 3000, toMs: 6000, content: 'Second line.' },
+      { idx: 2, fromMs: 10000, toMs: 15000, content: 'Third line.' },
+      { idx: 3, fromMs: 20000, toMs: 25000, content: 'Fourth line.' },
+    ];
+
+    it('3.3.1 (a): 3 current-video refs with cues yields 1 PlateCard, 2 pills, and exact joined cue text', async () => {
+      const ref1: MessageReference = {
+        id: 'ref-1',
+        sourceId: 'source-1',
+        kind: 'video',
+        title: 'Ref 1',
+        url: 'https://example.com/v1',
+        video: { tid: 'generic', vid: 'video-1' },
+        fromMs: 1000,
+        toMs: 6000,
+      };
+      const ref2: MessageReference = {
+        id: 'ref-2',
+        sourceId: 'source-1',
+        kind: 'video',
+        title: 'Ref 2',
+        url: 'https://example.com/v1',
+        video: { tid: 'generic', vid: 'video-1' },
+        fromMs: 10000,
+        toMs: 15000,
+      };
+      const ref3: MessageReference = {
+        id: 'ref-3',
+        sourceId: 'source-1',
+        kind: 'video',
+        title: 'Ref 3',
+        url: 'https://example.com/v1',
+        video: { tid: 'generic', vid: 'video-1' },
+        fromMs: 20000,
+        toMs: 25000,
+      };
+
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '这是关于视频的回答',
+        references: [ref1, ref2, ref3],
+      };
+
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(
+          <ChatMessageBubble
+            entry={entry}
+            skin="exlibris"
+            currentVideo={videoCurrent}
+            currentCues={cuesSample}
+          />
+        );
+      });
+
+      // 1. One PlateCard rendered
+      const plate = renderer.root.findByProps({ 'data-testid': 'plate-card' });
+      expect(plate).toBeDefined();
+
+      // Quote in PlateCard equals joined cue contents: "First line. Second line."
+      const blockquote = plate.findByType('blockquote');
+      expect(blockquote.props.children.join('')).toBe('“First line. Second line.”');
+
+      // 2. Exactly 2 footnote pills rendered in Also row
+      const chips = renderer.root.findAllByProps({ 'data-testid': 'reference-time-chip' });
+      expect(chips).toHaveLength(2);
+
+      // Also row header exists
+      const alsoRow = renderer.root.findByProps({ 'data-testid': 'footnote-cites-row' });
+      expect(alsoRow).toBeDefined();
+
+      // Annotation line shows genuine cue count (cues 0, 1, 2, 3 = 4 cues)
+      const annotation = renderer.root.findByProps({ 'data-testid': 'assistant-annotation-count' });
+      expect(annotation.props.children.join('')).toBe('ANNOTATION · 4 CUES READ');
+    });
+
+    it('3.3.1 (b): cross-video / no transcript / no overlap yields no PlateCard or tip, but pills remain clickable', async () => {
+      const onRefTime = vi.fn();
+      const crossVideoRef: MessageReference = {
+        id: 'cross-ref',
+        sourceId: 'source-cross',
+        kind: 'video',
+        title: 'Cross Video',
+        url: 'https://example.com/v-other',
+        video: { tid: 'generic', vid: 'video-other' },
+        fromMs: 50000,
+        toMs: 60000,
+      };
+
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '来自跨视频引用的内容',
+        references: [crossVideoRef],
+      };
+
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(
+          <ChatMessageBubble
+            entry={entry}
+            skin="exlibris"
+            currentVideo={videoCurrent}
+            currentCues={cuesSample}
+            onReferenceTime={onRefTime}
+          />
+        );
+      });
+
+      // No PlateCard
+      expect(renderer.root.findAllByProps({ 'data-testid': 'plate-card' })).toHaveLength(0);
+      // No annotation count
+      expect(renderer.root.findAllByProps({ 'data-testid': 'assistant-annotation-count' })).toHaveLength(0);
+
+      // Footnote pill exists and is clickable
+      const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+      expect(chip).toBeDefined();
+
+      act(() => {
+        chip.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+      });
+      expect(onRefTime).toHaveBeenCalledWith(crossVideoRef);
+
+      // Hover / focus does not create tooltip
+      act(() => {
+        chip.props.onFocus();
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'cite-hover-card' })).toHaveLength(0);
+    });
+
+    it('3.3 (c): focus shows and blur hides hover/focus tooltip card for safely sourced footnote pill', async () => {
+      const ref1: MessageReference = {
+        id: 'ref-1',
+        sourceId: 'source-1',
+        kind: 'video',
+        title: 'Ref 1',
+        url: 'https://example.com/v1',
+        video: { tid: 'generic', vid: 'video-1' },
+        fromMs: 1000,
+        toMs: 3000,
+      };
+      const ref2: MessageReference = {
+        id: 'ref-2',
+        sourceId: 'source-1',
+        kind: 'video',
+        title: 'Ref 2',
+        url: 'https://example.com/v1',
+        video: { tid: 'generic', vid: 'video-1' },
+        fromMs: 10000,
+        toMs: 15000,
+      };
+
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '两条引用',
+        references: [ref1, ref2],
+      };
+
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(
+          <ChatMessageBubble
+            entry={entry}
+            skin="exlibris"
+            currentVideo={videoCurrent}
+            currentCues={cuesSample}
+          />
+        );
+      });
+
+      // Footnote pill for ref2
+      const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'cite-hover-card' })).toHaveLength(0);
+
+      // Focus -> tooltip card appears
+      act(() => {
+        chip.props.onFocus();
+      });
+      const tipCard = renderer.root.findByProps({ 'data-testid': 'cite-hover-card' });
+      expect(tipCard).toBeDefined();
+      expect(tipCard.props.className).toContain('backdrop-blur-[14px]');
+      expect(tipCard.props.className).toContain('tip-in');
+      expect(tipCard.findAll((n) => n.children?.includes('Third line.')).length).toBeGreaterThan(0);
+
+      // Blur -> tooltip card vanishes
+      act(() => {
+        chip.props.onBlur();
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'cite-hover-card' })).toHaveLength(0);
+    });
+
+    it('3.5 (4): lack of source text leaves footnote pill clickable and tooltip card absent', async () => {
+      const onRefTime = vi.fn();
+      const ref1: MessageReference = {
+        id: 'ref-1',
+        sourceId: 'source-1',
+        kind: 'video',
+        title: 'Ref 1',
+        url: 'https://example.com/v1',
+        video: { tid: 'generic', vid: 'video-1' },
+        fromMs: 1000,
+        toMs: 3000,
+      };
+      // refNoOverlap has no overlapping cues in cuesSample
+      const refNoOverlap: MessageReference = {
+        id: 'ref-no-overlap',
+        sourceId: 'source-1',
+        kind: 'video',
+        title: 'Ref No Overlap',
+        url: 'https://example.com/v1',
+        video: { tid: 'generic', vid: 'video-1' },
+        fromMs: 90000,
+        toMs: 95000,
+      };
+
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '一条有原文一条无原文',
+        references: [ref1, refNoOverlap],
+      };
+
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(
+          <ChatMessageBubble
+            entry={entry}
+            skin="exlibris"
+            currentVideo={videoCurrent}
+            currentCues={cuesSample}
+            onReferenceTime={onRefTime}
+          />
+        );
+      });
+
+      // ref1 becomes PlateCard
+      expect(renderer.root.findAllByProps({ 'data-testid': 'plate-card' })).toHaveLength(1);
+
+      // refNoOverlap becomes footnote pill
+      const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+      expect(chip).toBeDefined();
+
+      // Focusing or hovering it produces no tooltip
+      act(() => {
+        chip.props.onFocus();
+      });
+      expect(renderer.root.findAllByProps({ 'data-testid': 'cite-hover-card' })).toHaveLength(0);
+
+      // But it is clickable
+      act(() => {
+        chip.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+      });
+      expect(onRefTime).toHaveBeenCalledWith(refNoOverlap);
+    });
+
+    it('loads translated cues via GET_TRANSLATION and renders Chinese text in PlateCard', async () => {
+      const sendMock = vi.fn(async (msg: { type: string; [key: string]: unknown }) => {
+        if (msg.type === 'GET_TRANSLATION') {
+          return {
+            tid: 'generic',
+            vid: 'video-1',
+            lang: 'zh-CN',
+            cues: [
+              { idx: 0, fromMs: 1000, toMs: 3000, content: '第一行中文翻译。' },
+            ],
+          };
+        }
+        return null;
+      });
+      vi.stubGlobal('chrome', { runtime: { sendMessage: sendMock } });
+
+      const ref1: MessageReference = {
+        id: 'ref-1',
+        sourceId: 'source-1',
+        kind: 'video',
+        title: 'Ref 1',
+        url: 'https://example.com/v1',
+        video: { tid: 'generic', vid: 'video-1' },
+        fromMs: 1000,
+        toMs: 3000,
+      };
+
+      const entry: ChatEntryDisplay = {
+        role: 'assistant',
+        text: '带翻译的引用',
+        references: [ref1],
+      };
+
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(
+          <ChatMessageBubble
+            entry={entry}
+            skin="exlibris"
+            currentVideo={videoCurrent}
+            currentCues={cuesSample}
+            targetLang="zh-CN"
+          />
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const plate = renderer.root.findByProps({ 'data-testid': 'plate-card' });
+      expect(plate).toBeDefined();
+
+      // Original English quote
+      expect(plate.findByType('blockquote').props.children.join('')).toBe('“First line.”');
+
+      // Translated Chinese quote rendered
+      const zhParagraph = plate.findAllByType('p').find((p) => p.children?.includes('第一行中文翻译。'));
+      expect(zhParagraph).toBeDefined();
     });
   });
 });

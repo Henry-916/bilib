@@ -94,6 +94,7 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
   let conversationsList: Conversation[];
   let projectsList: Array<{ id: string; name: string; createdAt: number; updatedAt: number }>;
   let memberships: Set<string>;
+  let customChatHook: (() => unknown) | null = null;
   const renderers: ReactTestRenderer[] = [];
 
   beforeEach(async () => {
@@ -103,6 +104,7 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     currentLoading = false;
     currentFailure = null;
     memberships = new Set<string>();
+    customChatHook = null;
 
     projectsList = [
       { id: 'p1', name: '项目一', createdAt: 100, updatedAt: 100 },
@@ -245,6 +247,19 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
         stop: vi.fn(),
       }),
     }));
+
+    vi.doMock('./useChat', async (importOriginal) => {
+      const original = (await importOriginal()) as { useChat: (sessionId?: string | null, tabId?: number | null) => unknown };
+      return {
+        ...original,
+        useChat: (sessionId?: string | null, tabId?: number | null) => {
+          if (customChatHook) {
+            return customChatHook();
+          }
+          return original.useChat(sessionId, tabId);
+        },
+      };
+    });
 
     ({ App } = await import('./App'));
   });
@@ -511,5 +526,87 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
       .findAllByType('span')
       .find((s) => s.props.title === '活跃会话' && s.props.className?.includes('truncate') && s.parent?.type !== 'button');
     expect(titleSpan).toBeDefined();
+  });
+
+  it('验收 7 (组 3): 侧边栏对话中可信引用按层级渲染 PlateCard 与脚注胶囊，透传 cues 且无 border-b', async () => {
+    currentTranscript = mockTranscript;
+    customChatHook = () => ({
+      entries: [
+        { role: 'user', text: '请给出前两条字幕' },
+        {
+          role: 'assistant',
+          text: '这是前两条字幕的内容',
+          references: [
+            {
+              id: 'ref-1',
+              sourceId: 'source-exlibris',
+              kind: 'video',
+              title: 'Ex Libris 架构测试视频',
+              url: 'https://example.com/watch?v=video-exlibris-1',
+              video: { tid: 'generic', vid: 'video-exlibris-1' },
+              fromMs: 0,
+              toMs: 2000,
+            },
+            {
+              id: 'ref-2',
+              sourceId: 'source-exlibris',
+              kind: 'video',
+              title: 'Ex Libris 架构测试视频',
+              url: 'https://example.com/watch?v=video-exlibris-1',
+              video: { tid: 'generic', vid: 'video-exlibris-1' },
+              fromMs: 2000,
+              toMs: 5000,
+            },
+          ],
+        },
+      ],
+      streaming: false,
+      ready: true,
+      restoring: false,
+      error: null,
+      restorationError: null,
+      send: vi.fn(),
+      summarize: vi.fn(),
+      abort: vi.fn(),
+      reload: vi.fn(),
+      answerConfirm: vi.fn(),
+    });
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+    });
+
+    const chatTab = renderer.root
+      .findAllByProps({ role: 'tab' })
+      .find((b) => b.props['aria-label'] === '对话');
+    await act(async () => {
+      chatTab?.props.onClick();
+    });
+
+    // 1. PlateCard rendered for ref-1
+    const plate = renderer.root.findByProps({ 'data-testid': 'plate-card' });
+    expect(plate).toBeDefined();
+    expect(plate.findByType('blockquote').props.children.join('')).toBe('“第一行字幕”');
+
+    // 2. Footnote pill for ref-2
+    const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
+    expect(chip).toBeDefined();
+
+    // 3. User bubble uses Ex Libris style without bg-accent
+    const userBubble = renderer.root.findByProps({ 'data-testid': 'user-message-bubble' });
+    const userInner = userBubble.children[0] as any;
+    expect(userInner.props.className).toContain('rounded-[4px]');
+    expect(userInner.props.className).toContain('bg-surface-hover');
+    expect(userInner.props.className).not.toContain('bg-accent');
+
+    // 4. Annotation cue count
+    const annotation = renderer.root.findByProps({ 'data-testid': 'assistant-annotation-count' });
+    expect(annotation.props.children.join('')).toBe('ANNOTATION · 2 CUES READ');
+
+    // 5. Total border-b class count in DOM remains strictly 0
+    expect(countBorderBClasses(renderer.toJSON())).toBe(0);
   });
 });

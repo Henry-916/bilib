@@ -120,7 +120,11 @@ export function MarkdownMessage({
     code: ({ children, className }) => {
       return (
         <code
-          className={`rounded-md bg-accent-soft px-1 py-0.5 font-mono text-[12px] text-accent-text ${className ?? ''}`}
+          className={
+            skin === 'exlibris'
+              ? `rounded-[4px] bg-surface px-1 py-0.5 font-mono text-[12px] text-accent-text ${className ?? ''}`
+              : `rounded-md bg-accent-soft px-1 py-0.5 font-mono text-[12px] text-accent-text ${className ?? ''}`
+          }
         >
           {children}
         </code>
@@ -128,7 +132,13 @@ export function MarkdownMessage({
     },
 
     p: ({ children }) => (
-      <p className="my-2 first:mt-0 last:mb-0 text-body text-fg">
+      <p
+        className={
+          skin === 'exlibris'
+            ? 'my-3 first:mt-0 last:mb-0 font-serif text-read text-fg'
+            : 'my-2 first:mt-0 last:mb-0 text-body text-fg'
+        }
+      >
         {children}
       </p>
     ),
@@ -137,7 +147,7 @@ export function MarkdownMessage({
       <h1
         className={
           skin === 'exlibris'
-            ? 'mt-3.5 mb-1.5 pb-1 text-[15px] font-semibold leading-snug text-fg'
+            ? 'mt-3.5 mb-1.5 pb-1 font-serif text-[15px] font-semibold leading-snug text-fg'
             : 'mt-3.5 mb-1.5 border-b border-subtle pb-1 text-[15px] font-semibold leading-snug text-fg'
         }
       >
@@ -146,25 +156,49 @@ export function MarkdownMessage({
     ),
 
     h2: ({ children }) => (
-      <h2 className="mt-3 mb-1 text-title font-semibold text-fg">
+      <h2
+        className={
+          skin === 'exlibris'
+            ? 'mt-3 mb-1 font-serif text-title font-semibold text-fg'
+            : 'mt-3 mb-1 text-title font-semibold text-fg'
+        }
+      >
         {children}
       </h2>
     ),
 
     h3: ({ children }) => (
-      <h3 className="mt-2.5 mb-0.5 text-body font-semibold text-fg">
+      <h3
+        className={
+          skin === 'exlibris'
+            ? 'mt-2.5 mb-0.5 font-serif text-body font-semibold text-fg'
+            : 'mt-2.5 mb-0.5 text-body font-semibold text-fg'
+        }
+      >
         {children}
       </h3>
     ),
 
     ul: ({ children }) => (
-      <ul className="my-2 list-disc space-y-1.5 pl-[18px] text-body text-fg-body marker:text-accent">
+      <ul
+        className={
+          skin === 'exlibris'
+            ? 'my-2 list-disc space-y-1.5 pl-[18px] font-serif text-read text-fg-body marker:text-accent'
+            : 'my-2 list-disc space-y-1.5 pl-[18px] text-body text-fg-body marker:text-accent'
+        }
+      >
         {children}
       </ul>
     ),
 
     ol: ({ children }) => (
-      <ol className="my-2 list-decimal space-y-1.5 pl-[18px] text-body text-fg-body marker:text-accent">
+      <ol
+        className={
+          skin === 'exlibris'
+            ? 'my-2 list-decimal space-y-1.5 pl-[18px] font-serif text-read text-fg-body marker:text-accent'
+            : 'my-2 list-decimal space-y-1.5 pl-[18px] text-body text-fg-body marker:text-accent'
+        }
+      >
         {children}
       </ol>
     ),
@@ -172,13 +206,25 @@ export function MarkdownMessage({
     li: ({ children }) => <li className="pl-0.5 leading-[1.65]">{children}</li>,
 
     blockquote: ({ children }) => (
-      <blockquote className="my-2 border-l-2 border-accent-soft pl-3 text-body italic text-fg-muted">
+      <blockquote
+        className={
+          skin === 'exlibris'
+            ? 'my-2 border-l-2 border-accent-soft pl-3 font-serif text-read italic text-fg-muted'
+            : 'my-2 border-l-2 border-accent-soft pl-3 text-body italic text-fg-muted'
+        }
+      >
         {children}
       </blockquote>
     ),
 
     table: ({ children }) => (
-      <div className="my-2.5 max-w-full overflow-x-auto rounded-lg border border-subtle">
+      <div
+        className={
+          skin === 'exlibris'
+            ? 'my-2.5 max-w-full overflow-x-auto rounded-[4px] bg-surface p-1'
+            : 'my-2.5 max-w-full overflow-x-auto rounded-lg border border-subtle'
+        }
+      >
         <table className="w-full border-collapse text-left text-meta">{children}</table>
       </div>
     ),
@@ -285,7 +331,13 @@ function CodeCard({
   const { status, copy } = useCopyTimeout();
 
   return (
-    <div className="my-2.5 overflow-hidden rounded-xl border border-subtle bg-accent-soft">
+    <div
+      className={
+        skin === 'exlibris'
+          ? 'my-2.5 overflow-hidden rounded-[4px] bg-surface'
+          : 'my-2.5 overflow-hidden rounded-xl border border-subtle bg-accent-soft'
+      }
+    >
       <div
         className={
           skin === 'exlibris'

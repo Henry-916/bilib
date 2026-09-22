@@ -25,6 +25,10 @@ export {
   type CitationPillProps,
 } from './CitationPill';
 export {
+  PlateCard,
+  type PlateCardProps,
+} from './PlateCard';
+export {
   CollapsibleSection,
   type CollapsibleSectionProps,
 } from './CollapsibleSection';

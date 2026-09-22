@@ -1347,6 +1347,8 @@ export function App() {
             queueError={queueError}
             onDismissQueueError={() => setQueueError(null)}
             onOpenWorkspace={handleOpenWorkspace}
+            currentCues={state.transcript?.cues ?? asr.cues}
+            targetLang={subtitleSettings.targetLang}
           />
         </div>
       ) : state.transcript || asr.cues.length > 0 ? (
@@ -1440,6 +1442,8 @@ function ChatPane({
   queueError,
   onDismissQueueError,
   onOpenWorkspace,
+  currentCues,
+  targetLang,
 }: {
   chat: ReturnType<typeof useChat>;
   tabId: number | null;
@@ -1458,6 +1462,8 @@ function ChatPane({
   queueError: string | null;
   onDismissQueueError: () => void;
   onOpenWorkspace?: () => void;
+  currentCues?: Cue[];
+  targetLang?: string;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const enabledPrompts = useMemo(
@@ -1520,6 +1526,8 @@ function ChatPane({
             onConfirm={chat.answerConfirm}
             onReferenceTime={onReferenceTime}
             currentVideo={currentVideo}
+            currentCues={currentCues}
+            targetLang={targetLang}
           />
         ))}
 
