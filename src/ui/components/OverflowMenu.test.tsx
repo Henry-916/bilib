@@ -415,4 +415,30 @@ describe('OverflowMenu DOM focus and keyboard interactions', () => {
     expect(activeElement).not.toBe(triggerMock);
     expect(focusCallHistory.map((h) => h.target)).not.toContain('overflow-menu-trigger');
   });
+
+  it('supports item-level aria-label, title, and count/secondary text', () => {
+    const itemsWithAttrs: OverflowMenuItem[] = [
+      {
+        label: '加入项目',
+        'aria-label': '加入项目',
+        title: '将当前视频加入项目',
+        count: 5,
+        testId: 'custom-join-item',
+      },
+    ];
+    act(() => {
+      renderer = create(<OverflowMenu items={itemsWithAttrs} />);
+    });
+
+    const trigger = renderer.root.findByProps({ 'data-testid': 'overflow-menu-trigger' });
+    act(() => {
+      trigger.props.onClick({ preventDefault: vi.fn() });
+    });
+
+    const item = renderer.root.findByProps({ 'data-testid': 'custom-join-item' });
+    expect(item.props['aria-label']).toBe('加入项目');
+    expect(item.props.title).toBe('将当前视频加入项目');
+    const countBadge = item.findByProps({ 'data-testid': 'icon-button-badge' });
+    expect(getTextContent(countBadge)).toBe('5');
+  });
 });

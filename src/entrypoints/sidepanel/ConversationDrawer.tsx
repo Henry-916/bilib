@@ -58,7 +58,7 @@ export function ConversationDrawer({
         aria-label="历史会话"
         data-testid="conversation-history-panel"
       >
-      <div className="flex items-center justify-between border-b border-subtle px-3 py-2">
+      <div className="flex items-center justify-between px-3 py-2">
         <div className="flex items-center gap-1.5 text-meta font-semibold text-fg">
           <HistoryIcon className="w-3.5 h-3.5 text-fg-subtle" />
           <span>历史会话</span>

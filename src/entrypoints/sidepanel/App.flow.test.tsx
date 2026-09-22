@@ -578,9 +578,9 @@ describe('App executable chat message flow', () => {
     const emptyCard = renderer.root.findByProps({ 'data-testid': 'empty-state-no-video' });
     expect(emptyCard).toBeDefined();
     const emptyNotice = renderer.root.findByProps({ 'data-testid': 'empty-state-no-video-title' });
-    expect(getNodeText(emptyNotice)).toBe('未检测到视频');
+    expect(getNodeText(emptyNotice)).toBe('这一页还没有视频。');
     const emptyGuidance = renderer.root.findByProps({ 'data-testid': 'empty-state-no-video-description' });
-    expect(getNodeText(emptyGuidance)).toContain('请在当前标签页打开支持的视频');
+    expect(getNodeText(emptyGuidance)).toContain('在这个标签页打开 YouTube 或哔哩哔哩的视频');
   });
 
   it('enables and emits tabless chat.send without tabId when durable active conversation has project scope on no-video page', async () => {
@@ -966,7 +966,7 @@ describe('App executable chat message flow', () => {
 
     // Empty state guidance indicates no video detected
     const emptyNotice = renderer.root.findByProps({ 'data-testid': 'empty-state-no-video-title' });
-    expect(getNodeText(emptyNotice)).toBe('未检测到视频');
+    expect(getNodeText(emptyNotice)).toBe('这一页还没有视频。');
 
     // All presets and capture are disabled: tab presence must not fake video context
     const summaryBtn = renderer.root.findAllByType('button').find((b) => b.props.children === '章节总结');

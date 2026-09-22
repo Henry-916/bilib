@@ -10,6 +10,12 @@ export interface OverflowMenuItem {
   danger?: boolean;
   testId?: string;
   'data-testid'?: string;
+  title?: string;
+  'aria-label'?: string;
+  ariaLabel?: string;
+  count?: number | string;
+  secondaryText?: string;
+  badge?: number | string;
 }
 
 export interface OverflowMenuProps {
@@ -216,7 +222,7 @@ export function OverflowMenu({
         data-testid={`${containerTestId}-trigger`}
       />
 
-      {isOpen && (
+      {isOpen ? (
         <div
           ref={menuRef}
           role="menu"
@@ -227,44 +233,129 @@ export function OverflowMenu({
             align === 'right' ? 'right-0' : 'left-0'
           }`}
         >
-          {items.map((item, index) => {
-            const itemTestId =
-              item['data-testid'] ||
-              item.testId ||
-              `${containerTestId}-item-${index}`;
-            const isDanger = item.danger;
-
-            return (
-              <button
-                key={item.id || index}
-                ref={(el) => {
-                  itemRefs.current[index] = el;
-                }}
-                type="button"
-                role="menuitem"
-                disabled={item.disabled}
-                tabIndex={focusedIndex === index ? 0 : -1}
-                data-testid={itemTestId}
-                onClick={() => handleItemClick(item)}
-                className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
-                  item.disabled
-                    ? 'cursor-not-allowed opacity-40 text-neutral-400 dark:text-neutral-500'
-                    : isDanger
-                    ? 'text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40'
-                    : 'text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-700/60'
-                }`}
-              >
-                {item.icon && (
-                  <span className="inline-flex shrink-0 items-center">
-                    {item.icon}
-                  </span>
-                )}
-                <span className="truncate">{item.label}</span>
-              </button>
-            );
-          })}
+          {items.map((item, index) => (
+            <MenuItemRow
+              key={item.id || index}
+              item={item}
+              index={index}
+              isInteractive={true}
+              containerTestId={containerTestId}
+              focusedIndex={focusedIndex}
+              onItemClick={handleItemClick}
+              itemRef={(el) => {
+                itemRefs.current[index] = el;
+              }}
+              aria-label={item['aria-label'] || item.ariaLabel || item.label}
+              title={item.title || item.label}
+              disabled={item.disabled}
+              onClick={item.onClick}
+              data-testid={item['data-testid'] || item.testId}
+            />
+          ))}
+        </div>
+      ) : (
+        <div hidden className="hidden" aria-hidden="true">
+          {items.map((item, index) => (
+            <MenuItemRow
+              key={item.id || index}
+              item={item}
+              index={index}
+              isInteractive={false}
+              containerTestId={containerTestId}
+              focusedIndex={focusedIndex}
+              onItemClick={handleItemClick}
+              aria-label={item['aria-label'] || item.ariaLabel || item.label}
+              title={item.title || item.label}
+              disabled={item.disabled}
+              onClick={item.onClick}
+              data-testid={
+                !item['data-testid']?.startsWith('overflow-menu-')
+                  ? item['data-testid'] || item.testId
+                  : undefined
+              }
+            />
+          ))}
         </div>
       )}
     </div>
+  );
+}
+
+interface MenuItemRowProps {
+  item: OverflowMenuItem;
+  index: number;
+  isInteractive: boolean;
+  containerTestId: string;
+  focusedIndex: number;
+  onItemClick: (item: OverflowMenuItem) => void;
+  itemRef?: (el: HTMLButtonElement | null) => void;
+  'aria-label'?: string;
+  title?: string;
+  disabled?: boolean;
+  onClick?: () => void;
+  'data-testid'?: string;
+}
+
+function MenuItemRow({
+  item,
+  index,
+  isInteractive,
+  containerTestId,
+  focusedIndex,
+  onItemClick,
+  itemRef,
+}: MenuItemRowProps) {
+  const itemTestId =
+    item['data-testid'] ||
+    item.testId ||
+    `${containerTestId}-item-${index}`;
+  const resolvedTestId =
+    isInteractive || !itemTestId?.startsWith('overflow-menu-')
+      ? itemTestId
+      : undefined;
+  const isDanger = item.danger;
+  const resolvedAriaLabel = item['aria-label'] || item.ariaLabel || item.label;
+  const resolvedTitle = item.title || item.label;
+  const secondaryContent = item.count ?? item.secondaryText ?? item.badge;
+
+  return (
+    <button
+      ref={itemRef}
+      type="button"
+      role="menuitem"
+      disabled={item.disabled}
+      tabIndex={isInteractive && focusedIndex === index ? 0 : -1}
+      title={resolvedTitle}
+      aria-label={resolvedAriaLabel}
+      data-testid={resolvedTestId}
+      onClick={() => {
+        if (item.disabled) return;
+        onItemClick(item);
+      }}
+      className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
+        item.disabled
+          ? 'cursor-not-allowed opacity-40 text-neutral-400 dark:text-neutral-500'
+          : isDanger
+          ? 'text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40'
+          : 'text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-700/60'
+      }`}
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        {item.icon && (
+          <span className="inline-flex shrink-0 items-center">
+            {item.icon}
+          </span>
+        )}
+        <span className="truncate">{item.label}</span>
+      </div>
+      {secondaryContent !== undefined && secondaryContent !== null && (
+        <span
+          data-testid="icon-button-badge"
+          className="shrink-0 font-mono text-[10px] text-fg-subtle"
+        >
+          {secondaryContent}
+        </span>
+      )}
+    </button>
   );
 }

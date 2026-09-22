@@ -72,22 +72,22 @@ export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
           SIZE_CLASSES[size]
         } ${
           active
-            ? 'bg-neutral-100 text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100'
-            : 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100'
+            ? 'bg-accent-soft text-fg'
+            : 'text-fg-muted hover:bg-accent-soft hover:text-fg'
         } disabled:cursor-not-allowed disabled:opacity-40`}
       >
         <span className="inline-flex items-center justify-center shrink-0">{icon}</span>
         {typeof badge === 'number' || typeof badge === 'string' ? (
           <span
             data-testid={`${containerTestId}-badge`}
-            className="absolute -top-1 -right-1 inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-blue-600 px-1 text-[10px] font-bold leading-none text-white dark:bg-blue-500"
+            className="absolute -top-1 -right-1 inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold leading-none text-accent-fg"
           >
             {badge}
           </span>
         ) : badge === true ? (
           <span
             data-testid={`${containerTestId}-badge`}
-            className="absolute top-0 right-0 h-2 w-2 rounded-full bg-blue-600 dark:bg-blue-500"
+            className="absolute top-0 right-0 h-2 w-2 rounded-full bg-accent"
           />
         ) : null}
       </button>

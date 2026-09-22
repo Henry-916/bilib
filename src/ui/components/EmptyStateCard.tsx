@@ -15,7 +15,8 @@ export interface EmptyStateActionConfig {
 export type EmptyStateAction = EmptyStateActionConfig;
 
 export interface EmptyStateCardProps {
-  icon: React.ReactNode;
+  icon?: React.ReactNode;
+  kicker?: string;
   title: string;
   description?: string;
   primaryAction?: EmptyStateActionConfig;
@@ -32,8 +33,8 @@ function renderAction(
   const testId = action['data-testid'] || action.testId || defaultTestId;
   const baseClasses =
     variant === 'primary'
-      ? 'inline-flex items-center justify-center rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-blue-500 dark:hover:bg-blue-600'
-      : 'inline-flex items-center justify-center rounded-lg border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-700 shadow-sm transition hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700';
+      ? 'inline-flex items-center justify-center rounded-[4px] border border-accent-border bg-accent-soft px-4 py-2 font-serif text-[13.5px] text-[#e3dbd0] shadow-sm transition hover:bg-accent-soft-hover disabled:cursor-not-allowed disabled:opacity-50'
+      : 'inline-flex items-center justify-center rounded-[4px] border border-border bg-transparent px-4 py-2 font-serif text-[13.5px] text-fg-muted shadow-sm transition hover:bg-surface-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-50';
 
   const content = (
     <>
@@ -77,6 +78,7 @@ function renderAction(
 
 export function EmptyStateCard({
   icon,
+  kicker,
   title,
   description,
   primaryAction,
@@ -89,24 +91,34 @@ export function EmptyStateCard({
   return (
     <div
       data-testid={containerTestId}
-      className="flex flex-col items-center justify-center rounded-xl border border-dashed border-neutral-200 bg-neutral-50/50 p-8 text-center dark:border-neutral-800 dark:bg-neutral-900/30"
+      className="flex flex-col items-center justify-center p-6 text-center"
     >
-      <div
-        data-testid={`${containerTestId}-icon`}
-        className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-neutral-100 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400"
-      >
-        {icon}
-      </div>
+      {kicker && (
+        <div
+          data-testid={`${containerTestId}-kicker`}
+          className="mb-2 font-mono text-[9.5px] uppercase tracking-[0.18em] text-fg-subtle"
+        >
+          {kicker}
+        </div>
+      )}
+      {icon && (
+        <div
+          data-testid={`${containerTestId}-icon`}
+          className="mb-3 flex items-center justify-center text-fg-subtle"
+        >
+          {icon}
+        </div>
+      )}
       <h3
         data-testid={`${containerTestId}-title`}
-        className="text-sm font-semibold text-neutral-800 dark:text-neutral-200"
+        className="font-serif text-[20px] font-normal leading-[1.55] text-fg"
       >
         {title}
       </h3>
       {description && (
         <p
           data-testid={`${containerTestId}-description`}
-          className="mt-1.5 max-w-sm text-xs text-neutral-500 dark:text-neutral-400"
+          className="mt-2.5 max-w-sm font-serif text-[14px] leading-[1.8] text-fg-muted"
         >
           {description}
         </p>
@@ -114,7 +126,7 @@ export function EmptyStateCard({
       {(primaryAction || secondaryAction) && (
         <div
           data-testid={`${containerTestId}-actions`}
-          className="mt-4 flex flex-wrap items-center justify-center gap-2.5"
+          className="mt-5 flex flex-wrap items-center justify-center gap-2"
         >
           {primaryAction &&
             renderAction(primaryAction, 'primary', `${containerTestId}-primary-action`)}

@@ -151,4 +151,20 @@ describe('EmptyStateCard', () => {
     expect(renderer.root.findByProps({ 'data-testid': 'my-empty-state' })).toBeDefined();
     expect(renderer.root.findByProps({ 'data-testid': 'my-empty-state-title' })).toBeDefined();
   });
+
+  it('renders kicker when provided', () => {
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(
+        <EmptyStateCard
+          testId="empty-state-no-video"
+          kicker="AWAITING A FOLIO"
+          title="这一页还没有视频。"
+        />
+      );
+    });
+
+    const kickerEl = renderer.root.findByProps({ 'data-testid': 'empty-state-no-video-kicker' });
+    expect(kickerEl.children).toContain('AWAITING A FOLIO');
+  });
 });

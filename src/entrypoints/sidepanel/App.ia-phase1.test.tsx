@@ -646,10 +646,6 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     expect(refetchItem).toBeDefined();
     expect(getNodeText(refetchItem)).toContain('抓取字幕');
 
-    const themeItem = renderer.root.findByProps({ 'data-testid': 'overflow-menu-theme' });
-    expect(themeItem).toBeDefined();
-    expect(getNodeText(themeItem)).toContain('主题：');
-
     const settingsItem = renderer.root.findByProps({ 'data-testid': 'overflow-menu-settings' });
     expect(settingsItem).toBeDefined();
     expect(getNodeText(settingsItem)).toContain('设置');
@@ -948,7 +944,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     expect(emptyCards).toHaveLength(1);
 
     // No duplicate plain border boxes with identical duplicate titles
-    const allTitles = renderer.root.findAllByProps({ children: '未检测到视频' });
+    const allTitles = renderer.root.findAllByProps({ children: '这一页还没有视频。' });
     expect(allTitles).toHaveLength(1);
   });
 

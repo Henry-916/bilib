@@ -112,8 +112,8 @@ describe('IconButton', () => {
     });
 
     const btn = renderer.root.findByProps({ 'data-testid': 'icon-button' });
-    expect(btn.props.className).toContain('bg-neutral-100');
-    expect(btn.props.className).toContain('dark:bg-neutral-800');
+    expect(btn.props.className).toContain('bg-accent-soft');
+    expect(btn.props.className).toContain('text-fg');
   });
 
   it('forwards ref correctly to the HTMLButtonElement', () => {

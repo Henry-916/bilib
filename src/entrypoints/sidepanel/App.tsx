@@ -779,6 +779,39 @@ export function App() {
   const overflowMenuItems: OverflowMenuItem[] = useMemo(() => {
     const items: OverflowMenuItem[] = [
       {
+        id: 'history',
+        label: '历史会话',
+        icon: <HistoryIcon className="h-3.5 w-3.5" />,
+        title: '历史会话',
+        'aria-label': '历史会话',
+        onClick: () => setShowHistory((open) => !open),
+        'data-testid': 'sidepanel-history-menu-item',
+      },
+      {
+        id: 'join-project',
+        label: '加入项目',
+        icon: <FolderPlusIcon className="h-3.5 w-3.5 text-accent" />,
+        title: !hasVideo
+          ? '当前标签页没有检测到视频'
+          : projects.loadingMemberships
+            ? '项目加载中…'
+            : '将当前视频加入项目',
+        'aria-label': '加入项目',
+        disabled: !hasVideo || projects.loadingMemberships,
+        count: projects.memberProjectIds.size > 0 ? projects.memberProjectIds.size : undefined,
+        onClick: () => setShowProjects(true),
+        'data-testid': 'sidepanel-join-project-menu-item',
+      },
+      {
+        id: 'open-workspace',
+        label: '打开 Workspace',
+        icon: <WorkspaceIcon className="h-3.5 w-3.5 text-fg-subtle" />,
+        title: '打开 Workspace',
+        'aria-label': '打开 Workspace',
+        'data-testid': 'open-workspace-btn',
+        onClick: handleOpenWorkspace,
+      },
+      {
         id: 'refetch-transcript',
         label: loading ? '加载中…' : state.transcript ? '重新抓取' : '抓取字幕',
         icon: <RefreshIcon className={`h-3.5 w-3.5 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} />,
@@ -812,8 +845,13 @@ export function App() {
     asr,
     asrEnabled,
     fetchTranscript,
+    handleOpenWorkspace,
     hasVideo,
     loading,
+    projects.loadingMemberships,
+    projects.memberProjectIds.size,
+    setShowHistory,
+    setShowProjects,
     state.transcript,
     tabId,
   ]);
@@ -1052,120 +1090,31 @@ export function App() {
 
   return (
     <div className="relative flex h-screen flex-col bg-panel text-body text-fg">
-      {/*
-        * One band, not two. The video row and the scope row were both "what is
-        * this conversation about", drawn as two flat strips in a panel whose
-        * every other control is a tinted capsule — which is what made the top
-        * read as a different app. The scope now hangs under the title as part
-        * of the same block, and the two conversation buttons join the icon row
-        * they always belonged in.
-        */}
-      <header className="flex flex-col gap-1.5 border-b border-subtle">
-        <div className="flex items-start justify-between gap-2 px-3 py-1.5">
-          <div className="flex min-w-0 flex-1 items-start gap-2">
+      <header className="relative flex flex-col shrink-0 px-4 pt-[14px]">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-[7px] min-w-0">
             <span
-              className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent"
+              className="h-[7px] w-[7px] shrink-0 rotate-45 border border-accent"
               aria-hidden="true"
-            >
-              <PlaySmallIcon className="h-2.5 w-2.5 fill-current" />
+            />
+            <span className="font-serif text-[11.5px] uppercase tracking-[0.22em] text-accent font-normal">
+              EX LIBRIS
             </span>
-            <div className="min-w-0 flex-1">
-              <div
-                data-testid="sidepanel-video-title"
-                className="min-w-0 truncate text-title font-bold leading-tight tracking-tight text-fg"
-                title={state.video?.title ?? '此标签页没有视频'}
-              >
-                {state.video?.title ?? '此标签页没有视频'}
-              </div>
-
-              <div
-                className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-meta text-fg-muted"
-                data-testid="chat-context-area"
-              >
-                {videoMeta ? (
-                  <span
-                    data-testid="sidepanel-video-meta"
-                    className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11.5px] leading-none text-fg-subtle"
-                  >
-                    <span>{videoMeta.duration}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-medium text-accent-text">{videoMeta.site}</span>
-                  </span>
-                ) : null}
-
-                {isScopeProjectsPending ? (
-                  <span data-testid="chat-context-scope-loading" className="text-[11px] text-fg-subtle">
-                    项目加载中…
-                  </span>
-                ) : allScopeChips.length > 0 ? (
-                  <>
-                    {visibleScopeChips.map((c) => c.node)}
-                    {overflowScopeChips.length > 0 && (
-                      <div className="relative inline-flex" ref={scopeOverflowRef}>
-                        <button
-                          type="button"
-                          onClick={() => setScopeOverflowOpen((prev) => !prev)}
-                          aria-expanded={scopeOverflowOpen}
-                          aria-label={`展开更多 ${overflowScopeChips.length} 个范围`}
-                          title={`展开更多 ${overflowScopeChips.length} 个范围`}
-                          data-testid="chat-context-overflow-trigger"
-                          className="inline-flex shrink-0 items-center rounded-full bg-accent-soft-hover px-1.5 py-0.5 text-[11px] font-normal text-accent-text transition hover:bg-accent-soft"
-                        >
-                          +{overflowScopeChips.length}
-                        </button>
-                        {scopeOverflowOpen && (
-                          <div
-                            data-testid="chat-context-overflow-popover"
-                            className="absolute left-0 top-full z-50 mt-1 flex max-w-[260px] flex-wrap gap-1.5 rounded-xl border border-subtle bg-panel p-2 shadow-lg"
-                          >
-                            {overflowScopeChips.map((c) => c.node)}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </>
-                ) : !hasVideo ? (
-                  <span data-testid="chat-context-empty" className="text-[11px] text-fg-subtle">
-                    无上下文
-                  </span>
-                ) : null}
-              </div>
-            </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5" data-testid="sidepanel-header-actions">
             <IconButton
-              icon={
-                <>
-                  <FolderPlusIcon className="h-4 w-4 text-accent" />
-                  <span className="sr-only">加入项目</span>
-                </>
-              }
-              label="加入项目"
-              title={
-                !hasVideo
-                  ? '当前标签页没有检测到视频'
-                  : projects.loadingMemberships
-                    ? '项目加载中…'
-                    : '将当前视频加入项目'
-              }
-              aria-label="加入项目"
+              icon={<PlusIcon className="h-4 w-4" />}
+              label="新建会话"
+              title="新建会话"
+              aria-label="新建会话"
               size="sm"
-              badge={projects.memberProjectIds.size > 0 ? projects.memberProjectIds.size : undefined}
-              // Also waits out membership loading. The transcript toolbar used
-              // to carry a second 加入项目 button that held this guard; now that
-              // the duplicate is gone, the guard lives on the one that remains.
-              disabled={!hasVideo || projects.loadingMemberships}
-              onClick={() => setShowProjects(true)}
-            />
-            <IconButton
-              icon={<WorkspaceIcon className="h-4 w-4 text-fg-subtle" />}
-              label="打开 Workspace"
-              title="打开 Workspace"
-              aria-label="打开 Workspace"
-              size="sm"
-              data-testid="open-workspace-btn"
-              onClick={handleOpenWorkspace}
+              onClick={() => {
+                setQueueError(null);
+                void conversations.create().catch((error: unknown) => {
+                  setQueueError(error instanceof Error ? error.message : String(error));
+                });
+              }}
             />
             <OverflowMenu
               triggerLabel="更多操作"
@@ -1182,21 +1131,28 @@ export function App() {
           </div>
         </div>
 
+        <ConversationDrawer
+          isOpen={showHistory}
+          onClose={() => setShowHistory(false)}
+          convs={conversations}
+          onExportConversation={handleExportConversation}
+        />
+
         {(asr.error || asr.stage) && (
-          <div className="space-y-1 px-3 py-1.5">
+          <div className="space-y-1 pt-1.5">
             {asr.error && <Note kind="error">{asr.error}</Note>}
             {asr.stage && <Note kind="info">{asr.stage}</Note>}
           </div>
         )}
       </header>
 
-      {/* Band 3: Tabs — a segmented control, so the two panes read as one
-          switch rather than as two sections of the page. */}
-      <nav className="px-3 pb-2 pt-0.5">
-        <div className="flex gap-0.5 rounded-xl bg-accent-soft p-0.5" role="tablist">
+      {/* Tabs */}
+      <nav className="flex items-baseline justify-between gap-3 px-4 pt-[13px] shrink-0">
+        <div className="flex gap-5" role="tablist">
           {(['chat', 'transcript'] as const).map((name) => {
             const active = tab === name;
-            const TabIcon = name === 'chat' ? ChatIcon : BookIcon;
+            const isTranscript = name === 'transcript';
+            const disabled = isTranscript && !hasVideo;
             return (
               <button
                 type="button"
@@ -1204,19 +1160,22 @@ export function App() {
                 role="tab"
                 aria-label={TAB_LABEL[name]}
                 aria-selected={active}
-                className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-center text-control transition-colors ${
+                disabled={disabled}
+                title={disabled ? '没有字幕可看' : undefined}
+                className={`flex items-baseline gap-1.5 pb-[7px] font-serif text-[14.5px] transition-colors ${
                   active
-                    ? 'bg-surface-raised font-semibold text-fg shadow-pill'
-                    : 'bg-transparent font-normal text-fg-muted hover:text-fg'
+                    ? 'text-[#eee5d9] shadow-[inset_0_-1px_0_0_var(--vsub-accent)]'
+                    : disabled
+                      ? 'text-[#5a5249] cursor-not-allowed'
+                      : 'text-fg-muted hover:text-fg'
                 }`}
                 onClick={() => handleSelectTab(name)}
               >
-                <TabIcon className="h-3.5 w-3.5 shrink-0" />
                 <span>{TAB_LABEL[name]}</span>
-                {name === 'transcript' && cueCount > 0 ? (
+                {isTranscript && cueCount > 0 ? (
                   <span
                     data-testid="tab-transcript-count"
-                    className="rounded-full bg-surface-raised px-1.5 font-mono text-[11px] font-semibold text-accent-text"
+                    className={`font-mono text-[10px] ${active ? 'text-[#a3937c]' : 'text-fg-subtle'}`}
                   >
                     {cueCount}
                   </span>
@@ -1225,31 +1184,152 @@ export function App() {
             );
           })}
         </div>
+        {hasVideo ? (
+          <span className="font-mono text-[9.5px] tracking-[0.1em] text-fg-subtle shrink-0">
+            {formatTimestamp(state.currentMs)} · STAMPED
+          </span>
+        ) : null}
       </nav>
+
+      {/* 唯一一条线 */}
+      <div className="mx-4 h-[1px] bg-border shrink-0" />
+
+      {/* 视频行与上下文 */}
+      {hasVideo ? (
+        <div className="flex flex-col gap-1 px-4 pt-2.5 font-mono text-[10px] text-fg-subtle shrink-0">
+          <div
+            className="flex items-center gap-2 min-w-0 truncate"
+            title={state.video?.title ?? '此标签页没有视频'}
+          >
+            <span
+              data-testid="sidepanel-video-title"
+              className="truncate"
+              title={state.video?.title ?? '此标签页没有视频'}
+            >
+              {state.video?.title ?? '此标签页没有视频'}
+              {videoMeta ? ` · ${videoMeta.duration}` : ''}
+            </span>
+            {tab === 'chat' && conversations.activeConversation?.title ? (
+              <>
+                <span aria-hidden="true" className="opacity-40">·</span>
+                <span
+                  className="truncate text-fg-muted"
+                  title={conversations.activeConversation.title}
+                >
+                  {conversations.activeConversation.title}
+                </span>
+              </>
+            ) : null}
+          </div>
+
+          <div
+            className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-meta text-fg-muted"
+            data-testid="chat-context-area"
+          >
+            {videoMeta ? (
+              <span
+                data-testid="sidepanel-video-meta"
+                className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px] leading-none text-fg-subtle"
+              >
+                <span>{videoMeta.duration}</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-medium text-accent-text">{videoMeta.site}</span>
+              </span>
+            ) : null}
+
+            {isScopeProjectsPending ? (
+              <span data-testid="chat-context-scope-loading" className="text-[11px] text-fg-subtle">
+                项目加载中…
+              </span>
+            ) : allScopeChips.length > 0 ? (
+              <>
+                {visibleScopeChips.map((c) => c.node)}
+                {overflowScopeChips.length > 0 && (
+                  <div className="relative inline-flex" ref={scopeOverflowRef}>
+                    <button
+                      type="button"
+                      onClick={() => setScopeOverflowOpen((prev) => !prev)}
+                      aria-expanded={scopeOverflowOpen}
+                      aria-label={`展开更多 ${overflowScopeChips.length} 个范围`}
+                      title={`展开更多 ${overflowScopeChips.length} 个范围`}
+                      data-testid="chat-context-overflow-trigger"
+                      className="inline-flex shrink-0 items-center rounded-full bg-accent-soft-hover px-1.5 py-0.5 text-[11px] font-normal text-accent-text transition hover:bg-accent-soft"
+                    >
+                      +{overflowScopeChips.length}
+                    </button>
+                    {scopeOverflowOpen && (
+                      <div
+                        data-testid="chat-context-overflow-popover"
+                        className="absolute left-0 top-full z-50 mt-1 flex max-w-[260px] flex-wrap gap-1.5 rounded-xl border border-subtle bg-panel p-2 shadow-lg"
+                      >
+                        {overflowScopeChips.map((c) => c.node)}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            ) : null}
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-1 px-4 pt-2.5 font-mono text-[10px] text-fg-subtle shrink-0">
+          {tab === 'chat' && conversations.activeConversation?.title ? (
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className="truncate text-fg-muted"
+                title={conversations.activeConversation.title}
+              >
+                {conversations.activeConversation.title}
+              </span>
+            </div>
+          ) : null}
+          <div
+            className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-meta text-fg-muted"
+            data-testid="chat-context-area"
+          >
+            {isScopeProjectsPending ? (
+              <span data-testid="chat-context-scope-loading" className="text-[11px] text-fg-subtle">
+                项目加载中…
+              </span>
+            ) : allScopeChips.length > 0 ? (
+              <>
+                {visibleScopeChips.map((c) => c.node)}
+                {overflowScopeChips.length > 0 && (
+                  <div className="relative inline-flex" ref={scopeOverflowRef}>
+                    <button
+                      type="button"
+                      onClick={() => setScopeOverflowOpen((prev) => !prev)}
+                      aria-expanded={scopeOverflowOpen}
+                      aria-label={`展开更多 ${overflowScopeChips.length} 个范围`}
+                      title={`展开更多 ${overflowScopeChips.length} 个范围`}
+                      data-testid="chat-context-overflow-trigger"
+                      className="inline-flex shrink-0 items-center rounded-full bg-accent-soft-hover px-1.5 py-0.5 text-[11px] font-normal text-accent-text transition hover:bg-accent-soft"
+                    >
+                      +{overflowScopeChips.length}
+                    </button>
+                    {scopeOverflowOpen && (
+                      <div
+                        data-testid="chat-context-overflow-popover"
+                        className="absolute left-0 top-full z-50 mt-1 flex max-w-[260px] flex-wrap gap-1.5 rounded-xl border border-subtle bg-panel p-2 shadow-lg"
+                      >
+                        {overflowScopeChips.map((c) => c.node)}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            ) : (
+              <span data-testid="chat-context-empty" className="text-[11px] text-fg-subtle">
+                无上下文
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Main Content Area */}
       {tab === 'chat' ? (
         <div className="flex min-h-0 flex-1 flex-col">
-          {hasVideo && !state.transcript && (
-            <div
-              role="alert"
-              className="flex items-center justify-between gap-2 border-b border-amber-200/80 bg-amber-50/80 px-3 py-1.5 text-meta text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
-            >
-              <div className="flex items-center gap-1.5 min-w-0">
-                <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                <span className="truncate">当前视频暂无字幕，对话将基于无字幕模式降级运行。</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => void fetchTranscript(false)}
-                disabled={loading}
-                className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900 transition hover:bg-amber-200 disabled:opacity-50 dark:bg-amber-900/60 dark:text-amber-100 dark:hover:bg-amber-900"
-              >
-                <RefreshIcon className={`h-3 w-3 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
-                <span>{loading ? '抓取中…' : '抓取字幕'}</span>
-              </button>
-            </div>
-          )}
           <ChatPane
             chat={chat}
             tabId={tabId}
@@ -1259,30 +1339,14 @@ export function App() {
             onSeek={seek}
             onReferenceTime={handleReferenceTime}
             hasTranscript={state.transcript != null}
+            loadingTranscript={loading}
+            onFetchTranscript={() => void fetchTranscript(false)}
             quickPrompts={quickPrompts}
             onSend={sendChat}
             onSummarize={summarizeChat}
             queueError={queueError}
             onDismissQueueError={() => setQueueError(null)}
             onOpenWorkspace={handleOpenWorkspace}
-            conversationTitle={conversations.activeConversation?.title}
-            onNewConversation={() => {
-              setQueueError(null);
-              void conversations.create().catch((error: unknown) => {
-                setQueueError(error instanceof Error ? error.message : String(error));
-              });
-            }}
-            onOpenHistory={() => setShowHistory((open) => !open)}
-            // Built here, placed there: App owns the wiring, ChatPane owns the
-            // anchor the panel hangs from.
-            historyPanel={
-              <ConversationDrawer
-                isOpen={showHistory}
-                onClose={() => setShowHistory(false)}
-                convs={conversations}
-                onExportConversation={handleExportConversation}
-              />
-            }
           />
         </div>
       ) : state.transcript || asr.cues.length > 0 ? (
@@ -1368,16 +1432,14 @@ function ChatPane({
   onSeek,
   onReferenceTime,
   hasTranscript,
+  loadingTranscript,
+  onFetchTranscript,
   quickPrompts,
   onSend,
   onSummarize,
   queueError,
   onDismissQueueError,
   onOpenWorkspace,
-  conversationTitle,
-  onNewConversation,
-  onOpenHistory,
-  historyPanel,
 }: {
   chat: ReturnType<typeof useChat>;
   tabId: number | null;
@@ -1387,6 +1449,8 @@ function ChatPane({
   onSeek: (ms: number) => void;
   onReferenceTime?: (reference: MessageReference) => void;
   hasTranscript: boolean;
+  loadingTranscript?: boolean;
+  onFetchTranscript?: () => void;
   quickPrompts: PromptPreset[];
   onSend: (text: string, attachments?: ChatAttachment[]) => void;
   onSummarize: () => void;
@@ -1394,10 +1458,6 @@ function ChatPane({
   queueError: string | null;
   onDismissQueueError: () => void;
   onOpenWorkspace?: () => void;
-  conversationTitle?: string | null;
-  onNewConversation: () => void;
-  onOpenHistory: () => void;
-  historyPanel?: ReactNode;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const enabledPrompts = useMemo(
@@ -1415,52 +1475,6 @@ function ChatPane({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/*
-        * Which conversation you are in, and the two ways to leave it. These
-        * used to sit in the header icon row, where they were on screen while
-        * reading subtitles — a tab that has no conversation. Here they exist
-        * only as long as the chat pane does. The tint matches the transcript
-        * toolbar, so each tab opens with one control bar under the tab track.
-        */}
-      <div className="relative shrink-0">
-      <div
-        className="flex items-center justify-between gap-2 border-b border-subtle bg-accent-soft px-3 py-1.5"
-        data-testid="conversation-bar"
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <ChatIcon className="h-3.5 w-3.5 shrink-0 text-accent" />
-          {conversationTitle ? (
-            <span className="min-w-0 truncate text-meta text-fg-body" title={conversationTitle}>
-              {conversationTitle}
-            </span>
-          ) : (
-            <span className="min-w-0 truncate text-meta text-fg-subtle">未开始的会话</span>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            onClick={onNewConversation}
-            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-subtle transition hover:bg-surface-hover hover:text-fg"
-            title="新建会话"
-            aria-label="新建会话"
-          >
-            <PlusIcon className="h-3.5 w-3.5 shrink-0" />
-          </button>
-          <button
-            type="button"
-            onClick={onOpenHistory}
-            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-subtle transition hover:bg-surface-hover hover:text-fg"
-            title="历史会话"
-            aria-label="历史会话"
-          >
-            <HistoryIcon className="h-3.5 w-3.5 shrink-0" />
-          </button>
-        </div>
-      </div>
-      {historyPanel}
-      </div>
-
       <div className="flex-1 space-y-3.5 overflow-y-auto p-3.5">
         {chat.entries.length === 0 && (
           <div className="space-y-3.5 p-2 text-fg-muted">
@@ -1478,9 +1492,9 @@ function ChatPane({
             ) : (
               <EmptyStateCard
                 testId="empty-state-no-video"
-                icon={<WorkspaceIcon className="h-8 w-8 text-fg-subtle" />}
-                title="未检测到视频"
-                description="请在当前标签页打开支持的视频，或进入工作区浏览已有项目与知识库。"
+                kicker="AWAITING A FOLIO"
+                title="这一页还没有视频。"
+                description="在这个标签页打开 YouTube 或哔哩哔哩的视频，我会自动翻到那一页；也可以先去工作区，翻已经读过的。"
                 primaryAction={{
                   label: '打开工作区',
                   icon: <WorkspaceIcon className="h-3.5 w-3.5" />,
@@ -1551,6 +1565,29 @@ function ChatPane({
         )}
         <div ref={bottomRef} />
       </div>
+
+      {hasVideo && !hasTranscript && (
+        <div className="px-3 pb-1">
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 rounded-[6px] bg-amber-500/15 px-3 py-2 text-xs text-amber-200"
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span className="truncate">当前视频暂无字幕，对话将基于无字幕模式降级运行。</span>
+            </div>
+            <button
+              type="button"
+              onClick={onFetchTranscript}
+              disabled={loadingTranscript}
+              className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-[11px] font-medium text-amber-200 transition hover:bg-amber-500/30 disabled:opacity-50"
+            >
+              <RefreshIcon className={`h-3 w-3 ${loadingTranscript ? 'animate-spin motion-reduce:animate-none' : ''}`} />
+              <span>{loadingTranscript ? '抓取中…' : '抓取字幕'}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       <ChatInput
         chat={chat}
@@ -1729,15 +1766,16 @@ function ChatInput({
           </div>
         )}
         <textarea
-          className="w-full resize-none bg-transparent pr-1 text-body text-fg outline-none placeholder:text-fg-subtle"
+          className="w-full resize-none bg-transparent pr-1 text-body text-fg outline-none placeholder:text-fg-subtle disabled:cursor-not-allowed disabled:opacity-50"
           rows={2}
           value={draft}
+          disabled={!hasVideo && !isProjectScoped}
           placeholder={
             hasVideo
               ? '问点关于这个视频的，或截屏提问…'
               : isProjectScoped
                 ? '向项目知识提问…'
-                : '问点关于这个视频的，或截屏提问…'
+                : '先打开一个视频，再回来问我'
           }
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
@@ -1753,6 +1791,7 @@ function ChatInput({
               type="button"
               onClick={() => void captureFrame()}
               disabled={!hasVideo || tabId == null || capturing}
+              aria-label="截图提问"
               className="inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[12px] font-medium text-accent-text transition-colors hover:bg-accent-soft disabled:text-fg-subtle disabled:opacity-60 disabled:hover:bg-transparent"
               title="截取当前播放的视频帧画面"
             >
@@ -2133,7 +2172,7 @@ function TranscriptPane({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="transcript-pane" onMouseUp={handleMouseUp}>
-      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-subtle bg-accent-soft px-3 py-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 bg-accent-soft px-3 py-1.5">
         <div className="flex items-center gap-2">
           <Switch checked={follow} onChange={setFollow} label="跟随播放" />
           {translation.translatedTranscript && (
@@ -2194,7 +2233,7 @@ function TranscriptPane({
         </div>
       </div>
 
-      <div className="border-b border-subtle px-2.5 py-2">
+      <div className="px-2.5 py-2">
         <div className="relative flex items-center">
           <SearchIcon className="absolute left-2.5 h-3.5 w-3.5 text-fg-subtle" />
           <input
@@ -2218,7 +2257,7 @@ function TranscriptPane({
       </div>
 
       {translation.error && (
-        <div className="border-b border-red-200 bg-red-50 px-3 py-1 text-meta text-red-600 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">{translation.error}</div>
+        <div className="bg-red-50 px-3 py-1 text-meta text-red-600 dark:bg-red-950/40 dark:text-red-300">{translation.error}</div>
       )}
 
       {displayedCues.length === 0 ? (

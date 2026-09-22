@@ -1,0 +1,459 @@
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Conversation, FetchFailure, Settings } from '@/core/messaging';
+import { videoKey as makeVideoKey, type Transcript, type VideoInfo } from '@/core/transcript';
+
+const mockVideo: VideoInfo = {
+  tid: 'generic',
+  vid: 'video-exlibris-1',
+  title: 'Ex Libris 架构测试视频',
+  url: 'https://example.com/watch?v=video-exlibris-1',
+  durationMs: 300_000,
+};
+
+const mockTranscript: Transcript = {
+  tid: 'generic',
+  vid: 'video-exlibris-1',
+  source: 'native',
+  lang: 'zh-CN',
+  fetchedAt: Date.now(),
+  cues: [
+    { idx: 0, fromMs: 0, toMs: 2000, content: '第一行字幕' },
+    { idx: 1, fromMs: 2000, toMs: 5000, content: '第二行字幕' },
+  ],
+};
+
+function getNodeText(node: unknown): string {
+  if (!node) return '';
+  if (typeof node === 'string') return node;
+  if (typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(getNodeText).join('');
+  if (typeof node === 'object' && 'children' in (node as Record<string, unknown>)) {
+    return getNodeText((node as { children: unknown }).children);
+  }
+  return '';
+}
+
+/**
+ * 遍历真实 ReactTestRenderer 渲染树的所有节点，
+ * 统计 className tokens 包含独立 'border-b' 的节点数。
+ */
+function countBorderBClasses(node: any): number {
+  let count = 0;
+  if (!node) return 0;
+  if (node.props?.className && typeof node.props.className === 'string') {
+    const tokens = node.props.className.trim().split(/\s+/);
+    if (tokens.includes('border-b')) {
+      count++;
+    }
+  }
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      if (typeof child === 'object' && child !== null) {
+        count += countBorderBClasses(child);
+      }
+    }
+  }
+  return count;
+}
+
+describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态）验收测试', () => {
+  let App: typeof import('./App').App;
+  let send: ReturnType<typeof vi.fn>;
+  let currentVideo: VideoInfo | null = mockVideo;
+  let currentTranscript: Transcript | null = null;
+  let currentLoading = false;
+  let currentFailure: FetchFailure | null = null;
+  let settings: Settings;
+  let conversationsList: Conversation[];
+  let projectsList: Array<{ id: string; name: string; createdAt: number; updatedAt: number }>;
+  let memberships: Set<string>;
+  const renderers: ReactTestRenderer[] = [];
+
+  beforeEach(async () => {
+    vi.resetModules();
+    currentVideo = mockVideo;
+    currentTranscript = null;
+    currentLoading = false;
+    currentFailure = null;
+    memberships = new Set<string>();
+
+    projectsList = [
+      { id: 'p1', name: '项目一', createdAt: 100, updatedAt: 100 },
+      { id: 'p2', name: '项目二', createdAt: 200, updatedAt: 200 },
+    ];
+
+    conversationsList = [
+      {
+        id: 'conv-1',
+        title: '活跃会话',
+        scope: 'video',
+        video: mockVideo,
+        videoKey: makeVideoKey(mockVideo),
+        createdAt: 10,
+        updatedAt: 10,
+        status: 'active',
+        projectIds: ['p1'],
+      },
+    ];
+
+    settings = {
+      providers: [],
+      activeProviderId: null,
+      asr: { enabled: false, baseURL: '', apiKey: '', model: '', language: 'auto' },
+      language: 'zh-CN',
+      autoFetchOnLoad: false,
+      theme: 'system',
+      mcpServers: [],
+      extraSites: [],
+      chat: { saveHistory: true, autoTitle: true },
+      subtitle: { bilingual: false, targetLang: 'zh-CN', fontSize: 'sm' },
+      export: { defaultFormat: 'markdown', includeTimestamps: true },
+      knowledgeBase: { autoIndex: false },
+      quickPrompts: [],
+    };
+
+    send = vi.fn(async (message: { type: string; [key: string]: unknown }) => {
+      if (message.type === 'GET_SETTINGS') return settings;
+      if (message.type === 'GET_VIDEO_STATE') {
+        return { video: currentVideo, transcript: currentTranscript, currentMs: 0 };
+      }
+      if (message.type === 'GET_CONVERSATIONS') return conversationsList;
+      if (message.type === 'GET_CONVERSATION_MESSAGES') return [];
+      if (message.type === 'GET_TRANSLATION') return null;
+      if (message.type === 'GET_PROJECTS') return projectsList;
+      if (message.type === 'GET_SOURCE_PROJECTS') {
+        return projectsList.filter((p) => memberships.has(p.id));
+      }
+      if (message.type === 'CREATE_CONVERSATION') {
+        const newConv: Conversation = {
+          id: 'conv-new',
+          title: '新会话',
+          scope: 'video',
+          video: currentVideo,
+          videoKey: currentVideo ? makeVideoKey(currentVideo) : null,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          status: 'active',
+          projectIds: [],
+        };
+        conversationsList.unshift(newConv);
+        return newConv;
+      }
+      return null;
+    });
+
+    vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'test-uuid') });
+    vi.stubGlobal('window', {
+      matchMedia: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+      setTimeout,
+      clearTimeout,
+      innerHeight: 800,
+      innerWidth: 500,
+      getSelection: () => null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal('document', {
+      documentElement: { classList: { toggle: vi.fn() }, setAttribute: vi.fn(), dataset: {} },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+
+    vi.stubGlobal('chrome', {
+      runtime: {
+        sendMessage: send,
+        connect: vi.fn(() => ({
+          onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+          onDisconnect: { addListener: vi.fn(), removeListener: vi.fn() },
+          postMessage: vi.fn(),
+          disconnect: vi.fn(),
+        })),
+        openOptionsPage: vi.fn(),
+        getURL: vi.fn((path: string) => `chrome-extension://mock-id/${path}`),
+      },
+      storage: {
+        local: {
+          get: vi.fn(async () => ({})),
+          set: vi.fn(async () => {}),
+          onChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+        },
+      },
+      tabs: {
+        query: vi.fn(async () => [{ id: 1, windowId: 10 }] as chrome.tabs.Tab[]),
+        create: vi.fn(async () => ({ id: 100 }) as chrome.tabs.Tab),
+        update: vi.fn(async () => ({ id: 1 }) as chrome.tabs.Tab),
+        onActivated: { addListener: vi.fn(), removeListener: vi.fn() },
+        onUpdated: { addListener: vi.fn(), removeListener: vi.fn() },
+        sendMessage: vi.fn(),
+      },
+      windows: {
+        update: vi.fn(async () => ({ id: 10 })),
+      },
+    });
+
+    vi.doMock('./useVideoState', () => ({
+      useVideoState: () => ({
+        tabId: 1,
+        state: {
+          video: currentVideo,
+          transcript: currentTranscript,
+          currentMs: 0,
+        },
+        loading: currentLoading,
+        failure: currentFailure,
+        refresh: vi.fn(),
+        fetchTranscript: vi.fn(),
+        seek: vi.fn(),
+      }),
+    }));
+
+    vi.doMock('./useAsr', () => ({
+      useAsr: () => ({
+        running: false,
+        armed: false,
+        error: null,
+        stage: null,
+        cues: [],
+        start: vi.fn(),
+        stop: vi.fn(),
+      }),
+    }));
+
+    ({ App } = await import('./App'));
+  });
+
+  afterEach(() => {
+    act(() => {
+      for (const r of renderers) r.unmount();
+    });
+    renderers.length = 0;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('验收 1: 核心硬指标 — 整个 sidepanel React DOM 中 border-b class 出现次数为 0', async () => {
+    // 1.1 在有视频、无字幕态下测试
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(countBorderBClasses(renderer.toJSON())).toBe(0);
+
+    // 1.2 打开更多 ⋯ 菜单时测试
+    const trigger = renderer.root.findByProps({ 'data-testid': 'sidepanel-overflow-menu-trigger' });
+    await act(async () => {
+      trigger.props.onClick();
+    });
+    expect(countBorderBClasses(renderer.toJSON())).toBe(0);
+
+    // 1.3 打开历史会话 ConversationDrawer 时测试
+    const historyItem = renderer.root.findByProps({ 'aria-label': '历史会话' });
+    await act(async () => {
+      historyItem.props.onClick();
+    });
+    expect(countBorderBClasses(renderer.toJSON())).toBe(0);
+
+    // 1.4 在字幕 tab 且有字幕状态下测试
+    currentTranscript = mockTranscript;
+    let transcriptRenderer!: ReactTestRenderer;
+    await act(async () => {
+      transcriptRenderer = create(<App />);
+      renderers.push(transcriptRenderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const transcriptTab = transcriptRenderer.root
+      .findAllByProps({ role: 'tab' })
+      .find((b) => b.props['aria-label'] === '字幕');
+    await act(async () => {
+      transcriptTab?.props.onClick();
+    });
+    expect(countBorderBClasses(transcriptRenderer.toJSON())).toBe(0);
+
+    // 1.5 在无视频态下测试
+    currentVideo = null;
+    currentTranscript = null;
+    let noVideoRenderer!: ReactTestRenderer;
+    await act(async () => {
+      noVideoRenderer = create(<App />);
+      renderers.push(noVideoRenderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(countBorderBClasses(noVideoRenderer.toJSON())).toBe(0);
+  });
+
+  it('验收 2: conversation-bar 整块废弃，DOM 中出现次数为 0', async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+    });
+
+    const conversationBar = renderer.root.findAllByProps({ 'data-testid': 'conversation-bar' });
+    expect(conversationBar).toHaveLength(0);
+  });
+
+  it('验收 3: ⋯ 菜单打开后能找到 aria-label="历史会话"、aria-label="加入项目"、data-testid="open-workspace-btn"', async () => {
+    memberships.add('p1');
+    memberships.add('p2');
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const trigger = renderer.root.findByProps({ 'data-testid': 'sidepanel-overflow-menu-trigger' });
+    await act(async () => {
+      trigger.props.onClick();
+    });
+
+    const historyItem = renderer.root.findByProps({ 'aria-label': '历史会话' });
+    expect(historyItem).toBeDefined();
+
+    const joinProjectItem = renderer.root.findByProps({ 'aria-label': '加入项目' });
+    expect(joinProjectItem).toBeDefined();
+    // 徽标数字改为菜单项右侧计数文字
+    const badge = joinProjectItem.findByProps({ 'data-testid': 'icon-button-badge' });
+    expect(getNodeText(badge)).toBe('2');
+
+    const openWorkspaceBtn = renderer.root.findByProps({ 'data-testid': 'open-workspace-btn' });
+    expect(openWorkspaceBtn).toBeDefined();
+  });
+
+  it('验收 4: 无视频时：字幕 tab、textarea、截图按钮三者 disabled === true；有视频时非 disabled', async () => {
+    // 4.1 无视频状态
+    currentVideo = null;
+    conversationsList = [];
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+    });
+
+    // 字幕 tab disabled
+    const transcriptTab = renderer.root
+      .findAllByProps({ role: 'tab' })
+      .find((b) => b.props['aria-label'] === '字幕');
+    expect(transcriptTab).toBeDefined();
+    expect(transcriptTab?.props.disabled).toBe(true);
+
+    // textarea disabled
+    const textarea = renderer.root.findByType('textarea');
+    expect(textarea.props.disabled).toBe(true);
+
+    // 截图按钮 disabled
+    const captureBtn = renderer.root.findByProps({ 'aria-label': '截图提问' });
+    expect(captureBtn.props.disabled).toBe(true);
+
+    // 4.2 有视频状态对比
+    currentVideo = mockVideo;
+    let videoRenderer!: ReactTestRenderer;
+    await act(async () => {
+      videoRenderer = create(<App />);
+      renderers.push(videoRenderer);
+      await Promise.resolve();
+    });
+
+    const chatTab = videoRenderer.root
+      .findAllByProps({ role: 'tab' })
+      .find((b) => b.props['aria-label'] === '对话');
+    await act(async () => {
+      chatTab?.props.onClick();
+    });
+
+    const activeTextarea = videoRenderer.root.findByType('textarea');
+    expect(activeTextarea.props.disabled).toBe(false);
+
+    const activeCaptureBtn = videoRenderer.root.findByProps({ 'aria-label': '截图提问' });
+    expect(activeCaptureBtn.props.disabled).toBe(false);
+  });
+
+  it('验收 5: 无字幕时 role="alert" 完整文案与抓取字幕按钮保留在输入坞上方柔色块中', async () => {
+    currentVideo = mockVideo;
+    currentTranscript = null;
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+    });
+
+    const chatTab = renderer.root
+      .findAllByProps({ role: 'tab' })
+      .find((b) => b.props['aria-label'] === '对话');
+    await act(async () => {
+      chatTab?.props.onClick();
+    });
+
+    const alertBar = renderer.root.findByProps({ role: 'alert' });
+    expect(alertBar).toBeDefined();
+    expect(alertBar.props.className).toContain('rounded-[6px]');
+    expect(alertBar.props.className).toContain('bg-amber-500/15');
+    expect(alertBar.props.className).not.toContain('border-b');
+
+    const alertText = getNodeText(alertBar);
+    expect(alertText).toContain('当前视频暂无字幕，对话将基于无字幕模式降级运行。');
+    expect(alertText).toContain('抓取字幕');
+  });
+
+  it('验收 6: 外壳结构 — 菱形 7x7、EX LIBRIS 恒定字样、右上新会话与更多、视频行及非 button 会话标题', async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+    });
+
+    // 菱形 7x7，rotate-45，aria-hidden="true"
+    const diamond = renderer.root
+      .findAllByType('span')
+      .find((s) => s.props['aria-hidden'] === 'true' && s.props.className?.includes('rotate-45'));
+    expect(diamond).toBeDefined();
+    expect(diamond?.props.className).toContain('h-[7px]');
+    expect(diamond?.props.className).toContain('w-[7px]');
+
+    // EX LIBRIS 恒定字样
+    const wordmark = renderer.root
+      .findAllByType('span')
+      .find((s) => s.props.children === 'EX LIBRIS');
+    expect(wordmark).toBeDefined();
+    expect(wordmark?.props.className).toContain('font-serif');
+
+    // 右上只显示新建会话（＋）与更多（⋯）
+    const headerActions = renderer.root.findByProps({ 'data-testid': 'sidepanel-header-actions' });
+    const newConvBtn = headerActions.findByProps({ 'aria-label': '新建会话' });
+    expect(newConvBtn).toBeDefined();
+    const triggerBtn = headerActions.findByProps({ 'data-testid': 'sidepanel-overflow-menu-trigger' });
+    expect(triggerBtn).toBeDefined();
+    expect(triggerBtn.props['aria-label']).toBe('更多操作');
+
+    // 视频行：title 为全名
+    const videoTitle = renderer.root.findByProps({ 'data-testid': 'sidepanel-video-title' });
+    expect(videoTitle.props.title).toBe('Ex Libris 架构测试视频');
+
+    // 切换到对话 tab
+    const chatTab = renderer.root
+      .findAllByProps({ role: 'tab' })
+      .find((b) => b.props['aria-label'] === '对话');
+    await act(async () => {
+      chatTab?.props.onClick();
+    });
+
+    // 会话标题：在对话 tab 显示且 parent 不是 button
+    const titleSpan = renderer.root
+      .findAllByType('span')
+      .find((s) => s.props.title === '活跃会话' && s.props.className?.includes('truncate') && s.parent?.type !== 'button');
+    expect(titleSpan).toBeDefined();
+  });
+});
