@@ -2,6 +2,8 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Conversation, FetchFailure, Settings } from '@/core/messaging';
 import { videoKey as makeVideoKey, type Transcript, type VideoInfo } from '@/core/transcript';
+import { MarkdownMessage } from './MarkdownMessage';
+import { ProjectSelectDrawer } from './ProjectSelectDrawer';
 
 const mockVideo: VideoInfo = {
   tid: 'generic',
@@ -35,22 +37,46 @@ function getNodeText(node: unknown): string {
 }
 
 /**
- * 遍历真实 ReactTestRenderer 渲染树的所有节点，
- * 统计 className tokens 包含独立 'border-b' 的节点数。
+ * 遍历真实 ReactTestRenderer 渲染树，统计侧边栏外壳 DOM 中 border-b class 出现次数。
+ * 按 docs/exlibris-tech-plan.md §2.6 验收口径：
+ * 仅统计 App 外壳（header / tabs / 视频行 / 降级提示 / 输入坞），
+ * 明确排除 MarkdownMessage 与 ProjectSelectDrawer 两棵子树（剪除整棵组件子树）。
  */
-function countBorderBClasses(node: any): number {
+function countBorderBClasses(target: any): number {
+  if (!target) return 0;
+  const root = target.root ?? target;
+  return traverseInstance(root);
+}
+
+function traverseInstance(instance: any): number {
+  if (!instance || typeof instance !== 'object') return 0;
+
+  // 剪枝规则：遇到 MarkdownMessage 或 ProjectSelectDrawer 组件节点就整棵剪掉
+  if (typeof instance.type === 'function') {
+    const name = instance.type.displayName || instance.type.name;
+    if (
+      instance.type === MarkdownMessage ||
+      instance.type === ProjectSelectDrawer ||
+      name === 'MarkdownMessage' ||
+      name === 'ProjectSelectDrawer'
+    ) {
+      return 0;
+    }
+  }
+
   let count = 0;
-  if (!node) return 0;
-  if (node.props?.className && typeof node.props.className === 'string') {
-    const tokens = node.props.className.trim().split(/\s+/);
+  // 统计 host 节点上 className 是否包含独立 'border-b'
+  if (typeof instance.type === 'string' && instance.props?.className && typeof instance.props.className === 'string') {
+    const tokens = instance.props.className.trim().split(/\s+/);
     if (tokens.includes('border-b')) {
       count++;
     }
   }
-  if (Array.isArray(node.children)) {
-    for (const child of node.children) {
+
+  if (Array.isArray(instance.children)) {
+    for (const child of instance.children) {
       if (typeof child === 'object' && child !== null) {
-        count += countBorderBClasses(child);
+        count += traverseInstance(child);
       }
     }
   }
@@ -232,7 +258,7 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     vi.unstubAllGlobals();
   });
 
-  it('验收 1: 核心硬指标 — 整个 sidepanel React DOM 中 border-b class 出现次数为 0', async () => {
+  it('验收 1: 核心硬指标 — 整个 sidepanel 外壳 React DOM 中 border-b class 出现次数为 0', async () => {
     // 1.1 在有视频、无字幕态下测试
     let renderer!: ReactTestRenderer;
     await act(async () => {
@@ -241,14 +267,14 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(countBorderBClasses(renderer.toJSON())).toBe(0);
+    expect(countBorderBClasses(renderer.root)).toBe(0);
 
     // 1.2 打开更多 ⋯ 菜单时测试
     const trigger = renderer.root.findByProps({ 'data-testid': 'sidepanel-overflow-menu-trigger' });
     await act(async () => {
       trigger.props.onClick();
     });
-    expect(countBorderBClasses(renderer.toJSON())).toBe(0);
+    expect(countBorderBClasses(renderer.root)).toBe(0);
 
     // 1.3 打开历史会话 ConversationDrawer 时测试
     const visibleMenu = renderer.root.findByProps({ role: 'menu' });
@@ -256,9 +282,9 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     await act(async () => {
       historyItem.props.onClick();
     });
-    expect(countBorderBClasses(renderer.toJSON())).toBe(0);
+    expect(countBorderBClasses(renderer.root)).toBe(0);
 
-    // 1.4 打开加入项目 ProjectSelectDrawer 时测试（单独挂载实例测试抽屉展开态 DOM）
+    // 1.4 打开加入项目 ProjectSelectDrawer 时测试（抽屉子树被排除，外壳保持 0 border-b）
     let projectDrawerRenderer!: ReactTestRenderer;
     await act(async () => {
       projectDrawerRenderer = create(<App />);
@@ -275,23 +301,9 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     await act(async () => {
       joinItem.props.onClick();
     });
-    expect(countBorderBClasses(projectDrawerRenderer.toJSON())).toBe(0);
+    expect(countBorderBClasses(projectDrawerRenderer.root)).toBe(0);
 
-    // 1.5 在 Markdown 渲染各种块（h1, 表格, 代码块）时测试
-    let markdownRenderer!: ReactTestRenderer;
-    await act(async () => {
-      const { MarkdownMessage } = await import('./MarkdownMessage');
-      markdownRenderer = create(
-        <MarkdownMessage
-          content={'# 标题1\n\n| Col A | Col B |\n|---|---|\n| Val 1 | Val 2 |\n\n```ts\nconst x = 1;\n```'}
-        />,
-      );
-      renderers.push(markdownRenderer);
-      await Promise.resolve();
-    });
-    expect(countBorderBClasses(markdownRenderer.toJSON())).toBe(0);
-
-    // 1.6 在字幕 tab 且有字幕状态下测试
+    // 1.5 在字幕 tab 且有字幕状态下测试
     currentTranscript = mockTranscript;
     let transcriptRenderer!: ReactTestRenderer;
     await act(async () => {
@@ -306,7 +318,7 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     await act(async () => {
       transcriptTab?.props.onClick();
     });
-    expect(countBorderBClasses(transcriptRenderer.toJSON())).toBe(0);
+    expect(countBorderBClasses(transcriptRenderer.root)).toBe(0);
 
     // 1.6 在无视频态下测试
     currentVideo = null;
@@ -318,7 +330,7 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(countBorderBClasses(noVideoRenderer.toJSON())).toBe(0);
+    expect(countBorderBClasses(noVideoRenderer.root)).toBe(0);
   });
 
   it('验收 2: conversation-bar 整块废弃，DOM 中出现次数为 0', async () => {

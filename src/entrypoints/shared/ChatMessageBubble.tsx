@@ -43,6 +43,7 @@ export interface ChatMessageBubbleProps {
   onConfirm?: (id: string, ok: boolean) => void;
   onReferenceTime?: (reference: MessageReferenceWithVideo) => void;
   currentVideo?: VideoInfo | null;
+  skin?: 'default' | 'exlibris';
 }
 
 export function ChatMessageBubble({
@@ -51,6 +52,7 @@ export function ChatMessageBubble({
   onConfirm,
   onReferenceTime,
   currentVideo,
+  skin = 'default',
 }: ChatMessageBubbleProps) {
   const effectiveOnReferenceTime =
     onReferenceTime ??
@@ -114,6 +116,7 @@ export function ChatMessageBubble({
               onSeek={onSeek}
               references={references}
               onReferenceClick={effectiveOnReferenceTime}
+              skin={skin}
             />
           ) : null}
           {shouldShowLegacyReferenceList ? (
@@ -135,6 +138,7 @@ export interface ChatMessageListProps {
   onConfirm?: (id: string, ok: boolean) => void;
   onReferenceTime?: (reference: MessageReferenceWithVideo) => void;
   currentVideo?: VideoInfo | null;
+  skin?: 'default' | 'exlibris';
 }
 
 export function ChatMessageList({
@@ -143,6 +147,7 @@ export function ChatMessageList({
   onConfirm,
   onReferenceTime,
   currentVideo,
+  skin = 'default',
 }: ChatMessageListProps) {
   return (
     <>
@@ -154,6 +159,7 @@ export function ChatMessageList({
           onConfirm={onConfirm}
           onReferenceTime={onReferenceTime}
           currentVideo={currentVideo}
+          skin={skin}
         />
       ))}
     </>

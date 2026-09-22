@@ -1,6 +1,7 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MessageReference } from '@/core/references';
+import { MarkdownMessage } from '@/entrypoints/sidepanel/MarkdownMessage';
 import {
   ChatMessageBubble,
   ChatMessageList,
@@ -472,6 +473,33 @@ describe('ChatMessageBubble & display helpers', () => {
 
       expect(renderer.root.findAllByProps({ 'data-testid': 'user-message-bubble' })).toHaveLength(1);
       expect(renderer.root.findAllByProps({ 'data-testid': 'assistant-message-bubble' })).toHaveLength(1);
+    });
+
+    it('threads skin prop from ChatMessageList and ChatMessageBubble to MarkdownMessage', () => {
+      const entries: ChatEntryDisplay[] = [
+        { role: 'assistant', text: '回答内容' },
+      ];
+
+      let rendererDefault!: ReactTestRenderer;
+      act(() => {
+        rendererDefault = create(<ChatMessageBubble entry={entries[0]!} />);
+      });
+      const mdDefault = rendererDefault.root.findByType(MarkdownMessage);
+      expect(mdDefault.props.skin).toBe('default');
+
+      let rendererExlibris!: ReactTestRenderer;
+      act(() => {
+        rendererExlibris = create(<ChatMessageBubble entry={entries[0]!} skin="exlibris" />);
+      });
+      const mdExlibris = rendererExlibris.root.findByType(MarkdownMessage);
+      expect(mdExlibris.props.skin).toBe('exlibris');
+
+      let listRenderer!: ReactTestRenderer;
+      act(() => {
+        listRenderer = create(<ChatMessageList entries={entries} skin="exlibris" />);
+      });
+      const mdList = listRenderer.root.findByType(MarkdownMessage);
+      expect(mdList.props.skin).toBe('exlibris');
     });
   });
 });

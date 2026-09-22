@@ -1514,6 +1514,7 @@ function ChatPane({
         {chat.entries.map((entry, index) => (
           <ChatMessageBubble
             key={`${entry.role}-${index}`}
+            skin="exlibris"
             entry={entry as ChatEntry & { references?: MessageReference[] }}
             onSeek={onSeek}
             onConfirm={chat.answerConfirm}

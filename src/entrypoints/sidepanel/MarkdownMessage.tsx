@@ -15,6 +15,7 @@ export interface MarkdownMessageProps {
   onSeek?: (ms: number) => void;
   references?: MessageReference[];
   onReferenceClick?: (reference: MessageReference) => void;
+  skin?: 'default' | 'exlibris';
 }
 
 export function MarkdownMessage({
@@ -23,6 +24,7 @@ export function MarkdownMessage({
   onSeek,
   references,
   onReferenceClick,
+  skin = 'default',
 }: MarkdownMessageProps) {
   const { status: copyStatus, copy: copyMessage } = useCopyTimeout();
 
@@ -111,7 +113,7 @@ export function MarkdownMessage({
         rawCode = extractText(children).replace(/\n$/, '');
       }
 
-      return <CodeCard language={language} rawCode={rawCode} />;
+      return <CodeCard language={language} rawCode={rawCode} skin={skin} />;
     },
 
     // Standalone inline code: rendered as a subtle pill badge
@@ -132,7 +134,13 @@ export function MarkdownMessage({
     ),
 
     h1: ({ children }) => (
-      <h1 className="mt-3.5 mb-1.5 pb-1 text-[15px] font-semibold leading-snug text-fg">
+      <h1
+        className={
+          skin === 'exlibris'
+            ? 'mt-3.5 mb-1.5 pb-1 text-[15px] font-semibold leading-snug text-fg'
+            : 'mt-3.5 mb-1.5 border-b border-subtle pb-1 text-[15px] font-semibold leading-snug text-fg'
+        }
+      >
         {children}
       </h1>
     ),
@@ -182,13 +190,25 @@ export function MarkdownMessage({
     ),
 
     th: ({ children }) => (
-      <th className="px-2.5 py-1.5 font-semibold">
+      <th
+        className={
+          skin === 'exlibris'
+            ? 'px-2.5 py-1.5 font-semibold'
+            : 'border-b border-subtle px-2.5 py-1.5 font-semibold'
+        }
+      >
         {children}
       </th>
     ),
 
     td: ({ children }) => (
-      <td className="px-2.5 py-1.5">
+      <td
+        className={
+          skin === 'exlibris'
+            ? 'px-2.5 py-1.5'
+            : 'border-b border-subtle px-2.5 py-1.5 last:border-b-0'
+        }
+      >
         {children}
       </td>
     ),
@@ -253,12 +273,26 @@ export function MarkdownMessage({
   );
 }
 
-function CodeCard({ language, rawCode }: { language: string; rawCode: string }) {
+function CodeCard({
+  language,
+  rawCode,
+  skin = 'default',
+}: {
+  language: string;
+  rawCode: string;
+  skin?: 'default' | 'exlibris';
+}) {
   const { status, copy } = useCopyTimeout();
 
   return (
     <div className="my-2.5 overflow-hidden rounded-xl border border-subtle bg-accent-soft">
-      <div className="flex items-center justify-between px-3 py-1 font-mono text-meta text-fg-muted">
+      <div
+        className={
+          skin === 'exlibris'
+            ? 'flex items-center justify-between px-3 py-1 font-mono text-meta text-fg-muted'
+            : 'flex items-center justify-between border-b border-subtle px-3 py-1 font-mono text-meta text-fg-muted'
+        }
+      >
         <span className="lowercase">{language}</span>
         <button
           type="button"

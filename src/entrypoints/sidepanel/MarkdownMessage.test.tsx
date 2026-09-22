@@ -184,3 +184,70 @@ describe('MarkdownMessage inline citations', () => {
   });
 });
 
+describe('MarkdownMessage skin and border-b boundary regression', () => {
+  const sampleMarkdown = [
+    '# 一级标题',
+    '',
+    '| 表头 1 | 表头 2 |',
+    '| --- | --- |',
+    '| 单元格 1 | 单元格 2 |',
+    '',
+    '```ts',
+    'const x = 1;',
+    '```',
+  ].join('\n');
+
+  it('renders h1, th, td, and code-card header containing border-b when skin is omitted (default)', () => {
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<MarkdownMessage content={sampleMarkdown} />);
+    });
+
+    const h1 = renderer.root.findByType('h1');
+    expect(h1.props.className).toContain('border-b');
+
+    const ths = renderer.root.findAllByType('th');
+    expect(ths.length).toBeGreaterThan(0);
+    for (const th of ths) {
+      expect(th.props.className).toContain('border-b');
+    }
+
+    const tds = renderer.root.findAllByType('td');
+    expect(tds.length).toBeGreaterThan(0);
+    for (const td of tds) {
+      expect(td.props.className).toContain('border-b');
+    }
+
+    const copyBtn = renderer.root.findByProps({ 'aria-label': '复制代码' });
+    const codeCardHeader = copyBtn.parent!;
+    expect(codeCardHeader.props.className).toContain('border-b');
+  });
+
+  it('omits border-b from h1, th, td, and code-card header when skin is "exlibris"', () => {
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<MarkdownMessage content={sampleMarkdown} skin="exlibris" />);
+    });
+
+    const h1 = renderer.root.findByType('h1');
+    expect(h1.props.className).not.toContain('border-b');
+
+    const ths = renderer.root.findAllByType('th');
+    expect(ths.length).toBeGreaterThan(0);
+    for (const th of ths) {
+      expect(th.props.className).not.toContain('border-b');
+    }
+
+    const tds = renderer.root.findAllByType('td');
+    expect(tds.length).toBeGreaterThan(0);
+    for (const td of tds) {
+      expect(td.props.className).not.toContain('border-b');
+    }
+
+    const copyBtn = renderer.root.findByProps({ 'aria-label': '复制代码' });
+    const codeCardHeader = copyBtn.parent!;
+    expect(codeCardHeader.props.className).not.toContain('border-b');
+  });
+});
+
+
