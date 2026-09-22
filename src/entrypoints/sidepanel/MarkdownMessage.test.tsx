@@ -249,5 +249,3 @@ describe('MarkdownMessage skin and border-b boundary regression', () => {
     expect(codeCardHeader.props.className).not.toContain('border-b');
   });
 });
-
-
