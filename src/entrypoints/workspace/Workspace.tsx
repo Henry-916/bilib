@@ -5,9 +5,10 @@ import { downloadFile, exportConversationMarkdown } from '@/core/export';
 import { useChat, type ChatEntry } from '@/entrypoints/sidepanel/useChat';
 import { useConversations } from '@/entrypoints/sidepanel/useConversations';
 import { useProjects, type Project } from '@/entrypoints/sidepanel/useProjects';
-import { DownloadIcon, EditIcon, TrashIcon } from '@/entrypoints/sidepanel/icons';
+import { DownloadIcon, EditIcon, TrashIcon, XIcon } from '@/entrypoints/sidepanel/icons';
 import { useHashRoute, type Route } from '@/ui/useHashRoute';
-import { ContextPill, TreeNode, CollapsibleSection } from '@/ui/components';
+import { ContextPill } from '@/ui/components';
+import { NavTree } from './NavTree';
 import { ConfirmAction } from './ConfirmAction';
 import { ProjectKnowledgeSummaryLine } from './SourceKnowledge';
 import { useWorkspaceSearch } from './useWorkspaceSearch';
@@ -362,51 +363,6 @@ export function Workspace() {
   // Root list renders all conversations (全部会话)
   const rootConversations = conversations.conversations;
 
-  const RECENT_OPEN_STORAGE_KEY = 'ui.workspace.recentOpen';
-  const [recentOpen, setRecentOpen] = useState<boolean>(false);
-
-  useEffect(() => {
-    if (typeof chrome !== 'undefined' && chrome.storage?.local?.get) {
-      void chrome.storage.local
-        .get(RECENT_OPEN_STORAGE_KEY)
-        .then((res) => {
-          if (!isMountedRef.current) return;
-          const val = res?.[RECENT_OPEN_STORAGE_KEY];
-          if (typeof val === 'boolean') {
-            setRecentOpen(val);
-          }
-        })
-        .catch(() => {});
-    }
-
-    const storageArea = chrome?.storage?.local?.onChanged ?? chrome?.storage?.onChanged;
-    if (typeof chrome !== 'undefined' && storageArea?.addListener) {
-      const handleStorage = (changes: Record<string, chrome.storage.StorageChange>, area?: string) => {
-        if (area && area !== 'local') return;
-        if (changes[RECENT_OPEN_STORAGE_KEY]) {
-          const val = changes[RECENT_OPEN_STORAGE_KEY].newValue;
-          if (typeof val === 'boolean') {
-            setRecentOpen(val);
-          }
-        }
-      };
-      storageArea.addListener(handleStorage);
-      return () => {
-        storageArea.removeListener(handleStorage);
-      };
-    }
-  }, []);
-
-  const toggleRecentOpen = useCallback(() => {
-    setRecentOpen((prev) => {
-      const next = !prev;
-      if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
-        void chrome.storage.local.set({ [RECENT_OPEN_STORAGE_KEY]: next }).catch(() => {});
-      }
-      return next;
-    });
-  }, []);
-
   const projectIdsSet = useMemo(
     () => new Set(projects.projects.map((p) => p.id)),
     [projects.projects],
@@ -422,12 +378,6 @@ export function Workspace() {
       )
       .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   }, [conversations.conversations, projectIdsSet]);
-
-  const recentConversations = useMemo(() => {
-    return [...conversations.conversations]
-      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-      .slice(0, 8);
-  }, [conversations.conversations]);
 
   // Project Overview state (Phase 2 §2.3)
   const [overviewDraft, setOverviewDraft] = useState('');
@@ -1066,427 +1016,161 @@ export function Workspace() {
   const searchActive = workspaceSearch.state.status !== 'idle';
 
   return (
-    <div className="flex h-screen flex-col bg-white text-neutral-900 antialiased dark:bg-neutral-900 dark:text-neutral-100">
-      {/* Workspace Top Bar */}
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-neutral-200/80 px-4 md:px-6 dark:border-neutral-800">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white shadow-sm">
-            <LayersIcon className="h-4 w-4" />
-          </div>
-          <div className="flex items-baseline gap-2">
-            <h1 className="text-sm font-semibold tracking-tight text-neutral-900 dark:text-neutral-100">
-              vSub 工作区
-            </h1>
-            <span className="hidden text-xs text-neutral-400 sm:inline dark:text-neutral-500">
-              项目与会话管理
-            </span>
-          </div>
-        </div>
-
-        <form
-          data-testid="workspace-search-form"
-          role="search"
-          className="mx-4 flex min-w-0 max-w-md flex-1 items-center gap-1.5"
-          onSubmit={(e) => {
-            e.preventDefault();
-            searchNavTokenRef.current += 1;
-            setSearchNotice(null);
-            setSourceChooser(null);
-            setSearchNavBusy(false);
-            void workspaceSearch.run(searchDraft);
-          }}
-        >
-          <input
-            type="search"
-            id="workspace-search-input"
-            name="workspace-search"
-            data-testid="workspace-search-input"
-            aria-label="搜索工作区"
-            value={searchDraft}
-            onChange={(e) => setSearchDraft(e.target.value)}
-            placeholder="搜索项目、来源、会话和知识…"
-            className="min-w-0 flex-1 rounded-lg border border-neutral-200 bg-neutral-50 px-2.5 py-1.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
+    <div className="flex h-screen w-screen overflow-hidden bg-panel text-fg antialiased">
+      {/* Left Navigation Sidebar */}
+      <NavTree
+        isCollapsed={isNavCollapsed}
+        projects={projects.projects}
+        loadingProjects={projects.loading}
+        conversations={conversations.conversations}
+        loadingConversations={conversations.loading}
+        selectedProjectId={
+          navSelection?.type === 'project'
+            ? navSelection.id
+            : route.type === 'source'
+              ? route.projectId
+              : null
+        }
+        selectedConversationId={
+          route.type === 'conversation' ? route.id : null
+        }
+        expandedProjects={expandedProjects}
+        projectFormOpen={projectFormOpen}
+        projectFormElement={
+          <ProjectForm
+            testId="create-project-form"
+            submitLabel="创建项目"
+            pending={isCreatingProject}
+            error={projectFormError}
+            onSubmit={handleCreateProject}
+            onCancel={() => {
+              setProjectFormOpen(false);
+              setProjectFormError(null);
+            }}
           />
-          <button
-            type="submit"
-            data-testid="workspace-search-submit"
-            disabled={!searchDraft.trim()}
-            className="rounded-lg bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-blue-700 disabled:opacity-50"
-          >
-            搜索
-          </button>
-        </form>
+        }
+        onNavigateHome={() => {
+          closeSearch();
+          navigate({ type: 'home' });
+        }}
+        onToggleCollapse={() => {
+          setUserNavOverride(isNavCollapsed ? 'expanded' : 'collapsed');
+        }}
+        onSelectProject={(projectId) => {
+          closeSearch();
+          navigate({ type: 'project', id: projectId });
+        }}
+        onSelectConversation={(conversationId) => {
+          closeSearch();
+          conversations.select(conversationId);
+          navigate({ type: 'conversation', id: conversationId });
+        }}
+        onToggleProjectExpand={(projectId) => {
+          toggleProjectExpand(projectId);
+        }}
+        onNewConversationForProject={(project) => {
+          void handleCreateProjectConversation(project);
+        }}
+        onOpenCreateProject={() => {
+          setProjectFormError(null);
+          setProjectFormOpen(true);
+        }}
+        onRefreshProjects={() => {
+          void projects.refresh();
+        }}
+        onRefreshConversations={() => {
+          void conversations.refresh();
+        }}
+        onExpandToProjects={() => {
+          if (projects.projects[0]) {
+            closeSearch();
+            navigate({ type: 'project', id: projects.projects[0].id });
+          } else {
+            setUserNavOverride('expanded');
+          }
+        }}
+        onExpandToConversations={() => {
+          if (rootConversations[0]) {
+            closeSearch();
+            conversations.select(rootConversations[0].id);
+            navigate({ type: 'conversation', id: rootConversations[0].id });
+          } else {
+            setUserNavOverride('expanded');
+          }
+        }}
+      />
 
-        <div className="flex items-center gap-2">
-          {typeof chrome !== 'undefined' && chrome.runtime?.openOptionsPage && (
+      {/* Middle Main Workspace (Center) */}
+      <main
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-panel"
+        data-testid="workspace-detail-pane"
+      >
+        {/* Top search bar & stats */}
+        <div className="flex shrink-0 items-center justify-between gap-4 px-10 pt-4">
+          <form
+            role="search"
+            data-testid="workspace-search-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              searchNavTokenRef.current += 1;
+              setSearchNotice(null);
+              setSourceChooser(null);
+              setSearchNavBusy(false);
+              void workspaceSearch.run(searchDraft);
+            }}
+            className={`flex h-9 w-full max-w-[520px] items-center gap-2 rounded-md bg-surface px-2 pl-3 border transition-colors ${
+              searchActive || searchDraft.trim()
+                ? 'border-[rgba(196,154,108,0.4)]'
+                : 'border-[rgba(196,154,108,0.16)]'
+            }`}
+          >
+            <span className="font-mono text-[11px] text-[#a08558]" aria-hidden="true">
+              ✦
+            </span>
+            <label htmlFor="workspace-search-input" className="sr-only">
+              搜索工作区
+            </label>
+            <input
+              type="search"
+              id="workspace-search-input"
+              name="workspace-search"
+              data-testid="workspace-search-input"
+              aria-label="搜索工作区"
+              value={searchDraft}
+              onChange={(e) => setSearchDraft(e.target.value)}
+              placeholder="搜索项目、来源、会话和知识…"
+              className="flex-1 min-w-0 border-0 bg-transparent text-[13px] text-fg outline-none placeholder:text-fg-subtle"
+            />
+            {searchActive && searchDraft && (
+              <button
+                type="button"
+                data-testid="workspace-search-clear-btn"
+                aria-label="清除搜索"
+                title="清除搜索"
+                onClick={() => {
+                  setSearchDraft('');
+                  closeSearch();
+                }}
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-subtle hover:text-fg border-0 bg-transparent cursor-pointer"
+              >
+                <XIcon className="h-3 w-3" />
+              </button>
+            )}
             <button
-              type="button"
-              onClick={() => void chrome.runtime.openOptionsPage()}
-              className="rounded-lg border border-neutral-200 px-2.5 py-1 text-xs font-medium text-neutral-600 transition hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+              type="submit"
+              data-testid="workspace-search-submit"
+              disabled={!searchDraft.trim()}
+              className="shrink-0 rounded border border-[rgba(196,154,108,0.16)] bg-transparent px-1.5 py-0.5 font-mono text-[9.5px] text-[#6e655a] transition hover:border-[rgba(196,154,108,0.3)] hover:text-fg-muted disabled:opacity-40 cursor-pointer"
             >
-              设置
+              Enter
             </button>
-          )}
+          </form>
+          <span className="font-mono text-[9.5px] tracking-[0.1em] text-[#6e655a]">
+            {`${projects.projects.length} VOLUMES · ${conversations.conversations.length} CONVERSATIONS`}
+          </span>
         </div>
-      </header>
 
-      {/* Three-Column Desktop Shell (Phase 2 Persistent Shell) */}
-      <div className="flex min-h-0 flex-1 flex-row overflow-hidden">
-        {/* Left Navigation Sidebar */}
-        {isNavCollapsed ? (
-          <aside
-            className="flex w-12 min-w-12 shrink-0 flex-col items-center border-r border-neutral-200/80 bg-neutral-50/50 py-3 dark:border-neutral-800 dark:bg-neutral-900/60"
-            data-testid="nav-rail-collapsed"
-            data-collapsed="true"
-          >
-            <button
-              type="button"
-              data-testid="toggle-nav-btn"
-              aria-label="展开导航栏"
-              title="展开导航栏"
-              onClick={() => setUserNavOverride('expanded')}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800"
-            >
-              <ChevronRightIcon className="h-4 w-4" />
-            </button>
-            <div className="mt-4 flex flex-col items-center space-y-3 w-full">
-              <button
-                type="button"
-                data-testid="nav-collapsed-projects-btn"
-                onClick={() => {
-                  if (projects.projects[0]) {
-                    closeSearch();
-                    navigate({ type: 'project', id: projects.projects[0].id });
-                  } else {
-                    setUserNavOverride('expanded');
-                  }
-                }}
-                className="relative flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800"
-                title={`项目列表 (${projects.projects.length})`}
-                aria-label={`项目列表 (${projects.projects.length})`}
-              >
-                <FolderIcon className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-neutral-200 px-1 text-[9px] font-bold text-neutral-700 dark:bg-neutral-700 dark:text-neutral-200">
-                  {projects.projects.length}
-                </span>
-              </button>
-              <button
-                type="button"
-                data-testid="nav-collapsed-conversations-btn"
-                onClick={() => {
-                  if (rootConversations[0]) {
-                    closeSearch();
-                    conversations.select(rootConversations[0].id);
-                    navigate({ type: 'conversation', id: rootConversations[0].id });
-                  } else {
-                    setUserNavOverride('expanded');
-                  }
-                }}
-                className="relative flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800"
-                title={`全部会话 (${rootConversations.length})`}
-                aria-label={`全部会话 (${rootConversations.length})`}
-              >
-                <MessageSquareIcon className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-neutral-200 px-1 text-[9px] font-bold text-neutral-700 dark:bg-neutral-700 dark:text-neutral-200">
-                  {rootConversations.length}
-                </span>
-              </button>
-            </div>
-          </aside>
-        ) : (
-          <aside className="flex w-[240px] min-w-[240px] shrink-0 flex-col border-r border-neutral-200/80 bg-neutral-50/50 dark:border-neutral-800 dark:bg-neutral-900/60">
-            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3 space-y-5">
-              {/* Projects List Section */}
-              <section data-testid="nav-projects-section">
-                <div className="mb-2 flex items-center justify-between px-2 text-xs">
-                  <div className="flex items-center gap-1.5 font-semibold text-neutral-700 dark:text-neutral-300">
-                    <FolderIcon className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                    <span>知识库项目</span>
-                    <span className="rounded-full bg-neutral-200/70 px-1.5 py-0.2 text-[10px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
-                      {projects.projects.length}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-0.5">
-                    <button
-                      type="button"
-                      data-testid="toggle-nav-btn"
-                      aria-label="折叠导航栏"
-                      title="折叠导航栏"
-                      onClick={() => setUserNavOverride('collapsed')}
-                      className="rounded p-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-                    >
-                      <ChevronLeftIcon className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="open-create-project-btn"
-                      onClick={() => {
-                        setProjectFormError(null);
-                        setProjectFormOpen((open) => !open);
-                      }}
-                      className="rounded p-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-                      title="新建项目"
-                      aria-label="新建项目"
-                    >
-                      <PlusIcon className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void projects.refresh()}
-                      disabled={projects.loading}
-                      className="rounded p-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-                      title="刷新项目列表"
-                      aria-label="刷新项目列表"
-                    >
-                      <RefreshIcon
-                        className={`h-3.5 w-3.5 ${projects.loading ? 'animate-spin' : ''}`}
-                      />
-                    </button>
-                  </div>
-                </div>
-
-                {projectFormOpen && (
-                  <ProjectForm
-                    testId="create-project-form"
-                    submitLabel="创建项目"
-                    pending={isCreatingProject}
-                    error={projectFormError}
-                    onSubmit={handleCreateProject}
-                    onCancel={() => {
-                      setProjectFormOpen(false);
-                      setProjectFormError(null);
-                    }}
-                  />
-                )}
-
-                {projects.error && (
-                  <div
-                    role="alert"
-                    className="mb-2 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
-                  >
-                    <p className="font-medium">加载项目失败</p>
-                    <p className="mt-0.5 text-[11px] break-words">{projects.error}</p>
-                  </div>
-                )}
-
-                {projects.loading && projects.projects.length === 0 ? (
-                  <div className="py-4 text-center text-xs text-neutral-400 dark:text-neutral-500">
-                    正在加载项目…
-                  </div>
-                ) : projects.projects.length === 0 ? (
-                  <div
-                    data-testid="projects-empty-state"
-                    className="rounded-lg border border-dashed border-neutral-200 p-4 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500"
-                  >
-                    <p>暂无知识库项目</p>
-                    {!projectFormOpen && (
-                      <button
-                        type="button"
-                        data-testid="empty-create-project-btn"
-                        onClick={() => {
-                          setProjectFormError(null);
-                          setProjectFormOpen(true);
-                        }}
-                        className="mt-2 inline-flex items-center gap-1 rounded-md bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-600 transition hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
-                      >
-                        <PlusIcon className="h-3 w-3" />
-                        <span>新建项目</span>
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="space-y-1">
-                    {projects.projects.map((project) => {
-                      const isSelected =
-                        (navSelection?.type === 'project' && navSelection.id === project.id) ||
-                        (route.type === 'source' && route.projectId === project.id);
-                      const isExpanded = expandedProjects[project.id] ?? true;
-                      const projectConvs = conversations.conversations
-                        .filter(
-                          (c) =>
-                            Array.isArray(c.projectIds) && c.projectIds.includes(project.id),
-                        )
-                        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-
-                      return (
-                        <TreeNode
-                          key={project.id}
-                          level="parent"
-                          label={project.name}
-                          description={project.description}
-                          count={projectConvs.length}
-                          expanded={isExpanded}
-                          selected={isSelected}
-                          icon={<FolderIcon className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />}
-                          testId={`project-nav-item-${project.id}`}
-                          childrenTestId="nav-conversations-section"
-                          toggleTestId={`project-nav-toggle-${project.id}`}
-                          onToggle={() => toggleProjectExpand(project.id)}
-                          onClick={() => {
-                            closeSearch();
-                            navigate({ type: 'project', id: project.id });
-                          }}
-                        >
-                          {projectConvs.map((conv) => {
-                            const isConvActive =
-                              route.type === 'conversation' && route.id === conv.id;
-                            return (
-                              <TreeNode
-                                key={`${project.id}-${conv.id}`}
-                                level="child"
-                                label={conv.title || '未命名会话'}
-                                selected={isConvActive}
-                                icon={
-                                  <MessageSquareIcon
-                                    className={`h-3 w-3 shrink-0 ${
-                                      isConvActive ? 'text-blue-600 dark:text-blue-400' : 'text-neutral-400'
-                                    }`}
-                                  />
-                                }
-                                testId={`conversation-nav-item-${conv.id}`}
-                                data-project-id={project.id}
-                                data-project-conversation-id={`${project.id}-${conv.id}`}
-                                onClick={() => {
-                                  closeSearch();
-                                  conversations.select(conv.id);
-                                  navigate({ type: 'conversation', id: conv.id });
-                                }}
-                              />
-                            );
-                          })}
-                          <button
-                            type="button"
-                            data-testid={`project-new-conversation-${project.id}`}
-                            onClick={() => void handleCreateProjectConversation(project)}
-                            className="group flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs font-normal text-neutral-400 hover:text-neutral-600 dark:text-neutral-500 dark:hover:text-neutral-300 transition-colors"
-                          >
-                            <PlusIcon className="h-3 w-3 shrink-0" />
-                            <span>＋ 新会话</span>
-                          </button>
-                        </TreeNode>
-                      );
-                    })}
-
-                    {unassociatedConvs.length > 0 && (
-                      <TreeNode
-                        key="unassociated-projects"
-                        level="parent"
-                        label="未分类"
-                        count={unassociatedConvs.length}
-                        // Intentionally defaults to expanded as a fallback bucket so unassociated conversations remain immediately discoverable
-                        expanded={expandedProjects['__unassociated'] ?? true}
-                        icon={<FolderIcon className="h-4 w-4 text-neutral-400 dark:text-neutral-500 shrink-0" />}
-                        childrenTestId="nav-conversations-section"
-                        toggleTestId="project-nav-toggle-unassociated"
-                        onToggle={() => toggleProjectExpand('__unassociated')}
-                      >
-                        {unassociatedConvs.map((conv) => {
-                          const isConvActive =
-                            route.type === 'conversation' && route.id === conv.id;
-                          return (
-                            <TreeNode
-                              key={`unassociated-${conv.id}`}
-                              level="child"
-                              label={conv.title || '未命名会话'}
-                              selected={isConvActive}
-                              icon={
-                                <MessageSquareIcon
-                                  className={`h-3 w-3 shrink-0 ${
-                                    isConvActive ? 'text-blue-600 dark:text-blue-400' : 'text-neutral-400'
-                                  }`}
-                                />
-                              }
-                              testId={`conversation-nav-item-${conv.id}`}
-                              onClick={() => {
-                                closeSearch();
-                                conversations.select(conv.id);
-                                navigate({ type: 'conversation', id: conv.id });
-                              }}
-                            />
-                          );
-                        })}
-                      </TreeNode>
-                    )}
-
-                    <button
-                      type="button"
-                      data-testid="nav-create-project-row"
-                      onClick={() => {
-                        setProjectFormError(null);
-                        setProjectFormOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-neutral-500 hover:bg-neutral-200/50 hover:text-neutral-700 dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-200 transition-all"
-                    >
-                      <PlusIcon className="h-3.5 w-3.5 shrink-0" />
-                      <span>＋ 新建项目</span>
-                    </button>
-                  </div>
-                )}
-              </section>
-
-              {/* Recent CollapsibleSection */}
-              <CollapsibleSection
-                title="最近"
-                open={recentOpen}
-                onToggle={toggleRecentOpen}
-                testId="nav-recent-section"
-                toggleTestId="nav-recent-toggle"
-                action={
-                  <button
-                    type="button"
-                    onClick={() => void conversations.refresh()}
-                    disabled={conversations.loading}
-                    className="rounded p-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-                    title="刷新会话列表"
-                    aria-label="刷新会话列表"
-                  >
-                    <RefreshIcon
-                      className={`h-3.5 w-3.5 ${conversations.loading ? 'animate-spin' : ''}`}
-                    />
-                  </button>
-                }
-              >
-                {recentConversations.length === 0 ? (
-                  <div className="p-2 text-center text-xs text-neutral-400 dark:text-neutral-500">
-                    暂无最近会话
-                  </div>
-                ) : (
-                  recentConversations.map((conv) => {
-                    const isConvActive =
-                      route.type === 'conversation' && route.id === conv.id;
-                    return (
-                      <TreeNode
-                        key={`recent-${conv.id}`}
-                        level="child"
-                        label={conv.title || '未命名会话'}
-                        selected={isConvActive}
-                        icon={
-                          <MessageSquareIcon
-                            className={`h-3 w-3 shrink-0 ${
-                              isConvActive ? 'text-blue-600 dark:text-blue-400' : 'text-neutral-400'
-                            }`}
-                          />
-                        }
-                        testId={`nav-recent-conversation-${conv.id}`}
-                        onClick={() => {
-                          closeSearch();
-                          conversations.select(conv.id);
-                          navigate({ type: 'conversation', id: conv.id });
-                        }}
-                      />
-                    );
-                  })
-                )}
-              </CollapsibleSection>
-            </div>
-          </aside>
-        )}
-
-        {/* Middle Main Workspace (Center) */}
-        <main
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white dark:bg-neutral-900"
-          data-testid="workspace-detail-pane"
-        >
+        <div className="flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden">
           {searchActive ? (
             <WorkspaceSearchResults
               state={workspaceSearch.state}
@@ -1929,9 +1613,11 @@ export function Workspace() {
               }}
             />
           )}
-        </main>
+        </div>
+      </main>
 
-        {/* Right Column (ContextRail) */}
+      {/* Right Column (ContextRail) */}
+      {route.type !== 'home' && (
         <ContextRail
           projects={projects.projects}
           loadingProjects={projects.loading}
@@ -1987,7 +1673,7 @@ export function Workspace() {
             }
           }}
         />
-      </div>
+      )}
     </div>
   );
 }
@@ -2016,12 +1702,12 @@ function ProjectForm({
   const [name, setName] = useState(initialName);
   const [description, setDescription] = useState(initialDescription);
   const inputClass =
-    'w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100';
+    'w-full rounded-md border border-[rgba(196,154,108,0.2)] bg-surface px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-subtle outline-none focus:border-accent focus:ring-1 focus:ring-accent';
 
   return (
     <form
       data-testid={testId}
-      className="mb-2 space-y-2 rounded-lg border border-neutral-200 bg-white p-2.5 dark:border-neutral-800 dark:bg-neutral-900"
+      className="mb-2 space-y-2 rounded-lg border border-[rgba(196,154,108,0.2)] bg-surface p-2.5"
       onSubmit={(e) => {
         e.preventDefault();
         if (pending) return;
@@ -2051,7 +1737,7 @@ function ProjectForm({
         className={inputClass}
       />
       {error && (
-        <p role="alert" className="text-[11px] text-red-600 dark:text-red-400">
+        <p role="alert" className="text-[11px] text-danger">
           {error}
         </p>
       )}
@@ -2060,7 +1746,7 @@ function ProjectForm({
           type="button"
           onClick={onCancel}
           disabled={pending}
-          className="rounded px-2.5 py-1 text-xs text-neutral-600 hover:bg-neutral-200/60 dark:text-neutral-400 dark:hover:bg-neutral-700/60"
+          className="rounded px-2.5 py-1 text-xs text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0"
         >
           取消
         </button>
@@ -2068,7 +1754,7 @@ function ProjectForm({
           type="submit"
           data-testid={`${testId}-submit`}
           disabled={pending || !name.trim()}
-          className="rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+          className="rounded bg-accent px-3 py-1 text-xs font-medium text-[#161514] transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer border-0"
         >
           {pending ? '保存中…' : submitLabel}
         </button>

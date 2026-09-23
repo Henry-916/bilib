@@ -6,21 +6,18 @@ import {
   type SourceKnowledgeStatus,
   type ProjectKnowledgeSummary,
 } from '@/core/messaging';
-import { KNOWLEDGE_READINESS_LABEL, type KnowledgeReadiness } from '@/core/knowledge-readiness';
+import type { KnowledgeReadiness } from '@/core/knowledge-readiness';
 import type { Route } from '@/ui/useHashRoute';
 import { formatDate } from './formatDate';
 import type { useProjectKnowledgeStatus } from './useProjectKnowledgeStatus';
-import {
-  FolderIcon,
-  PlusIcon,
-} from './icons';
+import { PlusIcon } from './icons';
 
 export const BADGE_CLASS: Record<KnowledgeReadiness, string> = {
-  ready: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-950/50 dark:text-emerald-300',
-  pending: 'bg-neutral-100 text-neutral-600 ring-neutral-500/20 dark:bg-neutral-800 dark:text-neutral-300',
-  indexing: 'bg-blue-50 text-blue-700 ring-blue-600/20 dark:bg-blue-950/50 dark:text-blue-300',
-  failed: 'bg-red-50 text-red-700 ring-red-600/20 dark:bg-red-950/50 dark:text-red-300',
-  'needs-source-content': 'bg-amber-50 text-amber-700 ring-amber-600/20 dark:bg-amber-950/50 dark:text-amber-300',
+  ready: 'bg-accent-soft text-ok',
+  pending: 'bg-surface-hover text-fg-muted',
+  indexing: 'bg-accent-soft text-accent-text',
+  failed: 'bg-[rgba(207,132,114,0.08)] text-danger',
+  'needs-source-content': 'bg-surface-hover text-warn',
 };
 
 export interface ProjectExtraInfo {
@@ -120,7 +117,7 @@ export function Home({
       }
       setProjectDetails(map);
     } catch {
-      // Guarded against transient IPC failures
+      // Keep existing projectDetails on failure
     }
   }, [projects, focusedProjectId, currentKnowledge]);
 
@@ -128,26 +125,7 @@ export function Home({
     void loadProjectDetails();
   }, [loadProjectDetails]);
 
-  // Sync active project knowledge state changes
-  useEffect(() => {
-    if (currentKnowledge?.state) {
-      const { projectId, byId, summary } = currentKnowledge.state;
-      setProjectDetails((prev) => {
-        const existing = prev[projectId];
-        if (!existing) return prev;
-        return {
-          ...prev,
-          [projectId]: {
-            ...existing,
-            summary,
-            statusById: { ...existing.statusById, ...byId },
-          },
-        };
-      });
-    }
-  }, [currentKnowledge?.state]);
-
-  // Pre-calculate conversation counts per project
+  // Map of conversation counts per project
   const conversationCountByProject = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const project of projects) {
@@ -156,26 +134,28 @@ export function Home({
     for (const conv of conversations) {
       if (Array.isArray(conv.projectIds)) {
         for (const pId of conv.projectIds) {
-          counts[pId] = (counts[pId] ?? 0) + 1;
+          if (counts[pId] !== undefined) {
+            counts[pId]++;
+          }
         }
       }
     }
     return counts;
   }, [projects, conversations]);
 
-  // Pre-calculate latest activity timestamp per project
+  // Calculate recent activity per project (max of project.updatedAt, latest source updatedAt, latest conversation updatedAt)
   const recentActivityByProject = useMemo(() => {
     const activity: Record<string, number> = {};
-    for (const project of projects) {
-      activity[project.id] = project.updatedAt || project.createdAt || 0;
+    for (const p of projects) {
+      activity[p.id] = p.updatedAt || p.createdAt || 0;
     }
 
     // Factor in sources' latest activity
-    for (const [projectId, detail] of Object.entries(projectDetails)) {
-      for (const src of detail.sources) {
-        const srcTime = src.updatedAt || src.createdAt || 0;
-        if (srcTime > (activity[projectId] ?? 0)) {
-          activity[projectId] = srcTime;
+    for (const [pId, detail] of Object.entries(projectDetails)) {
+      for (const s of detail.sources) {
+        const sTime = s.updatedAt || s.createdAt || 0;
+        if (sTime > (activity[pId] ?? 0)) {
+          activity[pId] = sTime;
         }
       }
     }
@@ -199,42 +179,47 @@ export function Home({
     <div
       data-testid="workspace-home"
       data-test-alias="empty-detail-placeholder"
-      className="flex-1 min-h-0 overflow-y-auto p-6 md:p-8 space-y-8"
+      className="flex-1 min-h-0 overflow-y-auto px-10 pt-11 pb-10"
     >
       <div data-testid="empty-detail-placeholder" className="sr-only" aria-hidden="true" />
-      {/* Zone 1: Top Quick Actions - single primary action */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-neutral-100 dark:border-neutral-800">
+
+      {/* Header: THE LIBRARY + title + description + create button */}
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-6">
         <div>
-          <h1 className="text-xl font-bold text-neutral-900 dark:text-neutral-100">
+          <span className="font-serif text-[10px] tracking-[0.22em] uppercase text-[#a08558]">
+            The Library
+          </span>
+          <h1 className="mt-3 font-serif text-[30px] font-normal leading-[1.3] text-fg">
             工作区
           </h1>
-          <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
-            汇聚视频知识库与智能对话，随时继续你的学习
+          <p className="mt-2 font-sans text-[13.5px] leading-[1.7] text-fg-muted">
+            每个项目是一卷书，来源是书页。翻开一卷继续读，或者新立一卷。
           </p>
         </div>
-        <div className="flex items-center">
+        <div className="flex items-center shrink-0">
           <button
             type="button"
             data-testid="home-create-project-btn"
             onClick={onCreateProject}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white shadow-xs transition hover:bg-blue-700"
+            className="inline-flex items-center gap-1.5 h-[34px] px-4 rounded border border-[rgba(196,154,108,0.22)] bg-accent-soft text-[#e3dbd0] text-[13px] hover:text-fg hover:border-[rgba(196,154,108,0.34)] transition-colors cursor-pointer"
           >
-            <PlusIcon className="h-4 w-4" />
+            <PlusIcon className="h-3.5 w-3.5" />
             <span>新建项目</span>
           </button>
         </div>
       </div>
 
-      {/* Zone 2: 我的项目 Grid */}
-      <section data-testid="home-my-projects-section" className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-neutral-800 dark:text-neutral-200">
-            我的项目
-          </h2>
-          <span className="text-xs text-neutral-400">共 {projects.length} 个知识库</span>
+      {/* MY VOLUMES Section */}
+      <section data-testid="home-my-projects-section" className="mt-10">
+        <div className="flex items-baseline justify-between">
+          <span className="font-serif text-[10px] tracking-[0.22em] uppercase text-[#a08558]">
+            My Volumes
+          </span>
+          <span className="font-sans text-xs text-fg-subtle">共 {projects.length} 个知识库</span>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
-          {projects.map((project) => {
+
+        <div className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {projects.map((project, idx) => {
             const extra = projectDetails[project.id];
             const sourceCount = extra?.sources.length ?? 0;
             const conversationCount = conversationCountByProject[project.id] ?? 0;
@@ -244,9 +229,14 @@ export function Home({
             let readyRatio = 0;
             if (sourceCount > 0) {
               if (summary) {
-                readinessText = `${summary.ready} 个可检索 · ${summary.pending + summary.failed + summary.indexing} 个待处理`;
-                const totalInSummary = summary.total > 0 ? summary.total : sourceCount;
-                readyRatio = totalInSummary > 0 ? Math.min(1, Math.max(0, summary.ready / totalInSummary)) : 0;
+                if (summary.ready === summary.total && summary.total > 0) {
+                  readinessText = `全部 ${summary.ready} 个可检索`;
+                  readyRatio = 1;
+                } else {
+                  readinessText = `${summary.ready} 个可检索 · ${summary.pending + summary.failed + summary.indexing} 个待处理`;
+                  const totalInSummary = summary.total > 0 ? summary.total : sourceCount;
+                  readyRatio = totalInSummary > 0 ? Math.min(1, Math.max(0, summary.ready / totalInSummary)) : 0;
+                }
               } else {
                 readinessText = `${sourceCount} 个来源`;
               }
@@ -254,6 +244,7 @@ export function Home({
 
             const recentActivity = recentActivityByProject[project.id] || 0;
             const progressPercent = Math.round(readyRatio * 100);
+            const serialNumber = `Nº ${String(idx + 1).padStart(2, '0')}`;
 
             return (
               <button
@@ -261,71 +252,67 @@ export function Home({
                 type="button"
                 data-testid={`home-project-card-${project.id}`}
                 onClick={() => onNavigate({ type: 'project', id: project.id })}
-                className="flex flex-col justify-between rounded-xl border border-neutral-200/80 bg-white p-4 text-left shadow-xs transition hover:border-blue-300 hover:bg-blue-50/10 hover:shadow-sm dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-blue-800"
+                className="flex flex-col min-h-[210px] box-border p-[18px_18px_16px_18px] bg-surface rounded-[6px] border border-[rgba(196,154,108,0.12)] hover:border-[rgba(196,154,108,0.34)] transition-colors text-left text-inherit cursor-pointer"
               >
-                <div>
-                  <div className="flex items-center justify-between">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
-                      <FolderIcon className="h-4 w-4" />
-                    </div>
-                    <span
-                      data-testid={`home-project-stats-${project.id}`}
-                      className="text-xs text-neutral-500 dark:text-neutral-400"
-                    >
-                      <span data-testid={`home-project-sources-count-${project.id}`}>
-                        {`${sourceCount} 个来源`}
-                      </span>
-                      <span className="mx-1">·</span>
-                      <span data-testid={`home-project-conversations-count-${project.id}`}>
-                        {`${conversationCount} 段会话`}
-                      </span>
-                    </span>
-                  </div>
-                  <h3
-                    data-testid={`home-project-title-${project.id}`}
-                    className="mt-3 text-[15px] font-bold text-neutral-900 dark:text-neutral-100 truncate"
+                <div className="flex items-baseline justify-between w-full">
+                  <span className="font-mono text-[9.5px] tracking-[0.12em] text-fg-subtle">
+                    {serialNumber}
+                  </span>
+                  <span
+                    data-testid={`home-project-stats-${project.id}`}
+                    className="font-mono text-[10px] text-fg-subtle"
                   >
-                    {project.name}
-                  </h3>
-                  <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400 line-clamp-2">
-                    {project.description || '暂无项目描述'}
-                  </p>
+                    <span data-testid={`home-project-sources-count-${project.id}`}>
+                      {`${sourceCount} 个来源`}
+                    </span>
+                    <span className="mx-1">·</span>
+                    <span data-testid={`home-project-conversations-count-${project.id}`}>
+                      {`${conversationCount} 段会话`}
+                    </span>
+                  </span>
                 </div>
 
-                <div className="mt-4 pt-2.5 border-t border-neutral-100 dark:border-neutral-800 space-y-2">
-                  {/* Readiness Progress Bar & text */}
-                  <div>
-                    <div className="flex items-center justify-between text-[11px] text-neutral-500 dark:text-neutral-400">
-                      <span data-testid={`home-project-readiness-${project.id}`}>
-                        {readinessText}
-                      </span>
-                      {sourceCount > 0 && summary && (
-                        <span className="font-mono text-[10px] text-neutral-400">
-                          {progressPercent}%
-                        </span>
-                      )}
-                    </div>
-                    {sourceCount > 0 && summary && (
-                      <div
-                        data-testid={`home-project-readiness-progress-${project.id}`}
-                        className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-neutral-100 dark:bg-neutral-800"
-                      >
-                        <div
-                          data-testid={`home-project-readiness-progress-bar-${project.id}`}
-                          className="h-full rounded-full bg-blue-600 transition-all duration-300 dark:bg-blue-500"
-                          style={{ width: `${progressPercent}%` }}
-                        />
-                      </div>
-                    )}
+                <h3
+                  data-testid={`home-project-title-${project.id}`}
+                  className="mt-4 font-serif text-[18px] leading-[1.35] text-fg font-normal truncate w-full"
+                >
+                  {project.name}
+                </h3>
+                <p className="mt-1.5 font-sans text-[12.5px] leading-[1.6] text-fg-muted line-clamp-2 w-full">
+                  {project.description || '暂无项目描述'}
+                </p>
+
+                <div className="flex-1 min-h-[16px]" />
+
+                <div className="mt-4 w-full">
+                  <div className="flex items-baseline justify-between text-[11.5px] text-fg-muted">
+                    <span data-testid={`home-project-readiness-${project.id}`}>
+                      {readinessText}
+                    </span>
+                    <span className="font-mono text-[10px] text-fg-subtle">
+                      {progressPercent}%
+                    </span>
                   </div>
 
-                  {/* Recent Activity */}
+                  <div
+                    data-testid={`home-project-readiness-progress-${project.id}`}
+                    className="mt-[7px] h-[2px] bg-[rgba(196,154,108,0.14)] w-full overflow-hidden"
+                  >
+                    <div
+                      data-testid={`home-project-readiness-progress-bar-${project.id}`}
+                      className="h-[2px] bg-accent transition-all duration-300"
+                      style={{ width: `${progressPercent}%` }}
+                    />
+                  </div>
+
                   <div
                     data-testid={`home-project-recent-activity-${project.id}`}
-                    className="flex items-center justify-between text-[11px] text-neutral-400 dark:text-neutral-500 pt-0.5"
+                    className="mt-2.5 flex items-center justify-between text-[11px] text-[#6e655a]"
                   >
                     <span>最近活动</span>
-                    <span>{formatDate(recentActivity)}</span>
+                    <span className="font-mono text-[10px] text-fg-subtle">
+                      {formatDate(recentActivity)}
+                    </span>
                   </div>
                 </div>
               </button>
@@ -337,15 +324,12 @@ export function Home({
             type="button"
             data-testid="home-create-project-card"
             onClick={onCreateProject}
-            className="flex min-h-[140px] flex-col items-center justify-center rounded-xl border-2 border-dashed border-neutral-200 p-4 text-center transition hover:border-blue-500 hover:bg-blue-50/20 dark:border-neutral-800 dark:hover:border-blue-500 dark:hover:bg-blue-950/20 group"
+            className="flex min-h-[210px] flex-col items-center justify-center gap-1.5 rounded-[6px] border border-dashed border-[rgba(196,154,108,0.24)] bg-transparent hover:border-[rgba(196,154,108,0.4)] transition-colors cursor-pointer text-center p-4"
           >
-            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-neutral-100 text-neutral-500 transition group-hover:bg-blue-100 group-hover:text-blue-600 dark:bg-neutral-800 dark:text-neutral-400 dark:group-hover:bg-blue-900 dark:group-hover:text-blue-300">
-              <PlusIcon className="h-5 w-5" />
-            </div>
-            <span className="mt-2 text-xs font-semibold text-neutral-700 transition group-hover:text-blue-600 dark:text-neutral-300 dark:group-hover:text-blue-400">
-              + 新建项目
+            <span className="font-serif text-[15px] text-accent-text">
+              ＋ 新建项目
             </span>
-            <span className="mt-0.5 text-[11px] text-neutral-400">
+            <span className="font-sans text-[11.5px] text-fg-subtle">
               创建新的知识库
             </span>
           </button>

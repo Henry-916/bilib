@@ -412,9 +412,12 @@ describe('Workspace Entrypoint Component', () => {
       renderer = create(<Workspace />);
     });
 
-    // Header title
-    const header = renderer.root.findByType('header');
-    expect(header.props.children).toBeDefined();
+    // Header is removed per §3.1; wordmark in left nav and search in main pane
+    expect(renderer.root.findAllByType('header')).toHaveLength(0);
+    const wordmark = renderer.root.findByProps({ 'data-testid': 'nav-wordmark-btn' });
+    expect(wordmark).toBeDefined();
+    const searchForm = renderer.root.findByProps({ 'data-testid': 'workspace-search-form' });
+    expect(searchForm).toBeDefined();
 
     // Nav sections
     const projectsSection = renderer.root.findByProps({ 'data-testid': 'nav-projects-section' });
@@ -442,8 +445,7 @@ describe('Workspace Entrypoint Component', () => {
       renderer = create(<Workspace />);
     });
 
-    const header = renderer.root.findByType('header');
-    const themeButtons = header.findAll((node) => {
+    const themeButtons = renderer.root.findAll((node) => {
       const label = node.props['aria-label'];
       const title = node.props.title;
       return (
@@ -1341,7 +1343,7 @@ describe('Workspace Entrypoint Component', () => {
     expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({ type: 'GET_CONVERSATIONS' }));
   });
 
-  it('header: options button calls chrome.runtime.openOptionsPage', async () => {
+  it('left nav: options button calls chrome.runtime.openOptionsPage', async () => {
     const openOptionsPage = vi.fn();
     vi.stubGlobal('chrome', {
       runtime: {
@@ -1369,8 +1371,7 @@ describe('Workspace Entrypoint Component', () => {
       renderer = create(<Workspace />);
     });
 
-    const header = renderer.root.findByType('header');
-    const optionsBtn = header.find((node) => node.type === 'button' && node.children.includes('设置'));
+    const optionsBtn = renderer.root.findByProps({ 'data-testid': 'nav-options-btn' });
     expect(optionsBtn).toBeDefined();
 
     await act(async () => {
@@ -1740,7 +1741,7 @@ describe('Workspace Entrypoint Component', () => {
       const c1Items = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' });
       expect(c1Items.length).toBeGreaterThanOrEqual(1);
       for (const item of c1Items) {
-        expect(item.props.className).toContain('bg-blue-50');
+        expect(item.props.className).toContain('bg-accent-soft');
       }
     });
 
@@ -2079,7 +2080,7 @@ describe('Workspace Entrypoint Component', () => {
       expect(getConvsCalls.length).toBe(1);
     });
 
-    it('Phase 2 persistent 3-column shell classes: nav is w-[240px] min-w-[240px] shrink-0, main has flex-1 min-w-0 min-h-0 flex-col overflow-hidden, and rail is w-80', async () => {
+    it('Phase 2 persistent 3-column shell classes (§3.1): nav is w-[248px] shrink-0, main has flex-1 min-w-0 min-h-0 flex-col overflow-hidden; rail hidden on home and w-80 on project', async () => {
       let renderer!: ReactTestRenderer;
       await act(async () => {
         renderer = create(<Workspace />);
@@ -2087,8 +2088,7 @@ describe('Workspace Entrypoint Component', () => {
 
       const navAside = renderer.root.findAllByType('aside').find((a) => a.props['data-testid'] !== 'context-rail');
       expect(navAside).toBeDefined();
-      expect(navAside!.props.className).toContain('w-[240px]');
-      expect(navAside!.props.className).toContain('min-w-[240px]');
+      expect(navAside!.props.className).toContain('w-[248px]');
       expect(navAside!.props.className).toContain('shrink-0');
 
       const mainCenter = renderer.root.findByProps({ 'data-testid': 'workspace-detail-pane' });
@@ -2098,6 +2098,14 @@ describe('Workspace Entrypoint Component', () => {
       expect(mainCenter.props.className).toContain('flex-col');
       expect(mainCenter.props.className).toContain('overflow-hidden');
 
+      // Home route does NOT render context-rail per §3.1
+      expect(renderer.root.findAllByProps({ 'data-testid': 'context-rail' })).toHaveLength(0);
+
+      // Project route renders rail with w-80
+      window.location.hash = '#/p/p-1';
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
       const rail = renderer.root.findByProps({ 'data-testid': 'context-rail' });
       expect(rail.props.className).toContain('w-80');
     });

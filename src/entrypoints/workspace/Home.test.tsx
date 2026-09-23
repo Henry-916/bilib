@@ -272,8 +272,8 @@ describe('Home Component (Phase 5.1 / D6 / §0 P5.1)', () => {
 
   /* ------------------------------------------------ 3. Card Specs (P5.1) */
 
-  describe('Project Card Specs (15px/700, N sources + M conversations, readiness progress, recent activity)', () => {
-    it('renders project title with 15px and font-bold (700)', async () => {
+  describe('Project Card Specs (§3.3: 18px serif, N sources + M conversations, readiness progress, recent activity)', () => {
+    it('renders project title with 18px and font-serif', async () => {
       let renderer!: ReactTestRenderer;
 
       await act(async () => {
@@ -291,8 +291,8 @@ describe('Home Component (Phase 5.1 / D6 / §0 P5.1)', () => {
         'data-testid': 'home-project-title-p-1',
       });
       expect(titleEl.children).toContain('全栈架构演进');
-      expect(titleEl.props.className).toContain('text-[15px]');
-      expect(titleEl.props.className).toContain('font-bold');
+      expect(titleEl.props.className).toContain('text-[18px]');
+      expect(titleEl.props.className).toContain('font-serif');
     });
 
     it('displays {N} 个来源 · {M} 段会话', async () => {

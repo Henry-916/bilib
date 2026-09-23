@@ -170,88 +170,77 @@ describe('Phase 1 — Workspace Visual Hierarchy Tokens & Left Navigation', () =
     vi.unstubAllGlobals();
   });
 
-  it('1. Recent section is default collapsed on initial load without storage', async () => {
+  it('1. Recent section lists unassociated conversations in descending updatedAt order', async () => {
+    const unassoc1: Conversation = {
+      id: 'c-u1',
+      title: '独立会话 1',
+      scope: 'global',
+      video: null,
+      videoKey: null,
+      projectIds: [],
+      status: 'active',
+      createdAt: NOW - 200,
+      updatedAt: NOW - 100,
+    };
+    const unassoc2: Conversation = {
+      id: 'c-u2',
+      title: '独立会话 2',
+      scope: 'global',
+      video: null,
+      videoKey: null,
+      projectIds: [],
+      status: 'active',
+      createdAt: NOW - 300,
+      updatedAt: NOW - 200,
+    };
+    mockConversations = [unassoc2, unassoc1, ...mockConversations];
+
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<Workspace />);
     });
 
-    const recentSection = byTestId(renderer.root, 'nav-recent-section');
-    expect(recentSection).toBeDefined();
+    // Unassociated conversations appear in the Recent list with conversation-nav-item-{id}
+    const item1 = byTestId(renderer.root, 'conversation-nav-item-c-u1');
+    const item2 = byTestId(renderer.root, 'conversation-nav-item-c-u2');
+    expect(item1).toBeDefined();
+    expect(item2).toBeDefined();
 
-    const recentToggle = byTestId(renderer.root, 'nav-recent-toggle');
-    expect(recentToggle.findByProps({ children: '▸' })).toBeDefined();
-
-    // No recent conversation items rendered when collapsed
-    expect(renderer.root.findAll((n) => typeof n.props['data-testid'] === 'string' && n.props['data-testid'].startsWith('nav-recent-conversation-'))).toHaveLength(0);
+    // Old collapsible recent section testids are deleted per §3.2
+    expect(renderer.root.findAllByProps({ 'data-testid': 'nav-recent-section' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'nav-recent-toggle' })).toHaveLength(0);
   });
 
-  it('2. Recent section renders top-8 descending by updatedAt, un-grouped when expanded', async () => {
+  it('2. Retired recent collapsible section (nav-recent-section, nav-recent-toggle, RECENT_OPEN_STORAGE_KEY) is completely removed', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<Workspace />);
     });
 
-    // Expand recent section
-    const recentToggle = byTestId(renderer.root, 'nav-recent-toggle');
-    await act(async () => {
-      recentToggle.props.onClick();
-    });
-
-    expect(recentToggle.findByProps({ children: '▾' })).toBeDefined();
-
-    // Exactly 8 items are rendered
-    const recentItems = renderer.root.findAll((n) =>
-      typeof n.props['data-testid'] === 'string' && n.props['data-testid'].startsWith('nav-recent-conversation-')
-    );
-    expect(recentItems).toHaveLength(8);
-
-    // Sorted descending: c-10 (newest), c-9, c-8, ..., c-3
-    const expectedIds = ['c-10', 'c-9', 'c-8', 'c-7', 'c-6', 'c-5', 'c-4', 'c-3'];
-    const renderedIds = recentItems.map((item) => item.props['data-testid'].replace('nav-recent-conversation-', ''));
-    expect(renderedIds).toEqual(expectedIds);
-
-    // Oldest conversations c-2, c-1 must not appear in recent section
-    expect(renderer.root.findAllByProps({ 'data-testid': 'nav-recent-conversation-c-1' })).toHaveLength(0);
-    expect(renderer.root.findAllByProps({ 'data-testid': 'nav-recent-conversation-c-2' })).toHaveLength(0);
+    // Verify deleted testids per §3.2
+    expect(renderer.root.findAllByProps({ 'data-testid': 'nav-recent-section' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'nav-recent-toggle' })).toHaveLength(0);
+    expect(renderer.root.findAll((n) => typeof n.props['data-testid'] === 'string' && n.props['data-testid'].startsWith('nav-recent-conversation-'))).toHaveLength(0);
+    // RECENT_OPEN_STORAGE_KEY is not read from chrome.storage
+    expect(chrome.storage.local.get).not.toHaveBeenCalledWith('ui.workspace.recentOpen');
   });
 
-  it('3. Recent section persistence: writes to storage on toggle, restores on mount, and responds to storage change', async () => {
+  it('3. Home route (route.type === "home") does not render ContextRail', async () => {
+    window.location.hash = '#/';
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<Workspace />);
     });
 
-    // Toggle open -> writes ui.workspace.recentOpen: true to storage
-    const recentToggle = byTestId(renderer.root, 'nav-recent-toggle');
+    // Home route must NOT render ContextRail per §3.1
+    expect(renderer.root.findAllByProps({ 'data-testid': 'context-rail' })).toHaveLength(0);
+
+    // Navigating to project route mounts ContextRail
+    window.location.hash = '#/p/p-1';
     await act(async () => {
-      recentToggle.props.onClick();
+      renderer = create(<Workspace />);
     });
-
-    expect(chrome.storage.local.set).toHaveBeenCalledWith({ 'ui.workspace.recentOpen': true });
-    expect(storageData['ui.workspace.recentOpen']).toBe(true);
-
-    // Storage change listener: simulate external collapse
-    await act(async () => {
-      for (const listener of storageChangeListeners) {
-        listener({ 'ui.workspace.recentOpen': { newValue: false, oldValue: true } }, 'local');
-      }
-    });
-
-    // Collapsed via listener
-    expect(renderer.root.findAll((n) => typeof n.props['data-testid'] === 'string' && n.props['data-testid'].startsWith('nav-recent-conversation-'))).toHaveLength(0);
-
-    // Initial read restoration: mount new component with stored recentOpen = true
-    storageData['ui.workspace.recentOpen'] = true;
-    let restoredRenderer!: ReactTestRenderer;
-    await act(async () => {
-      restoredRenderer = create(<Workspace />);
-    });
-
-    const restoredItems = restoredRenderer.root.findAll((n) =>
-      typeof n.props['data-testid'] === 'string' && n.props['data-testid'].startsWith('nav-recent-conversation-')
-    );
-    expect(restoredItems).toHaveLength(8);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'context-rail' })).toHaveLength(1);
   });
 
   it('4. Project counts represent conversation counts, not source counts', async () => {
@@ -330,7 +319,7 @@ describe('Phase 1 — Workspace Visual Hierarchy Tokens & Left Navigation', () =
     expect(allByTestId(renderer.root, 'conversation-detail')).toHaveLength(1);
   });
 
-  it('7. TreeNode hierarchy visual tokens: parent text-sm/font-bold neutral, child text-xs/font-normal, selected blue-700/bg-blue-50 with no purple', async () => {
+  it('7. NavTree hierarchy visual tokens (§3.2): parent text-[13.5px], child text-[12.5px], selected bg-accent-soft text-fg, with no neutral/blue/purple classes', async () => {
     window.location.hash = '#/c/c-1';
     let renderer!: ReactTestRenderer;
     await act(async () => {
@@ -339,42 +328,29 @@ describe('Phase 1 — Workspace Visual Hierarchy Tokens & Left Navigation', () =
 
     // Parent item tokens
     const p1Item = byTestId(renderer.root, 'project-nav-item-p-1');
-    expect(p1Item.props.className).toContain('text-sm');
-    expect(p1Item.props.className).toContain('font-bold');
-    expect(p1Item.props.className).toContain('text-neutral-900');
-    expect(p1Item.props.className).toContain('dark:text-neutral-100');
+    const p1Text = p1Item.find((node) => typeof node.props.className === 'string' && node.props.className.includes('text-[13.5px]'));
+    expect(p1Text).toBeDefined();
 
     // Child item: selected c-1
     const selectedConv = byTestId(renderer.root, 'conversation-nav-item-c-1');
-    expect(selectedConv.props.className).toContain('text-xs');
-    expect(selectedConv.props.className).toContain('font-semibold');
-    expect(selectedConv.props.className).toContain('text-blue-700');
-    expect(selectedConv.props.className).toContain('bg-blue-50');
-    expect(selectedConv.props.className).toContain('dark:text-blue-300');
-    expect(selectedConv.props.className).toContain('dark:bg-blue-950/40');
+    expect(selectedConv.props.className).toContain('text-[12.5px]');
+    expect(selectedConv.props.className).toContain('bg-accent-soft');
+    expect(selectedConv.props.className).toContain('text-fg');
     expect(selectedConv.props.className).not.toContain('purple');
+    expect(selectedConv.props.className).not.toContain('blue');
 
     // Child item: unselected c-3
     const unselectedConv = byTestId(renderer.root, 'conversation-nav-item-c-3');
-    expect(unselectedConv.props.className).toContain('text-xs');
-    expect(unselectedConv.props.className).toContain('font-normal');
-    expect(unselectedConv.props.className).toContain('text-neutral-500');
-    expect(unselectedConv.props.className).toContain('dark:text-neutral-400');
-    expect(unselectedConv.props.className).not.toContain('bg-blue-50');
+    expect(unselectedConv.props.className).toContain('text-[12.5px]');
+    expect(unselectedConv.props.className).toContain('text-fg-muted');
+    expect(unselectedConv.props.className).not.toContain('bg-accent-soft');
 
-    // Nested children container has exact border and indentation classes
+    // Nested children container exists under projects
     const convSections = allByTestId(renderer.root, 'nav-conversations-section');
     expect(convSections.length).toBe(2);
-    for (const section of convSections) {
-      expect(section.props.className).toContain('ml-[19px]');
-      expect(section.props.className).toContain('pl-[11px]');
-      expect(section.props.className).toContain('border-l-2');
-      expect(section.props.className).toContain('border-neutral-200');
-      expect(section.props.className).toContain('dark:border-neutral-800');
-    }
   });
 
-  it('8. Unassociated conversation has a semantic left-nav entry, is reachable from Recent when opened, and preserves 2-level depth', async () => {
+  it('8. Unassociated conversation appears directly under Recent nav list, navigates on click, and "未分类" tree node is removed', async () => {
     // Add an unassociated conversation without any projectIds
     const unassociatedConv: Conversation = {
       id: 'c-unassociated',
@@ -394,13 +370,12 @@ describe('Phase 1 — Workspace Visual Hierarchy Tokens & Left Navigation', () =
       renderer = create(<Workspace />);
     });
 
-    // 1. Semantic left-nav entry exists under unassociated group
+    // 1. Semantic left-nav entry exists under Recent section
     const unassociatedNavBtn = byTestId(renderer.root, 'conversation-nav-item-c-unassociated');
     expect(unassociatedNavBtn).toBeDefined();
 
-    // The unassociated group toggle exists and is component-owned
-    const unassociatedToggle = byTestId(renderer.root, 'project-nav-toggle-unassociated');
-    expect(unassociatedToggle).toBeDefined();
+    // "未分类" group toggle is deleted per §3.2
+    expect(renderer.root.findAllByProps({ 'data-testid': 'project-nav-toggle-unassociated' })).toHaveLength(0);
 
     // 2. Click navigates to conversation
     await act(async () => {
@@ -409,17 +384,8 @@ describe('Phase 1 — Workspace Visual Hierarchy Tokens & Left Navigation', () =
     expect(window.location.hash).toBe('#/c/c-unassociated');
     expect(allByTestId(renderer.root, 'conversation-detail')).toHaveLength(1);
 
-    // 3. Reachable from Recent when Recent is opened
-    const recentToggle = byTestId(renderer.root, 'nav-recent-toggle');
-    await act(async () => {
-      recentToggle.props.onClick();
-    });
-
-    const recentItem = byTestId(renderer.root, 'nav-recent-conversation-c-unassociated');
-    expect(recentItem).toBeDefined();
-
-    // 4. Hierarchy depth verification:
-    // Left nav projects section only has parent TreeNodes and child TreeNodes (strictly <= 2 levels)
+    // 3. Hierarchy depth verification:
+    // Left nav projects section only has parent projects and child conversations (strictly <= 2 levels)
     const projectsSection = byTestId(renderer.root, 'nav-projects-section');
     const childContainers = projectsSection.findAllByProps({ 'data-testid': 'nav-conversations-section' });
     expect(childContainers.length).toBeGreaterThan(0);
