@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>浅色 · 设置 · 外观</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
+<style>
+body { margin: 0; background: #f9f7f3; }
+.serif { font-family: 'Newsreader', Georgia, 'Songti SC', 'Source Han Serif SC', 'Noto Serif SC', STSong, SimSun, serif; }
+.sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.uiserif { font-family: 'Newsreader', Georgia, 'Songti SC', 'Source Han Serif SC', 'Noto Serif SC', STSong, SimSun, serif !important; letter-spacing: 0.02em; }
+a { color: #7a4f25; text-decoration: none; }
+.row { transition: background-color .15s ease; }
+.row:hover { background: rgba(160,112,63,0.05); }
+.btn2:hover { background: rgba(160,112,63,0.08); }
+.inp:focus { outline: none; border-color: rgba(160,112,63,0.6); box-shadow: 0 0 0 3px rgba(160,112,63,0.12); }
+input::placeholder { color: #6d6356; }
+</style>
+</helmet>
+
+<div class="sans" style="width: 1280px; height: 860px; box-sizing: border-box; display: flex; overflow: hidden; background: #f9f7f3; color: #3d362e;">
+
+  <nav aria-label="设置分类" style="width: 232px; flex-shrink: 0; background: #f0ede7; padding: 18px 12px; box-sizing: border-box;">
+    <div style="display: flex; align-items: center; gap: 8px; padding: 0 8px; color: #a0703f;">
+      <span aria-hidden="true" style="width: 7px; height: 7px; border: 1px solid #a0703f; transform: rotate(45deg);"></span>
+      <span class="serif" style="font-size: 11.5px; letter-spacing: 0.22em; text-transform: uppercase;">Ex Libris</span>
+      <span class="sans uiserif" style="font-size: 12px; color: #6a5f51;">设置</span>
+    </div>
+    
+    <div style="margin-top: 22px;">
+      <div class="sans" style="padding: 0 8px; font-size: 12px; color: #6a5f51;">模型与能力</div>
+      <div style="margin-top: 4px; display: flex; flex-direction: column; gap: 1px;">
+        <a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">模型提供商</a><a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">语音识别</a><a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">MCP 工具</a>
+      </div>
+    </div>
+    <div style="margin-top: 18px;">
+      <div class="sans" style="padding: 0 8px; font-size: 12px; color: #6a5f51;">字幕与知识</div>
+      <div style="margin-top: 4px; display: flex; flex-direction: column; gap: 1px;">
+        <a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">允许的网站</a><a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">字幕与翻译</a><a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">知识库检索</a>
+      </div>
+    </div>
+    <div style="margin-top: 18px;">
+      <div class="sans" style="padding: 0 8px; font-size: 12px; color: #6a5f51;">应用</div>
+      <div style="margin-top: 4px; display: flex; flex-direction: column; gap: 1px;">
+        <a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">快捷提示词</a><a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">会话与导出</a><a href="#" role="tab" aria-selected="true" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #2b2620; background: rgba(160,112,63,0.14); box-shadow: inset 2px 0 0 0 #a0703f;">外观</a><a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">本地数据</a>
+      </div>
+    </div>
+  </nav>
+  <main style="flex: 1; min-width: 0; overflow: hidden; padding: 36px 56px;">
+    <div style="max-width: 760px;">
+
+
+      <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 24px;">
+        <div style="min-width: 0;">
+          <span class="serif" style="font-size: 10px; letter-spacing: 0.22em; text-transform: uppercase; color: #6e5431;">Settings · 应用</span>
+          <h1 class="serif" style="margin: 10px 0 0 0; font-weight: 400; font-size: 26px; line-height: 1.3; color: #2b2620;">外观</h1>
+          <p class="sans" style="margin: 8px 0 0 0; max-width: 600px; font-size: 13px; line-height: 1.7; color: #6b6155;">藏书票皮肤的深浅。侧边栏、工作区和这一页会立刻跟着变，不用刷新。</p>
+        </div>
+        <div style="flex-shrink: 0; display: flex; align-items: center; gap: 12px; padding-top: 2px;">
+          <sc-if value="{{savedVisible}}" hint-placeholder-val="{{true}}">
+            <span role="status" class="sans" style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #546d3d;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>已保存</span>
+          </sc-if>
+          <button type="button" onClick="{{save}}" class="sans" style="height: 32px; padding: 0 16px; border: 0; border-radius: 4px; background: #a0703f; color: #f9f7f3; font-size: 13px; font-weight: 500; cursor: pointer;">保存设置</button>
+        </div>
+      </div>
+      <h2 class="sans" style="margin: 32px 0 14px 0; font-size: 12.5px; font-weight: 600; color: #6b6155;">界面主题</h2>
+      <div role="radiogroup" aria-label="界面主题" style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; max-width: 640px;">
+        <sc-for list="{{themes}}" as="t" hint-placeholder-count="3">
+          <button type="button" role="radio" aria-checked="{{t.on}}" onClick="{{t.pick}}" style="{{t.style}}">
+            <div style="height: 92px; display: flex; overflow: hidden; border-radius: 4px; border: 1px solid rgba(160,112,63,0.12);">
+              <sc-if value="{{t.showDark}}" hint-placeholder-val="{{true}}">
+              <div style="flex: 1; min-width: 0; height: 100%; background: #171615; padding: 10px 10px 0 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 6px;">
+                <span style="width: 22px; height: 2px; background: #c59b6d;"></span>
+                <span style="width: 80%; height: 4px; border-radius: 2px; background: #3a3631;"></span>
+                <span style="width: 60%; height: 4px; border-radius: 2px; background: #3a3631;"></span>
+                <span style="width: 70%; height: 4px; border-radius: 2px; background: #3a3631;"></span>
+              </div></sc-if>
+              <sc-if value="{{t.showLight}}" hint-placeholder-val="{{true}}">
+              <div style="flex: 1; min-width: 0; height: 100%; background: #faf8f4; padding: 10px 10px 0 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 6px;">
+                <span style="width: 22px; height: 2px; background: #a1713f;"></span>
+                <span style="width: 80%; height: 4px; border-radius: 2px; background: #d9d3c8;"></span>
+                <span style="width: 60%; height: 4px; border-radius: 2px; background: #d9d3c8;"></span>
+                <span style="width: 70%; height: 4px; border-radius: 2px; background: #d9d3c8;"></span>
+              </div></sc-if>
+            </div>
+            <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 10px;">
+              <span class="uiserif" style="font-size: 14px; color: #2b2620;">{{t.label}}</span>
+              <sc-if value="{{t.on}}" hint-placeholder-val="{{false}}"><span style="display: flex; color: #a0703f;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></sc-if>
+            </div>
+            <div class="sans" style="margin-top: 3px; font-size: 11.5px; color: #6a5f51; text-align: left;">{{t.hint}}</div>
+          </button>
+        </sc-for>
+      </div>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":860}}'>
+class Component extends DCLogic {
+
+  constructor(props) { super(props); this.state = { theme: 'system', saved: false }; }
+
+  sw(key) {
+    const on = Boolean(this.state[key]);
+    return {
+      On: on,
+      Toggle: () => this.setState({ [key]: !on }),
+      Track: 'position: relative; display: inline-block; width: 26px; height: 15px; border-radius: 3px; transition: background-color .2s ease; background: ' + (on ? 'rgba(160,112,63,0.5)' : 'rgba(160,112,63,0.14)') + ';',
+      Knob: 'position: absolute; top: 2px; width: 11px; height: 11px; border-radius: 2px; transition: left .2s ease; left: ' + (on ? '13px' : '2px') + '; background: ' + (on ? '#f9f7f3' : '#6b6155') + ';',
+    };
+  }
+  switches(keys) {
+    const out = {};
+    for (const k of keys) { const v = this.sw(k); for (const p in v) out[k + p] = v[p]; }
+    return out;
+  }
+  saveVals() {
+    return { savedVisible: Boolean(this.state.saved), save: () => this.setState({ saved: true }) };
+  }
+  renderVals() {
+    const themes = [
+      ['system', '跟随系统', '白天浅色，夜里深色', true, true],
+      ['light', '浅色', '暖白纸 · 墨色正文', false, true],
+      ['dark', '深色', '暖黑 · 铜色', true, false],
+    ].map(([id, label, hint, showDark, showLight]) => {
+      const on = this.state.theme === id;
+      return {
+        label, hint, on, showDark, showLight,
+        pick: () => this.setState({ theme: id }),
+        style: 'display: block; width: 100%; text-align: left; padding: 10px; border-radius: 6px; cursor: pointer; transition: border-color .15s ease, background-color .15s ease; ' +
+          (on ? 'border: 1px solid rgba(160,112,63,0.5); background: rgba(160,112,63,0.06);' : 'border: 1px solid rgba(160,112,63,0.12); background: transparent;'),
+      };
+    });
+    return Object.assign(this.saveVals(), { themes });
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>浅色 · 设置 · 本地数据</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
+<style>
+body { margin: 0; background: #f9f7f3; }
+.serif { font-family: 'Newsreader', Georgia, 'Songti SC', 'Source Han Serif SC', 'Noto Serif SC', STSong, SimSun, serif; }
+.sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.uiserif { font-family: 'Newsreader', Georgia, 'Songti SC', 'Source Han Serif SC', 'Noto Serif SC', STSong, SimSun, serif !important; letter-spacing: 0.02em; }
+a { color: #7a4f25; text-decoration: none; }
+.row { transition: background-color .15s ease; }
+.row:hover { background: rgba(160,112,63,0.05); }
+.btn2:hover { background: rgba(160,112,63,0.08); }
+.inp:focus { outline: none; border-color: rgba(160,112,63,0.6); box-shadow: 0 0 0 3px rgba(160,112,63,0.12); }
+input::placeholder { color: #6d6356; }
+</style>
+</helmet>
+
+<div class="sans" style="width: 1280px; height: 860px; box-sizing: border-box; display: flex; overflow: hidden; background: #f9f7f3; color: #3d362e;">
+
+  <nav aria-label="设置分类" style="width: 232px; flex-shrink: 0; background: #f0ede7; padding: 18px 12px; box-sizing: border-box;">
+    <div style="display: flex; align-items: center; gap: 8px; padding: 0 8px; color: #a0703f;">
+      <span aria-hidden="true" style="width: 7px; height: 7px; border: 1px solid #a0703f; transform: rotate(45deg);"></span>
+      <span class="serif" style="font-size: 11.5px; letter-spacing: 0.22em; text-transform: uppercase;">Ex Libris</span>
+      <span class="sans uiserif" style="font-size: 12px; color: #6a5f51;">设置</span>
+    </div>
+    
+    <div style="margin-top: 22px;">
+      <div class="sans" style="padding: 0 8px; font-size: 12px; color: #6a5f51;">模型与能力</div>
+      <div style="margin-top: 4px; display: flex; flex-direction: column; gap: 1px;">
+        <a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">模型提供商</a><a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">语音识别</a><a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">MCP 工具</a>
+      </div>
+    </div>
+    <div style="margin-top: 18px;">
+      <div class="sans" style="padding: 0 8px; font-size: 12px; color: #6a5f51;">字幕与知识</div>
+      <div style="margin-top: 4px; display: flex; flex-direction: column; gap: 1px;">
+        <a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">允许的网站</a><a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">字幕与翻译</a><a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">知识库检索</a>
+      </div>
+    </div>
+    <div style="margin-top: 18px;">
+      <div class="sans" style="padding: 0 8px; font-size: 12px; color: #6a5f51;">应用</div>
+      <div style="margin-top: 4px; display: flex; flex-direction: column; gap: 1px;">
+        <a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">快捷提示词</a><a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">会话与导出</a><a href="#" role="tab" aria-selected="false" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #3d362e;">外观</a><a href="#" role="tab" aria-selected="true" class="row uiserif" style="display: flex; align-items: center; height: 32px; padding: 0 10px; border-radius: 4px; font-size: 13.5px; color: #2b2620; background: rgba(160,112,63,0.14); box-shadow: inset 2px 0 0 0 #a0703f;">本地数据</a>
+      </div>
+    </div>
+  </nav>
+  <main style="flex: 1; min-width: 0; overflow: hidden; padding: 36px 56px;">
+    <div style="max-width: 760px;">
+
+
+      <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 24px;">
+        <div style="min-width: 0;">
+          <span class="serif" style="font-size: 10px; letter-spacing: 0.22em; text-transform: uppercase; color: #6e5431;">Settings · 应用</span>
+          <h1 class="serif" style="margin: 10px 0 0 0; font-weight: 400; font-size: 26px; line-height: 1.3; color: #2b2620;">本地数据</h1>
+          <p class="sans" style="margin: 8px 0 0 0; max-width: 600px; font-size: 13px; line-height: 1.7; color: #6b6155;">字幕、会话和知识库都只存在这台电脑的浏览器里。清理之前先看一眼占用。</p>
+        </div>
+        <div style="flex-shrink: 0; display: flex; align-items: center; gap: 12px; padding-top: 2px;">
+          <sc-if value="{{savedVisible}}" hint-placeholder-val="{{true}}">
+            <span role="status" class="sans" style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #546d3d;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>已保存</span>
+          </sc-if>
+          <button type="button" onClick="{{save}}" class="sans" style="height: 32px; padding: 0 16px; border: 0; border-radius: 4px; background: #a0703f; color: #f9f7f3; font-size: 13px; font-weight: 500; cursor: pointer;">保存设置</button>
+        </div>
+      </div>
+      <div style="margin-top: 32px; display: flex; align-items: baseline; justify-content: space-between;">
+        <h2 class="sans" style="margin: 0; font-size: 12.5px; font-weight: 600; color: #6b6155;">占用</h2>
+        <button type="button" class="sans" style="display: inline-flex; align-items: center; gap: 5px; border: 0; background: transparent; padding: 0; font-size: 12px; color: #7a4f25; cursor: pointer;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>刷新统计</button>
+      </div>
+      <div style="margin-top: 14px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px;">
+        
+          <div style="padding: 14px 16px; border-radius: 6px; background: #ffffff; border: 1px solid rgba(160,112,63,0.12);">
+            <div class="sans" style="font-size: 12px; color: #6a5f51;">已存视频字幕</div>
+            <div style="margin-top: 8px; display: flex; align-items: baseline; gap: 5px;">
+              <span class="mono" style="font-size: 22px; color: #2b2620;">37</span>
+              <span class="sans" style="font-size: 12px; color: #6a5f51;">个</span>
+            </div>
+          </div>
+        
+          <div style="padding: 14px 16px; border-radius: 6px; background: #ffffff; border: 1px solid rgba(160,112,63,0.12);">
+            <div class="sans" style="font-size: 12px; color: #6a5f51;">历史问答会话</div>
+            <div style="margin-top: 8px; display: flex; align-items: baseline; gap: 5px;">
+              <span class="mono" style="font-size: 22px; color: #2b2620;">13</span>
+              <span class="sans" style="font-size: 12px; color: #6a5f51;">段</span>
+            </div>
+          </div>
+        
+          <div style="padding: 14px 16px; border-radius: 6px; background: #ffffff; border: 1px solid rgba(160,112,63,0.12);">
+            <div class="sans" style="font-size: 12px; color: #6a5f51;">对话消息</div>
+            <div style="margin-top: 8px; display: flex; align-items: baseline; gap: 5px;">
+              <span class="mono" style="font-size: 22px; color: #2b2620;">248</span>
+              <span class="sans" style="font-size: 12px; color: #6a5f51;">条</span>
+            </div>
+          </div>
+        
+          <div style="padding: 14px 16px; border-radius: 6px; background: #ffffff; border: 1px solid rgba(160,112,63,0.12);">
+            <div class="sans" style="font-size: 12px; color: #6a5f51;">知识库视频</div>
+            <div style="margin-top: 8px; display: flex; align-items: baseline; gap: 5px;">
+              <span class="mono" style="font-size: 22px; color: #2b2620;">19</span>
+              <span class="sans" style="font-size: 12px; color: #6a5f51;">个 · 612 片</span>
+            </div>
+          </div>
+      </div>
+      <p class="sans" style="margin: 12px 0 0 0; font-size: 12px; color: #6a5f51;">估计占用 <span class="mono" style="color: #3d362e;">18.4 MB</span></p>
+      <h2 class="sans" style="margin: 36px 0 14px 0; font-size: 12.5px; font-weight: 600; color: #6b6155;">清理</h2>
+      <div style="display: flex; flex-direction: column; gap: 2px;">
+        
+        <div class="row" style="display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 14px; margin: 0 -14px; border-radius: 4px;">
+          <div style="min-width: 0;">
+            <div class="sans" style="font-size: 13px; color: #3d362e;">字幕缓存</div>
+            <div class="sans" style="margin-top: 3px; font-size: 11.5px; line-height: 1.6; color: #6a5f51;">已抓取的字幕会删除，下次打开视频时重新抓取。</div>
+          </div>
+          <div style="flex-shrink: 0;">
+            <sc-if value="{{trIdle}}" hint-placeholder-val="{{true}}">
+              <button type="button" onClick="{{trAsk}}" class="btn2 sans" style="height: 30px; padding: 0 12px; border-radius: 4px; background: transparent; font-size: 12.5px; cursor: pointer; border: 1px solid rgba(160,112,63,0.22); color: #3d362e;">清空字幕缓存</button>
+            </sc-if>
+            <sc-if value="{{trAsking}}" hint-placeholder-val="{{false}}">
+              <span class="sans" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: #a8452f;">
+                <span>不能撤销，确定吗？</span>
+                <button type="button" class="sans" style="height: 28px; padding: 0 10px; border: 1px solid rgba(168,69,47,0.4); background: rgba(168,69,47,0.1); border-radius: 4px; color: #a8452f; font-size: 12px; cursor: pointer;">确认清空</button>
+                <button type="button" onClick="{{trCancel}}" class="sans" style="height: 28px; padding: 0 8px; border: 0; background: transparent; color: #6b6155; font-size: 12px; cursor: pointer;">取消</button>
+              </span>
+            </sc-if>
+          </div>
+        </div>
+        
+        <div class="row" style="display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 14px; margin: 0 -14px; border-radius: 4px;">
+          <div style="min-width: 0;">
+            <div class="sans" style="font-size: 13px; color: #3d362e;">历史会话</div>
+            <div class="sans" style="margin-top: 3px; font-size: 11.5px; line-height: 1.6; color: #6a5f51;">侧边栏和工作区里的全部对话记录。项目和来源保留。</div>
+          </div>
+          <div style="flex-shrink: 0;">
+            <sc-if value="{{cvIdle}}" hint-placeholder-val="{{true}}">
+              <button type="button" onClick="{{cvAsk}}" class="btn2 sans" style="height: 30px; padding: 0 12px; border-radius: 4px; background: transparent; font-size: 12.5px; cursor: pointer; border: 1px solid rgba(160,112,63,0.22); color: #3d362e;">清空历史会话</button>
+            </sc-if>
+            <sc-if value="{{cvAsking}}" hint-placeholder-val="{{false}}">
+              <span class="sans" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: #a8452f;">
+                <span>不能撤销，确定吗？</span>
+                <button type="button" class="sans" style="height: 28px; padding: 0 10px; border: 1px solid rgba(168,69,47,0.4); background: rgba(168,69,47,0.1); border-radius: 4px; color: #a8452f; font-size: 12px; cursor: pointer;">确认清空</button>
+                <button type="button" onClick="{{cvCancel}}" class="sans" style="height: 28px; padding: 0 8px; border: 0; background: transparent; color: #6b6155; font-size: 12px; cursor: pointer;">取消</button>
+              </span>
+            </sc-if>
+          </div>
+        </div>
+        
+        <div class="row" style="display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 14px; margin: 0 -14px; border-radius: 4px;">
+          <div style="min-width: 0;">
+            <div class="sans" style="font-size: 13px; color: #3d362e;">个人知识库</div>
+            <div class="sans" style="margin-top: 3px; font-size: 11.5px; line-height: 1.6; color: #6a5f51;">删除所有来源的切片与向量索引，之后要重新建立索引。</div>
+          </div>
+          <div style="flex-shrink: 0;">
+            <sc-if value="{{kbIdle}}" hint-placeholder-val="{{true}}">
+              <button type="button" onClick="{{kbAsk}}" class="btn2 sans" style="height: 30px; padding: 0 12px; border-radius: 4px; background: transparent; font-size: 12.5px; cursor: pointer; border: 1px solid rgba(160,112,63,0.22); color: #3d362e;">清空个人知识库</button>
+            </sc-if>
+            <sc-if value="{{kbAsking}}" hint-placeholder-val="{{false}}">
+              <span class="sans" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: #a8452f;">
+                <span>不能撤销，确定吗？</span>
+                <button type="button" class="sans" style="height: 28px; padding: 0 10px; border: 1px solid rgba(168,69,47,0.4); background: rgba(168,69,47,0.1); border-radius: 4px; color: #a8452f; font-size: 12px; cursor: pointer;">确认清空</button>
+                <button type="button" onClick="{{kbCancel}}" class="sans" style="height: 28px; padding: 0 8px; border: 0; background: transparent; color: #6b6155; font-size: 12px; cursor: pointer;">取消</button>
+              </span>
+            </sc-if>
+          </div>
+        </div>
+        
+        <div class="row" style="display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 14px; margin: 0 -14px; border-radius: 4px;">
+          <div style="min-width: 0;">
+            <div class="sans" style="font-size: 13px; color: #a8452f;">全部本地数据</div>
+            <div class="sans" style="margin-top: 3px; font-size: 11.5px; line-height: 1.6; color: #6a5f51;">以上三项一起清空。设置、API 密钥和 MCP 配置不受影响。</div>
+          </div>
+          <div style="flex-shrink: 0;">
+            <sc-if value="{{allIdle}}" hint-placeholder-val="{{true}}">
+              <button type="button" onClick="{{allAsk}}" class="btn2 sans" style="height: 30px; padding: 0 12px; border-radius: 4px; background: transparent; font-size: 12.5px; cursor: pointer; border: 1px solid rgba(168,69,47,0.4); color: #a8452f;">清空全部本地数据</button>
+            </sc-if>
+            <sc-if value="{{allAsking}}" hint-placeholder-val="{{false}}">
+              <span class="sans" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: #a8452f;">
+                <span>不能撤销，确定吗？</span>
+                <button type="button" class="sans" style="height: 28px; padding: 0 10px; border: 1px solid rgba(168,69,47,0.4); background: rgba(168,69,47,0.1); border-radius: 4px; color: #a8452f; font-size: 12px; cursor: pointer;">确认清空</button>
+                <button type="button" onClick="{{allCancel}}" class="sans" style="height: 28px; padding: 0 8px; border: 0; background: transparent; color: #6b6155; font-size: 12px; cursor: pointer;">取消</button>
+              </span>
+            </sc-if>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":860}}'>
+class Component extends DCLogic {
+
+  constructor(props) { super(props); this.state = { asking: 'cv', saved: false }; }
+
+  sw(key) {
+    const on = Boolean(this.state[key]);
+    return {
+      On: on,
+      Toggle: () => this.setState({ [key]: !on }),
+      Track: 'position: relative; display: inline-block; width: 26px; height: 15px; border-radius: 3px; transition: background-color .2s ease; background: ' + (on ? 'rgba(160,112,63,0.5)' : 'rgba(160,112,63,0.14)') + ';',
+      Knob: 'position: absolute; top: 2px; width: 11px; height: 11px; border-radius: 2px; transition: left .2s ease; left: ' + (on ? '13px' : '2px') + '; background: ' + (on ? '#f9f7f3' : '#6b6155') + ';',
+    };
+  }
+  switches(keys) {
+    const out = {};
+    for (const k of keys) { const v = this.sw(k); for (const p in v) out[k + p] = v[p]; }
+    return out;
+  }
+  saveVals() {
+    return { savedVisible: Boolean(this.state.saved), save: () => this.setState({ saved: true }) };
+  }
+  renderVals() {
+    const out = this.saveVals();
+    for (const k of ['tr', 'cv', 'kb', 'all']) {
+      out[k + 'Idle'] = this.state.asking !== k;
+      out[k + 'Asking'] = this.state.asking === k;
+      out[k + 'Ask'] = () => this.setState({ asking: k });
+      out[k + 'Cancel'] = () => this.setState({ asking: null });
+    }
+    return out;
+  }
+}
+</script>
+</body>
+</html>
