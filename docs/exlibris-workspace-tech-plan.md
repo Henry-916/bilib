@@ -106,7 +106,9 @@ document.documentElement.classList.add('dark');
   左栏（书架）`#121110`，正文 `bg-panel`（`#161514`），右栏 `#1a1917`。
   书架色和右栏色是这次新增的两个装饰色，直接写在组件里，不进令牌表。
 - 不再有全宽顶栏。字标「◇ EX LIBRIS 工作区」放在左栏顶部；搜索框放在正文区顶部，最大宽 520px。
-  右侧一行 mono 小字统计（`N VOLUMES · N SOURCES · N CONVERSATIONS`）。
+  右侧一行 mono 小字统计：`N VOLUMES · N CONVERSATIONS`。
+  **标注稿里的 `N SOURCES` 不做**：没有全局来源数的消息，为一行装饰逐个项目去请求不值得，
+  而且同一个来源可能属于多个项目，直接相加会重复计数。
 - **字体**：衬线只用在字标、英文小标签（`CATALOGUE`、`SOURCES`、`ANNOTATION` 这类）、页面标题、
   对话正文（`ChatMessageBubble` 自带）、英文原句。**列表、说明、按钮、中文长文一律无衬线**，
   因为 Windows 上的中文衬线会落到宋体。
@@ -179,8 +181,13 @@ document.documentElement.classList.add('dark');
 - **三张统计卡改成一行文字**：
   「**9** 个来源 · **5** 个可检索 · **4** 个未就绪」。数字用 mono 15px；可检索用 `text-ok`，未就绪用 `text-warn`。
   三个数字所在的 span 分别沿用 `project-overview-stat-sources` / `-indexed` / `-pending`。
-  有失败的来源时再加一行：红点 +「「标题」建立失败」+ 铜色「重试」
-  （`project-overview-retry-{id}`，调用 `knowledge.retry`）。
+  有**建立失败**（`readiness === 'failed'`）的来源时再加一行：
+  - 只有 1 个：红点 +「「标题」建立失败」+ 铜色「重试」（`project-overview-retry-{id}`，调用 `knowledge.retry`）
+  - 有多个：红点 +「N 个来源建立失败，可在右侧来源列表逐个重试」，**不放按钮**。
+    概览页只做汇总，逐项操作留给右栏，不在这里再做一份列表。
+
+  只是「未建立」或「建立中」的来源不在这一行出现，它们只算进上面「未就绪」的数字里。
+  如果现有测试依赖「对第一个未就绪来源点重试」，按这条规则改写，并在报告里写明。
 - 小标签 `RECENT CONVERSATIONS` + 「N 段」；列表行（`project-overview-recent-{id}`）不加卡片边框，
   悬停时出浅底。行内是衬线 15px 标题、sans 12.5px 的首条消息摘要、右侧 mono 日期。
 - 底部是输入坞：和侧边栏的输入坞同样的外形（`surface` 底、`border-strong` 描边、7px 圆角、衬线 14.5px 文本），
@@ -239,7 +246,12 @@ document.documentElement.classList.add('dark');
 
 ### 3.8 右栏 · 读一个来源（画板 `WReading`）
 
-改动最大的一块。`ContextRail` 的「View B」重写，逻辑尽量复用现有的 `citedRanges` / `activeHitIndex` / `handleHitNav` / `cueRefs`。
+**正文区**：头部和会话页（§3.5）完全一样，包括重命名、导出、删除和只读的范围行。
+标注稿里的「切换会话 ▾」**不做**。想换会话，就在左栏点另一段会话，再从右栏打开来源；
+`readingConversationId` 本来就会记住最后打开的那段会话。项目下还没有会话时，沿用现有的
+`reading-start-chat-btn` 空态，换皮即可。
+
+**右栏**是改动最大的一块。`ContextRail` 的「View B」重写，逻辑尽量复用现有的 `citedRanges` / `activeHitIndex` / `handleHitNav` / `cueRefs`。
 
 1. **头部**：「‹ 来源列表」（`return-to-sources-btn`）+ 折叠按钮；衬线 16.5px 来源标题 + 「在原站打开」图标
    （`detail-open-in-site`，保留）；元信息行（`source-detail-meta`）是状态点 + 状态文字 + mono「时长 · N 行」。
