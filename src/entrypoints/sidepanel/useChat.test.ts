@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHAT_PORT, type ChatPortCommand, type ChatPortEvent, type ConversationMessage } from '@/core/messaging';
+import { buildAnchoredText, formatTimestamp, stripAnchorPrefix } from '@/core/transcript';
 import type { MessageReference } from '@/core/references';
 import { useChat } from './useChat';
 
@@ -323,6 +324,133 @@ describe('useChat Port reconnect and disconnect lifecycle', () => {
     const allSends = commandsOn(port, 'send');
     expect(allSends).toHaveLength(2);
     expect('tabId' in allSends[1]!).toBe(false);
+  });
+
+  it('prefixes command.text with playback anchor when atMs is a valid nonnegative number, but keeps user entry text unprefixed', async () => {
+    await render();
+    const port = ports[0]!;
+
+    const rawText = '这里的公式怎么推导？';
+    const atMs = 65_000;
+    const expectedCommandText = buildAnchoredText(rawText, atMs);
+    const expectedPrefix = buildAnchoredText('', atMs);
+
+    await act(async () => {
+      current!.send(1, rawText, undefined, atMs);
+    });
+
+    const sends = commandsOn(port, 'send');
+    expect(sends).toHaveLength(1);
+    const sent = sends[0]!;
+
+    // Posted command.text asserts:
+    expect(sent.text).toBe(expectedCommandText);
+    expect(sent.text.startsWith(expectedPrefix)).toBe(true);
+    expect(sent.text).toContain(rawText);
+    expect(stripAnchorPrefix(sent.text)).toBe(rawText);
+
+    // current.entries user entry asserts:
+    const userEntry = current!.entries[0]!;
+    expect(userEntry.role).toBe('user');
+    expect(userEntry.text).toBe(rawText);
+    expect(stripAnchorPrefix(userEntry.text)).toBe(userEntry.text);
+    expect(userEntry.text).not.toContain(expectedPrefix);
+  });
+
+  it('formats anchor correctly at 0ms playback position', async () => {
+    await render();
+    const port = ports[0]!;
+
+    const rawText = '开篇讲了什么？';
+    const atMs = 0;
+    expect(formatTimestamp(0)).toBe('00:00');
+    const expectedCommandText = buildAnchoredText(rawText, atMs);
+
+    await act(async () => {
+      current!.send(1, rawText, undefined, atMs);
+    });
+
+    const sends = commandsOn(port, 'send');
+    expect(sends).toHaveLength(1);
+    expect(sends[0]!.text).toBe(expectedCommandText);
+    expect(stripAnchorPrefix(sends[0]!.text)).toBe(rawText);
+    expect(current!.entries[0]!.text).toBe(rawText);
+    expect(stripAnchorPrefix(current!.entries[0]!.text)).toBe(rawText);
+  });
+
+  it('leaves command.text unprefixed when unanchored (no atMs or undefined)', async () => {
+    await render();
+    const port = ports[0]!;
+
+    const rawText1 = '普通提问无锚点';
+    await act(async () => {
+      current!.send(1, rawText1);
+    });
+
+    const rawText2 = '明确传入 undefined 锚点';
+    await act(async () => {
+      current!.send(1, rawText2, undefined, undefined);
+    });
+
+    const sends = commandsOn(port, 'send');
+    expect(sends).toHaveLength(2);
+    expect(sends[0]!.text).toBe(rawText1);
+    expect(stripAnchorPrefix(sends[0]!.text)).toBe(rawText1);
+    expect(sends[1]!.text).toBe(rawText2);
+    expect(stripAnchorPrefix(sends[1]!.text)).toBe(rawText2);
+
+    expect(current!.entries[0]!.text).toBe(rawText1);
+    expect(current!.entries[2]!.text).toBe(rawText2);
+  });
+
+  it('leaves command.text unprefixed when atMs is invalid (negative, NaN, Infinity)', async () => {
+    await render();
+    const port = ports[0]!;
+
+    const invalidValues = [-1, -5000, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+
+    for (let i = 0; i < invalidValues.length; i++) {
+      const invalidAtMs = invalidValues[i]!;
+      const text = `无效锚点测试 ${i}`;
+      await act(async () => {
+        current!.send(1, text, undefined, invalidAtMs);
+      });
+
+      const sends = commandsOn(port, 'send');
+      const sent = sends[i]!;
+      expect(sent.text).toBe(text);
+      expect(stripAnchorPrefix(sent.text)).toBe(text);
+
+      // User entry text in entries should also match raw text exactly
+      const userEntryIndex = i * 2;
+      expect(current!.entries[userEntryIndex]!.text).toBe(text);
+      expect(stripAnchorPrefix(current!.entries[userEntryIndex]!.text)).toBe(text);
+    }
+  });
+
+  it('preserves attachments and tabId when sending an anchored prompt', async () => {
+    await render('session-1', 42);
+    const port = ports[0]!;
+
+    const attachments = [{ type: 'image' as const, dataUrl: 'data:image/png;base64,...' }];
+    const rawText = '看这张图和当前时间点';
+    const atMs = 125_000; // 02:05
+
+    await act(async () => {
+      current!.send(42, rawText, attachments, atMs);
+    });
+
+    const sends = commandsOn(port, 'send');
+    expect(sends).toHaveLength(1);
+    const sent = sends[0]!;
+    expect(sent.tabId).toBe(42);
+    expect(sent.sessionId).toBe('session-1');
+    expect(sent.attachments).toEqual(attachments);
+    expect(sent.text).toBe(buildAnchoredText(rawText, atMs));
+    expect(stripAnchorPrefix(sent.text)).toBe(rawText);
+
+    expect(current!.entries[0]!.text).toBe(rawText);
+    expect(current!.entries[0]!.attachments).toEqual(attachments);
   });
 
   it('reconnects a tab-less session and attaches before send on the new port', async () => {

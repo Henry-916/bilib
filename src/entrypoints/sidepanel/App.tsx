@@ -542,9 +542,11 @@ export function App() {
   }, [conversationProjectIds, hasScopeProjectIds, projects.projects]);
 
   const sendChat = useCallback(
-    (text: string, attachments?: ChatAttachment[]) => {
+    (text: string, attachments?: ChatAttachment[], atMs?: number) => {
       if (hasVideo && tabId != null) {
-        void queueChatAction((currentChat) => currentChat.send(tabId, text, attachments));
+        void queueChatAction((currentChat) =>
+          currentChat.send(tabId, text, attachments, atMs),
+        );
       } else if (
         saveHistoryRef.current === true &&
         conversations.activeConversation &&
@@ -1350,6 +1352,7 @@ export function App() {
             currentCues={state.transcript?.cues ?? asr.cues}
             sourceLang={state.transcript?.lang}
             targetLang={subtitleSettings.targetLang}
+            currentMs={state.currentMs}
           />
         </div>
       ) : state.transcript || asr.cues.length > 0 ? (
@@ -1446,6 +1449,7 @@ function ChatPane({
   currentCues,
   sourceLang,
   targetLang,
+  currentMs,
 }: {
   chat: ReturnType<typeof useChat>;
   tabId: number | null;
@@ -1458,7 +1462,7 @@ function ChatPane({
   loadingTranscript?: boolean;
   onFetchTranscript?: () => void;
   quickPrompts: PromptPreset[];
-  onSend: (text: string, attachments?: ChatAttachment[]) => void;
+  onSend: (text: string, attachments?: ChatAttachment[], atMs?: number) => void;
   onSummarize: () => void;
   /** A message that never reached a chat turn, so `chat.error` cannot carry it. */
   queueError: string | null;
@@ -1467,6 +1471,7 @@ function ChatPane({
   currentCues?: Cue[];
   sourceLang?: string;
   targetLang?: string;
+  currentMs?: number;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const enabledPrompts = useMemo(
@@ -1610,6 +1615,7 @@ function ChatPane({
         quickPrompts={enabledPrompts}
         onSend={onSend}
         onSummarize={onSummarize}
+        currentMs={currentMs}
       />
     </div>
   );
@@ -1633,20 +1639,21 @@ function runPrompt(
   hasVideo: boolean,
   tabId: number | null,
   prompt: PromptPreset,
-  onSend: (text: string, attachments?: ChatAttachment[]) => void,
+  onSend: (text: string, attachments?: ChatAttachment[], atMs?: number) => void,
   onSummarize: () => void,
   isProjectScoped: boolean,
+  atMs?: number,
 ) {
   if (prompt.id === 'preset-summary') {
     if (hasVideo && tabId != null) onSummarize();
     return;
   }
   if (prompt.scope === 'video' || prompt.scope === 'selection') {
-    if (hasVideo && tabId != null) onSend(prompt.prompt);
+    if (hasVideo && tabId != null) onSend(prompt.prompt, undefined, atMs);
     return;
   }
   if ((hasVideo && tabId != null) || isProjectScoped) {
-    onSend(prompt.prompt);
+    onSend(prompt.prompt, undefined, hasVideo ? atMs : undefined);
   }
 }
 
@@ -1658,19 +1665,27 @@ function ChatInput({
   quickPrompts,
   onSend,
   onSummarize,
+  currentMs,
 }: {
   chat: ReturnType<typeof useChat>;
   tabId: number | null;
   hasVideo: boolean;
   isProjectScoped: boolean;
   quickPrompts: PromptPreset[];
-  onSend: (text: string, attachments?: ChatAttachment[]) => void;
+  onSend: (text: string, attachments?: ChatAttachment[], atMs?: number) => void;
   onSummarize: () => void;
+  currentMs?: number;
 }) {
   const [draft, setDraft] = useState('');
   const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [captureError, setCaptureError] = useState<string | null>(null);
+  const [anchorOn, setAnchorOn] = useState(true);
+
+  const canShowAnchor =
+    hasVideo && typeof currentMs === 'number' && Number.isFinite(currentMs) && currentMs >= 0;
+
+  const effectiveAtMs = canShowAnchor && anchorOn ? currentMs : undefined;
 
   const captureFrame = async () => {
     if (!hasVideo || tabId == null || capturing) return;
@@ -1707,9 +1722,14 @@ function ChatInput({
   const submit = () => {
     const text = draft.trim();
     if (chat.streaming) return;
+
     if (hasVideo && tabId != null) {
       if (!text && !attachment) return;
-      onSend(text || '请根据画面内容进行分析。', attachment ? [attachment] : undefined);
+      onSend(
+        text || '请根据画面内容进行分析。',
+        attachment ? [attachment] : undefined,
+        effectiveAtMs,
+      );
       setDraft('');
       setAttachment(null);
     } else if (isProjectScoped && text) {
@@ -1725,36 +1745,42 @@ function ChatInput({
       ? draft.trim().length > 0 || attachment != null
       : isProjectScoped && draft.trim().length > 0 && attachment == null);
 
-  // A floating dock: the card carries the edge, so the pane above needs no
-  // divider and the conversation reads as scrolling underneath it.
+  const placeholderText = hasVideo
+    ? canShowAnchor && anchorOn
+      ? '就此印记展开探讨…'
+      : '就整片展开探讨…'
+    : isProjectScoped
+      ? '向项目知识提问…'
+      : '先打开一个视频，再回来问我';
+
   return (
-    <div className="space-y-2 px-3 pb-3 pt-1">
+    <div className="space-y-2.5 px-4 pb-4 pt-1">
       {quickPrompts.length > 0 && !chat.streaming && (
-        <div className="no-scrollbar -mx-0.5 flex items-center gap-1.5 overflow-x-auto px-0.5 pb-0.5">
+        <div className="grid grid-cols-2 gap-2">
           {quickPrompts.map((prompt) => (
             <button
               type="button"
               key={prompt.id}
-              className="shrink-0 whitespace-nowrap rounded-full border border-subtle bg-panel px-2.5 py-1 text-[12px] font-medium text-fg-body shadow-pill transition hover:border-accent-soft hover:text-accent-text disabled:opacity-40"
+              className="truncate rounded-[6px] border border-[rgba(196,154,108,0.16)] bg-surface py-2.5 text-center font-serif text-[13.5px] text-fg-body transition hover:border-[rgba(196,154,108,0.4)] disabled:opacity-40"
               disabled={isPromptDisabled(prompt, hasVideo, tabId, isProjectScoped)}
-              onClick={() => runPrompt(chat, hasVideo, tabId, prompt, onSend, onSummarize, isProjectScoped)}
+              onClick={() => runPrompt(chat, hasVideo, tabId, prompt, onSend, onSummarize, isProjectScoped, effectiveAtMs)}
             >
               {prompt.name}
             </button>
           ))}
         </div>
       )}
-      <div className="relative rounded-2xl border border-subtle bg-panel p-2.5 shadow-dock transition-all focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft">
+      <div className="dock relative rounded-[7px] border border-strong bg-surface p-[5px_6px_6px] transition-all focus-within:border-accent">
         {captureError && (
           <div
             role="alert"
-            className="mb-1.5 flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-meta text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+            className="mb-1.5 flex items-start gap-1.5 rounded-[6px] bg-amber-500/15 px-2 py-1 text-meta text-amber-200"
           >
             <span className="min-w-0 flex-1 break-words">{captureError}</span>
             <button
               type="button"
               onClick={() => setCaptureError(null)}
-              className="shrink-0 text-amber-500"
+              className="shrink-0 text-amber-400"
               aria-label="关闭提示"
             >
               ×
@@ -1778,18 +1804,14 @@ function ChatInput({
             </button>
           </div>
         )}
+        <label className="sr-only" htmlFor="chat-input-textarea">提问</label>
         <textarea
-          className="w-full resize-none bg-transparent pr-1 text-body text-fg outline-none placeholder:text-fg-subtle disabled:cursor-not-allowed disabled:opacity-50"
+          id="chat-input-textarea"
+          className="w-full resize-none border-0 bg-transparent p-[8px_9px_6px] font-serif text-[14.5px] leading-[1.6] text-fg outline-none placeholder:text-fg-subtle disabled:cursor-not-allowed disabled:text-[#5a5249]"
           rows={2}
           value={draft}
           disabled={!hasVideo && !isProjectScoped}
-          placeholder={
-            hasVideo
-              ? '问点关于这个视频的，或截屏提问…'
-              : isProjectScoped
-                ? '向项目知识提问…'
-                : '先打开一个视频，再回来问我'
-          }
+          placeholder={placeholderText}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.shiftKey) {
@@ -1798,25 +1820,58 @@ function ChatInput({
             }
           }}
         />
-        <div className="mt-1 flex items-center justify-between border-t border-subtle pt-1.5">
-          <div className="flex items-center gap-2">
+        <div className="flex items-center justify-between gap-2 px-[1px]">
+          <div className="flex min-w-0 items-center gap-1">
             <button
               type="button"
               onClick={() => void captureFrame()}
               disabled={!hasVideo || tabId == null || capturing}
               aria-label="截图提问"
-              className="inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[12px] font-medium text-accent-text transition-colors hover:bg-accent-soft disabled:text-fg-subtle disabled:opacity-60 disabled:hover:bg-transparent"
+              className="flex h-[30px] w-[30px] items-center justify-center rounded-[15px] border-0 bg-transparent text-fg-muted transition hover:bg-accent-soft hover:text-fg disabled:cursor-not-allowed disabled:text-[#5a5249] disabled:hover:bg-transparent"
               title="截取当前播放的视频帧画面"
             >
-              <CameraIcon className={`h-3.5 w-3.5 ${capturing ? 'animate-pulse' : ''}`} />
-              <span>{capturing ? '截图中…' : '截图提问'}</span>
+              <CameraIcon className={`h-4 w-4 ${capturing ? 'animate-pulse' : ''}`} />
             </button>
-            <span className="text-[11.5px] text-fg-subtle">Enter 发送</span>
+
+            {canShowAnchor && (
+              anchorOn ? (
+                <span
+                  data-testid="chat-time-anchor"
+                  className="chip-in inline-flex h-[23px] items-center gap-1 rounded-[4px] bg-accent-soft-hover pl-2 pr-[3px] font-mono text-[10.5px] text-accent-text"
+                >
+                  <span>✦ {formatTimestamp(currentMs!)}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAnchorOn(false)}
+                    data-testid="chat-time-anchor-clear"
+                    aria-label="移除时间点，改为提问整片"
+                    title="移除时间点，改为提问整片"
+                    className="flex h-[17px] w-[17px] cursor-pointer items-center justify-center rounded-[3px] border-0 bg-transparent text-[rgba(211,169,120,0.6)] hover:text-accent-text"
+                  >
+                    <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round">
+                      <path d="M5 5l14 14M19 5L5 19" />
+                    </svg>
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setAnchorOn(true)}
+                  data-testid="chat-time-anchor-restore"
+                  title="把当前播放时间点带上"
+                  aria-label="把当前播放时间点带上"
+                  className="chip-in inline-flex h-[23px] cursor-pointer items-center rounded-[4px] border border-[rgba(196,154,108,0.18)] bg-transparent px-2 font-mono text-[10.5px] text-fg-muted hover:text-fg"
+                >
+                  ＋ {formatTimestamp(currentMs!)}
+                </button>
+              )
+            )}
           </div>
+
           {chat.streaming ? (
             <button
               type="button"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-fg text-panel shadow-pill transition hover:opacity-90 motion-safe:active:scale-95"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] bg-fg text-panel transition hover:opacity-90 motion-safe:active:scale-95"
               onClick={chat.abort}
               aria-label="停止"
               title="停止"
@@ -1826,17 +1881,17 @@ function ChatInput({
           ) : (
             <button
               type="button"
-              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl transition-all motion-safe:active:scale-95 ${
+              className={`flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[4px] border-0 transition-colors ${
                 canSubmit
-                  ? 'bg-accent text-accent-fg shadow-pill hover:bg-accent-hover'
-                  : 'cursor-not-allowed bg-surface-strong text-fg-subtle'
+                  ? 'bg-accent text-accent-fg hover:bg-accent-hover'
+                  : 'cursor-not-allowed bg-accent-soft-hover text-fg-muted'
               }`}
               onClick={submit}
               disabled={!canSubmit}
               aria-label="发送"
               title="发送"
             >
-              <SendIcon className="h-3 w-3" />
+              <SendIcon className="h-3.5 w-3.5" />
             </button>
           )}
         </div>

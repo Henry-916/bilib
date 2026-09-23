@@ -483,7 +483,7 @@ describe('App conversation-scope integration in sidepanel', () => {
       .filter((msg) => msg?.type === 'send');
     expect(sendCalls.length).toBeGreaterThan(0);
     expect(sendCalls[0]!.sessionId).toBe('conv-main');
-    expect(sendCalls[0]!.text).toBe('关于项目范围的深度问题');
+    expect(sendCalls[0]!.text).toContain('关于项目范围的深度问题');
     expect(sendCalls[0]!.tabId).toBe(1);
   });
 

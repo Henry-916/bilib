@@ -88,6 +88,7 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
   let send: ReturnType<typeof vi.fn>;
   let currentVideo: VideoInfo | null = mockVideo;
   let currentTranscript: Transcript | null = null;
+  let currentMsValue: number = 0;
   let currentLoading = false;
   let currentFailure: FetchFailure | null = null;
   let settings: Settings;
@@ -101,6 +102,7 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     vi.resetModules();
     currentVideo = mockVideo;
     currentTranscript = null;
+    currentMsValue = 0;
     currentLoading = false;
     currentFailure = null;
     memberships = new Set<string>();
@@ -138,7 +140,16 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
       subtitle: { bilingual: false, targetLang: 'zh-CN', fontSize: 'sm' },
       export: { defaultFormat: 'markdown', includeTimestamps: true },
       knowledgeBase: { autoIndex: false },
-      quickPrompts: [],
+      quickPrompts: [
+        {
+          id: 'quick-view',
+          name: '核心观点',
+          prompt: '提炼核心观点',
+          scope: 'video',
+          enabled: true,
+          order: 0,
+        },
+      ],
     };
 
     send = vi.fn(async (message: { type: string; [key: string]: unknown }) => {
@@ -226,7 +237,7 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
         state: {
           video: currentVideo,
           transcript: currentTranscript,
-          currentMs: 0,
+          currentMs: currentMsValue,
         },
         loading: currentLoading,
         failure: currentFailure,
@@ -628,5 +639,162 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     const timeChips = renderer.root.findAllByProps({ 'data-testid': 'reference-time-chip' });
     expect(timeChips.length).toBeGreaterThanOrEqual(1);
     expect(timeChips[0]!.props.className).toContain('focus-visible:ring-1');
+  });
+
+  it('验收 8 (组 4): 时间锚点状态机、切换占位符、无边框输入坞及 atMs 透传', async () => {
+    let entriesList: Array<{ role: 'user' | 'assistant'; text: string }> = [];
+    currentTranscript = mockTranscript;
+    const sendSpy = vi.fn((_tabId, text) => {
+      entriesList.push({ role: 'user', text });
+    });
+    customChatHook = () => ({
+      entries: entriesList,
+      streaming: false,
+      ready: true,
+      restoring: false,
+      error: null,
+      restorationError: null,
+      send: sendSpy,
+      summarize: vi.fn(),
+      abort: vi.fn(),
+      reload: vi.fn(),
+      answerConfirm: vi.fn(),
+    });
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+      await Promise.resolve();
+    });
+
+    const chatTab = renderer.root
+      .findAllByProps({ role: 'tab' })
+      .find((b) => b.props['aria-label'] === '对话');
+    await act(async () => {
+      chatTab?.props.onClick();
+    });
+
+    // 1. Visual dock classes: no border-t inside dock, 2-column grid quick prompts, 28x28 send button
+    const textarea = renderer.root.findByType('textarea');
+    expect(textarea.props.className).toContain('font-serif');
+    expect(textarea.props.className).toContain('text-[14.5px]');
+
+    const dock = renderer.root.findAllByType('div').find(
+      (d) => typeof d.props.className === 'string' && d.props.className.includes('bg-surface') && d.props.className.includes('border-strong'),
+    );
+    expect(dock).toBeDefined();
+    expect(dock!.props.className).toContain('rounded-[7px]');
+    expect(dock!.props.className).not.toContain('border-t');
+
+    // 2. Default anchor exists with formatTimestamp(0) = '00:00'
+    const anchorChip = renderer.root.findByProps({ 'data-testid': 'chat-time-anchor' });
+    expect(anchorChip).toBeDefined();
+    expect(getNodeText(anchorChip)).toContain('✦ 00:00');
+    expect(textarea.props.placeholder).toBe('就此印记展开探讨…');
+
+    // Send button starts disabled/empty with bg-accent-soft-hover text-fg-muted
+    const sendBtn = renderer.root.findByProps({ 'aria-label': '发送' });
+    expect(sendBtn.props.disabled).toBe(true);
+    expect(sendBtn.props.className).toContain('bg-accent-soft-hover');
+    expect(sendBtn.props.className).toContain('text-fg-muted');
+
+    // Type text: send button turns ready (bg-accent text-accent-fg)
+    act(() => {
+      textarea.props.onChange({ target: { value: '带锚点提问' } });
+    });
+    const readySendBtn = renderer.root.findByProps({ 'aria-label': '发送' });
+    expect(readySendBtn.props.disabled).toBe(false);
+    expect(readySendBtn.props.className).toContain('bg-accent');
+    expect(readySendBtn.props.className).toContain('text-accent-fg');
+
+    // Click clear button: anchor toggles off, placeholder changes, restore button appears
+    const clearBtn = renderer.root.findByProps({ 'data-testid': 'chat-time-anchor-clear' });
+    expect(clearBtn.props['aria-label']).toBe('移除时间点，改为提问整片');
+    act(() => {
+      clearBtn.props.onClick();
+    });
+
+    expect(renderer.root.findAllByProps({ 'data-testid': 'chat-time-anchor' })).toHaveLength(0);
+    const restoreBtn = renderer.root.findByProps({ 'data-testid': 'chat-time-anchor-restore' });
+    expect(restoreBtn).toBeDefined();
+    expect(restoreBtn.props.title).toBe('把当前播放时间点带上');
+    expect(getNodeText(restoreBtn)).toContain('＋ 00:00');
+
+    const updatedTextarea = renderer.root.findByType('textarea');
+    expect(updatedTextarea.props.placeholder).toBe('就整片展开探讨…');
+
+    // Submit with anchor off: onSend called without atMs
+    await act(async () => {
+      readySendBtn.props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(sendSpy).toHaveBeenCalledWith(1, '带锚点提问', undefined, undefined);
+
+    // Restore anchor
+    act(() => {
+      restoreBtn.props.onClick();
+    });
+    expect(renderer.root.findByProps({ 'data-testid': 'chat-time-anchor' })).toBeDefined();
+
+    // Type and submit with anchor on: onSend called with atMs = 0
+    act(() => {
+      renderer.root.findByType('textarea').props.onChange({ target: { value: '第二次提问' } });
+    });
+    const readySendBtn2 = renderer.root.findByProps({ 'aria-label': '发送' });
+    await act(async () => {
+      readySendBtn2.props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(sendSpy).toHaveBeenLastCalledWith(1, '第二次提问', undefined, 0);
+
+    // 3. Quick prompts pass atMs when anchor is on, and undefined when anchor is off
+    const quickPrompt = renderer.root.findAllByType('button').find((b) => b.props.children === '核心观点');
+    expect(quickPrompt).toBeDefined();
+
+    // With anchor on (currentMs = 0):
+    await act(async () => {
+      quickPrompt!.props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(sendSpy).toHaveBeenLastCalledWith(1, '提炼核心观点', undefined, 0);
+
+    // Toggle anchor off:
+    act(() => {
+      renderer.root.findByProps({ 'data-testid': 'chat-time-anchor-clear' }).props.onClick();
+    });
+    await act(async () => {
+      quickPrompt!.props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(sendSpy).toHaveBeenLastCalledWith(1, '提炼核心观点', undefined, undefined);
+
+    // 4. Invalid/unavailable time hides anchor chip and falls back to whole-video placeholder
+    currentMsValue = -1;
+    let invalidTimeRenderer!: ReactTestRenderer;
+    await act(async () => {
+      invalidTimeRenderer = create(<App />);
+      renderers.push(invalidTimeRenderer);
+      await Promise.resolve();
+    });
+    expect(invalidTimeRenderer.root.findAllByProps({ 'data-testid': 'chat-time-anchor' })).toHaveLength(0);
+    expect(invalidTimeRenderer.root.findAllByProps({ 'data-testid': 'chat-time-anchor-restore' })).toHaveLength(0);
+    const invalidTimeTextarea = invalidTimeRenderer.root.findByType('textarea');
+    expect(invalidTimeTextarea.props.placeholder).toBe('就整片展开探讨…');
+
+    // 5. No video hides anchor chip entirely and shows no-video placeholder
+    currentVideo = null;
+    currentMsValue = 0;
+    conversationsList = [];
+    let noVideoRenderer!: ReactTestRenderer;
+    await act(async () => {
+      noVideoRenderer = create(<App />);
+      renderers.push(noVideoRenderer);
+      await Promise.resolve();
+    });
+    expect(noVideoRenderer.root.findAllByProps({ 'data-testid': 'chat-time-anchor' })).toHaveLength(0);
+    expect(noVideoRenderer.root.findAllByProps({ 'data-testid': 'chat-time-anchor-restore' })).toHaveLength(0);
+    const noVideoTextarea = noVideoRenderer.root.findByType('textarea');
+    expect(noVideoTextarea.props.placeholder).toBe('先打开一个视频，再回来问我');
   });
 });

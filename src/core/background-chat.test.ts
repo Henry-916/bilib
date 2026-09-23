@@ -4,6 +4,7 @@ import { dbClear, STORES } from '@/core/db';
 import type { ChatMessage } from '@/llm/openai-compat';
 import type { RunTurnResult } from '@/llm/agent';
 import type { MessageReference } from '@/core/references';
+import { buildAnchoredText, stripAnchorPrefix } from '@/core/transcript';
 
 const getSettings = vi.fn();
 const loadTranscript = vi.fn(async () => null);
@@ -415,6 +416,46 @@ describe('background chat port', () => {
     await vi.waitFor(() => expect(updateConversationTitleIfDefault).toHaveBeenCalledOnce());
     expect(updateConversationTitleIfDefault).toHaveBeenCalledWith('session-1', 'model generated title');
     expect(updateConversation).not.toHaveBeenCalled();
+  });
+
+  it('preserves anchor prefix for model history while stripping it from persistence and auto-title on anchored send', async () => {
+    getSettings.mockResolvedValue(settings(true, true));
+    updateConversationTitleIfDefault.mockResolvedValue(null);
+    const chat = connectChatPort();
+
+    const rawQuestion = '请问这个推导过程是什么？';
+    const atMs = 65_000;
+    const anchoredText = buildAnchoredText(rawQuestion, atMs);
+
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', text: anchoredText });
+
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(updateConversationTitleIfDefault).toHaveBeenCalledOnce());
+
+    // 1. Persisted user payload content has no prefix
+    const userPersisted = persistedMessages().find((message) => message.role === 'user');
+    expect(userPersisted).toBeDefined();
+    expect(userPersisted!.content).toBe(rawQuestion);
+    expect(stripAnchorPrefix(userPersisted!.content)).toBe(userPersisted!.content);
+    expect(userPersisted!.content).not.toContain('［当前播放位置');
+
+    // 2. Auto-title has no prefix
+    expect(updateConversationTitleIfDefault).toHaveBeenCalledWith('session-1', rawQuestion.slice(0, 24));
+
+    // 3. Model history contains the prefix
+    const runTurnCalls = runTurn.mock.calls as unknown as Array<[ChatMessage[], string, unknown]>;
+    expect(runTurnCalls[0]![1]).toBe(anchoredText);
+    expect(runTurnCalls[0]![1]).toContain('［当前播放位置');
+
+    // Follow-up turn verifies the session history retained the anchored text
+    chat.send({ type: 'send', tabId: 1, sessionId: 'session-1', text: '下一步呢？' });
+    await waitForRunTurnCount(2);
+
+    const secondTurnHistory = modelHistorySnapshots[modelHistorySnapshots.length - 1]!;
+    const firstUserEntryInHistory = secondTurnHistory.find((msg) => msg.role === 'user');
+    expect(firstUserEntryInHistory).toBeDefined();
+    expect(firstUserEntryInHistory!.content).toBe(anchoredText);
+    expect(firstUserEntryInHistory!.content).toContain('［当前播放位置');
   });
 
   it('persists tool-round exhaustion as failed and does not auto-title it', async () => {

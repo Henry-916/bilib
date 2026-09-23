@@ -824,7 +824,7 @@ describe('App executable chat message flow', () => {
     expect(sentPrompt.tabId).toBeUndefined();
 
     // Capture-frame button is disabled without tab
-    const captureBtn = renderer.root.findAllByType('button').find((b) => b.props.title === '截取当前播放的视频帧画面');
+    const captureBtn = renderer.root.findAllByType('button').find((b) => b.props['aria-label'] === '截图提问');
     expect(captureBtn).toBeDefined();
     expect(captureBtn?.props.disabled).toBe(true);
   });
@@ -879,7 +879,7 @@ describe('App executable chat message flow', () => {
     expect(videoPromptBtn).toBeDefined();
     expect(videoPromptBtn?.props.disabled).toBe(true);
 
-    const captureBtn = renderer.root.findAllByType('button').find((b) => b.props.title === '截取当前播放的视频帧画面');
+    const captureBtn = renderer.root.findAllByType('button').find((b) => b.props['aria-label'] === '截图提问');
     expect(captureBtn).toBeDefined();
     expect(captureBtn?.props.disabled).toBe(true);
 
@@ -985,7 +985,7 @@ describe('App executable chat message flow', () => {
     const videoPromptBtn = renderer.root.findAllByType('button').find((b) => b.props.children === '核心观点');
     expect(videoPromptBtn?.props.disabled).toBe(true);
 
-    const captureBtn = renderer.root.findAllByType('button').find((b) => b.props.title === '截取当前播放的视频帧画面');
+    const captureBtn = renderer.root.findAllByType('button').find((b) => b.props['aria-label'] === '截图提问');
     expect(captureBtn?.props.disabled).toBe(true);
 
     const globalPromptBtn = renderer.root.findAllByType('button').find((b) => b.props.children === '全局知识');
@@ -1046,7 +1046,7 @@ describe('App executable chat message flow', () => {
     expect(sendButton).toBeDefined();
     expect(sendButton!.props.disabled).toBe(true);
 
-    const captureBtn = renderer.root.findAllByType('button').find((b) => b.props.title === '截取当前播放的视频帧画面');
+    const captureBtn = renderer.root.findAllByType('button').find((b) => b.props['aria-label'] === '截图提问');
     expect(captureBtn?.props.disabled).toBe(true);
   });
 

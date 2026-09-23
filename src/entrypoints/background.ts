@@ -94,7 +94,14 @@ import { CALLBACK_PATH, completeAuthorize } from '@/mcp/oauth';
 import type { ChatMessage, ToolSchema } from '@/llm/openai-compat';
 import type { Source } from '@/core/domain';
 import type { MessageReference } from '@/core/references';
-import type { Cue, Tid, Transcript, VideoInfo, VideoRef } from '@/core/transcript';
+import {
+  stripAnchorPrefix,
+  type Cue,
+  type Tid,
+  type Transcript,
+  type VideoInfo,
+  type VideoRef,
+} from '@/core/transcript';
 
 /**
  * Service worker: message router, capture orchestrator, and agent host.
@@ -3060,6 +3067,7 @@ async function runCommand(
   turnId: string,
 ): Promise<void> {
   const userText = command.type === 'summarize' ? '把这个视频总结成章节。' : command.text;
+  const displayText = stripAnchorPrefix(userText);
   const attachments = command.type === 'send' ? command.attachments : undefined;
 
   let working: ChatMessage[] | null = null;
@@ -3179,7 +3187,7 @@ async function runCommand(
       autoTitle &&
       command.sessionId
     ) {
-      const title = userText.trim().slice(0, 24);
+      const title = displayText.trim().slice(0, 24);
       const updateTitle = repositoryWithOptionalTitle.updateConversationTitleIfDefault;
       if (title && updateTitle) {
         try {
@@ -3284,7 +3292,7 @@ async function runCommand(
         turnId,
         role: 'user',
         kind: 'chat',
-        content: userText,
+        content: displayText,
         status: 'complete',
         createdAt: Date.now(),
       });
@@ -3368,7 +3376,7 @@ async function runCommand(
             turnId,
             role: 'user',
             kind: 'summary',
-            content: userText,
+            content: displayText,
             status: 'complete',
             createdAt: Date.now(),
           },
@@ -3411,7 +3419,7 @@ async function runCommand(
         !persistenceFailed &&
         owns()
       ) {
-        const title = userText.trim().slice(0, 24);
+        const title = displayText.trim().slice(0, 24);
         const updateTitle = repositoryWithOptionalTitle.updateConversationTitleIfDefault;
         if (title && updateTitle) {
           void updateTitle(command.sessionId, title).catch((error: unknown) => {

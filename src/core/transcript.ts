@@ -149,6 +149,28 @@ export function parseTimestamp(text: string): number | null {
   return ((Number(hours ?? 0) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000;
 }
 
+export const ANCHOR_PREFIX_TEMPLATE = '［当前播放位置 %s，请优先围绕这一段的字幕作答］\n';
+
+const [anchorHead = '', anchorTail = ''] = ANCHOR_PREFIX_TEMPLATE.split('%s');
+const escapedHead = anchorHead.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const escapedTail = anchorTail.replace(/\r?\n$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+export const ANCHOR_PREFIX_REGEX = new RegExp(`^${escapedHead}(?:\\d+:)?\\d{2}:\\d{2}${escapedTail}\\r?\\n`);
+
+/** Build anchored prompt text prefixed with canonical playback timestamp. */
+export function buildAnchoredText(text: string, atMs: number): string {
+  return `${ANCHOR_PREFIX_TEMPLATE.replace('%s', formatTimestamp(atMs))}${text}`;
+}
+
+/**
+ * Strip ONLY a leading valid generated anchor prefix (including its trailing newline),
+ * leaving ordinary text and non-leading prefixes unchanged.
+ */
+export function stripAnchorPrefix(text: string): string {
+  if (typeof text !== 'string') return '';
+  return text.replace(ANCHOR_PREFIX_REGEX, '');
+}
+
 export function cuesInRange(cues: Cue[], fromMs: number, toMs: number): Cue[] {
   return cues.filter((cue) => cue.toMs > fromMs && cue.fromMs < toMs);
 }

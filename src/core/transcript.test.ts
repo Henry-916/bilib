@@ -2,11 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   activeCueIndex,
   alignCues,
+  ANCHOR_PREFIX_REGEX,
+  ANCHOR_PREFIX_TEMPLATE,
+  buildAnchoredText,
   cuesInRange,
   cuesToText,
   estimateTokens,
   formatTimestamp,
   parseTimestamp,
+  stripAnchorPrefix,
   windowCues,
   type Cue,
 } from './transcript';
@@ -40,6 +44,54 @@ describe('formatTimestamp / parseTimestamp', () => {
   it('rejects malformed timestamps', () => {
     expect(parseTimestamp('12')).toBeNull();
     expect(parseTimestamp('abc')).toBeNull();
+  });
+});
+
+describe('buildAnchoredText and stripAnchorPrefix', () => {
+  it('builds canonical anchor prefix matching template and regex', () => {
+    const text = '这里的含义是什么？';
+    const anchored = buildAnchoredText(text, 65_000);
+    expect(anchored).toBe('［当前播放位置 01:05，请优先围绕这一段的字幕作答］\n这里的含义是什么？');
+    expect(ANCHOR_PREFIX_REGEX.test(anchored)).toBe(true);
+    expect(anchored.startsWith(ANCHOR_PREFIX_TEMPLATE.replace('%s', '01:05'))).toBe(true);
+  });
+
+  it('formats 0ms timestamp as 00:00', () => {
+    const anchored = buildAnchoredText('开篇讲了什么？', 0);
+    expect(anchored).toBe('［当前播放位置 00:00，请优先围绕这一段的字幕作答］\n开篇讲了什么？');
+  });
+
+  it('formats over-hour timestamps correctly', () => {
+    const anchored = buildAnchoredText('长视频问题', 3_723_000);
+    expect(anchored).toBe('［当前播放位置 1:02:03，请优先围绕这一段的字幕作答］\n长视频问题');
+    expect(stripAnchorPrefix(anchored)).toBe('长视频问题');
+  });
+
+  it('strips only leading valid anchor prefix including newline (LF and CRLF)', () => {
+    const raw = '请详细解释这段推导。\n第二行。';
+    const anchoredLF = buildAnchoredText(raw, 75_000);
+    expect(stripAnchorPrefix(anchoredLF)).toBe(raw);
+
+    const anchoredCRLF = anchoredLF.replace('\n', '\r\n');
+    expect(stripAnchorPrefix(anchoredCRLF)).toBe(raw);
+  });
+
+  it('leaves ordinary text unchanged', () => {
+    expect(stripAnchorPrefix('普通文本没有任何前缀')).toBe('普通文本没有任何前缀');
+    expect(stripAnchorPrefix('')).toBe('');
+  });
+
+  it('leaves text with anchor in the middle unchanged', () => {
+    const middleText = '先看前面\n［当前播放位置 00:10，请优先围绕这一段的字幕作答］\n再看后面';
+    expect(stripAnchorPrefix(middleText)).toBe(middleText);
+  });
+
+  it('leaves invalid prefix format unchanged', () => {
+    const malformedTimestamp = '［当前播放位置 无效时间，请优先围绕这一段的字幕作答］\n内容';
+    expect(stripAnchorPrefix(malformedTimestamp)).toBe(malformedTimestamp);
+
+    const noNewline = '［当前播放位置 00:00，请优先围绕这一段的字幕作答］没有换行内容';
+    expect(stripAnchorPrefix(noNewline)).toBe(noNewline);
   });
 });
 

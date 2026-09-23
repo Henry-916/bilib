@@ -8,6 +8,7 @@ import {
   type ChatPortEvent,
   type ConversationMessage,
 } from '@/core/messaging';
+import { buildAnchoredText } from '@/core/transcript';
 
 export interface ToolRun {
   id: string;
@@ -464,11 +465,20 @@ export function useChat(sessionId?: string | null, tabId?: number | null) {
   );
 
   const send = useCallback(
-    (targetTabId: number | null | undefined, text: string, attachments?: ChatAttachment[]) => {
+    (
+      targetTabId: number | null | undefined,
+      text: string,
+      attachments?: ChatAttachment[],
+      atMs?: number,
+    ) => {
+      const commandText =
+        typeof atMs === 'number' && Number.isFinite(atMs) && atMs >= 0
+          ? buildAnchoredText(text, atMs)
+          : text;
       const command: ChatPortCommand = {
         type: 'send',
         ...(targetTabId != null ? { tabId: targetTabId } : {}),
-        text,
+        text: commandText,
         sessionId: activeSessionRef.current ?? undefined,
         turnId: crypto.randomUUID(),
         attachments,
