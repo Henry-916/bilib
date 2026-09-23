@@ -47,6 +47,11 @@
     --vsub-cue-bg: #f8fafc;
     --vsub-cue-border: #6366f1;
     --vsub-cue-text: #1e1b4b;
+
+    /* Status tokens */
+    --vsub-ok: #059669;
+    --vsub-warn: #d97706;
+    --vsub-danger: #dc2626;
   }
 
   /* Stored theme resolved to dark. */
@@ -75,6 +80,11 @@
     --vsub-cue-bg: rgba(99, 102, 241, 0.08);
     --vsub-cue-border: #6366f1;
     --vsub-cue-text: #e0e7ff;
+
+    /* Status tokens */
+    --vsub-ok: #34d399;
+    --vsub-warn: #fbbf24;
+    --vsub-danger: #f87171;
   }
 
   /*
@@ -111,6 +121,11 @@
       --vsub-cue-bg: rgba(99, 102, 241, 0.08);
       --vsub-cue-border: #6366f1;
       --vsub-cue-text: #e0e7ff;
+
+      /* Status tokens */
+      --vsub-ok: #34d399;
+      --vsub-warn: #fbbf24;
+      --vsub-danger: #f87171;
     }
   }
 
@@ -222,6 +237,11 @@
     --vsub-cue-bg: rgba(196, 154, 108, 0.07);
     --vsub-cue-border: rgba(196, 154, 108, 0.35);
     --vsub-cue-text: #f0e9df;
+
+    /* Status tokens */
+    --vsub-ok: #9aae84;
+    --vsub-warn: #d0a45a;
+    --vsub-danger: #cf8472;
 
     color-scheme: dark;
   }

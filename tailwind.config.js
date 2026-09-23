@@ -16,6 +16,9 @@ export default {
        * token instead of inventing a translucent variant.
        */
       colors: {
+        ok: 'var(--vsub-ok)',
+        warn: 'var(--vsub-warn)',
+        danger: 'var(--vsub-danger)',
         accent: {
           DEFAULT: 'var(--vsub-accent)',
           hover: 'var(--vsub-accent-hover)',

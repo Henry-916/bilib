@@ -436,6 +436,24 @@ describe('Workspace Entrypoint Component', () => {
     expect(home).toBeDefined();
   });
 
+  it('does not render ThemeToggle or theme switching controls', async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Workspace />);
+    });
+
+    const header = renderer.root.findByType('header');
+    const themeButtons = header.findAll((node) => {
+      const label = node.props['aria-label'];
+      const title = node.props.title;
+      return (
+        (typeof label === 'string' && label.includes('主题')) ||
+        (typeof title === 'string' && title.includes('主题'))
+      );
+    });
+    expect(themeButtons).toHaveLength(0);
+  });
+
   it('nav selection: clicking a project shows project detail and triggers source loading', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {

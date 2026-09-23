@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Source } from '@/core/domain';
-import { send, type Conversation, type Theme } from '@/core/messaging';
+import { send, type Conversation } from '@/core/messaging';
 import { downloadFile, exportConversationMarkdown } from '@/core/export';
 import { useChat, type ChatEntry } from '@/entrypoints/sidepanel/useChat';
 import { useConversations } from '@/entrypoints/sidepanel/useConversations';
 import { useProjects, type Project } from '@/entrypoints/sidepanel/useProjects';
 import { DownloadIcon, EditIcon, TrashIcon } from '@/entrypoints/sidepanel/icons';
-import { useTheme } from '@/ui/useTheme';
 import { useHashRoute, type Route } from '@/ui/useHashRoute';
 import { ContextPill, TreeNode, CollapsibleSection } from '@/ui/components';
 import { ConfirmAction } from './ConfirmAction';
@@ -31,11 +30,8 @@ import {
   FolderIcon,
   LayersIcon,
   MessageSquareIcon,
-  MoonIcon,
   PlusIcon,
   RefreshIcon,
-  SunIcon,
-  SystemIcon,
   VideoIcon,
 } from './icons';
 import type { MessageReference } from '@/core/references';
@@ -75,32 +71,7 @@ function assertOkReply(reply: unknown, fallback: string): void {
   throw new Error(typeof error === 'string' && error ? error : fallback);
 }
 
-const THEME_CYCLE: Record<Theme, Theme> = { system: 'light', light: 'dark', dark: 'system' };
-const THEME_LABEL: Record<Theme, string> = { system: '跟随系统', light: '浅色', dark: '深色' };
-
-function ThemeToggle({ theme, onChange }: { theme: Theme; onChange: (next: Theme) => void }) {
-  return (
-    <button
-      type="button"
-      className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-      title={`主题：${THEME_LABEL[theme]}，点击切换`}
-      aria-label={`主题：${THEME_LABEL[theme]}`}
-      onClick={() => onChange(THEME_CYCLE[theme])}
-    >
-      {theme === 'light' ? (
-        <SunIcon className="h-4 w-4" />
-      ) : theme === 'dark' ? (
-        <MoonIcon className="h-4 w-4" />
-      ) : (
-        <SystemIcon className="h-4 w-4" />
-      )}
-    </button>
-  );
-}
-
 export function Workspace() {
-  const [theme, setTheme] = useTheme();
-
   // Pure no-current-video context
   const projects = useProjects(null);
   const conversations = useConversations(null, { saveHistory: true });
@@ -1147,7 +1118,6 @@ export function Workspace() {
         </form>
 
         <div className="flex items-center gap-2">
-          <ThemeToggle theme={theme} onChange={setTheme} />
           {typeof chrome !== 'undefined' && chrome.runtime?.openOptionsPage && (
             <button
               type="button"
