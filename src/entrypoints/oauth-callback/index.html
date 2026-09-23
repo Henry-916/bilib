@@ -10,17 +10,29 @@
        * navigates the tab here the moment the token lands. Pulling in the React
        * bundle for it would only make that slower.
        */
+      /*
+       * The Ex Libris palette, copied from src/assets/tailwind.css because this
+       * page loads no Tailwind. It follows the OS rather than the stored theme:
+       * reading chrome.storage would mean a flash on a page seen for a second.
+       */
       :root {
-        color-scheme: light dark;
-        --fg: #171717;
-        --muted: #737373;
-        --bg: #ffffff;
+        color-scheme: light;
+        --panel: #f9f7f3;
+        --fg: #2b2620;
+        --muted: #5f564a;
+        --accent: #a0703f;
+        --danger: #a8452f;
+        --danger-soft: rgba(168, 69, 47, 0.08);
       }
       @media (prefers-color-scheme: dark) {
         :root {
-          --fg: #f5f5f5;
-          --muted: #a3a3a3;
-          --bg: #171717;
+          color-scheme: dark;
+          --panel: #161514;
+          --fg: #f0e9df;
+          --muted: #a29889;
+          --accent: #c49a6c;
+          --danger: #cf8472;
+          --danger-soft: rgba(207, 132, 114, 0.08);
         }
       }
       body {
@@ -28,18 +40,35 @@
         min-height: 100vh;
         display: grid;
         place-items: center;
-        background: var(--bg);
+        background: var(--panel);
         color: var(--fg);
-        font: 14px/1.6 system-ui, -apple-system, 'Segoe UI', sans-serif;
+        font: 14px/1.6 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei',
+          sans-serif;
       }
       main {
         max-width: 28rem;
         padding: 2rem;
         text-align: center;
       }
+      .mark {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--accent);
+        font: 11.5px/1 Georgia, 'Songti SC', STSong, SimSun, serif;
+        letter-spacing: 0.22em;
+        text-transform: uppercase;
+      }
+      .mark::before {
+        content: '';
+        width: 7px;
+        height: 7px;
+        border: 1px solid var(--accent);
+        transform: rotate(45deg);
+      }
       h1 {
-        font-size: 1.125rem;
-        margin: 0 0 0.5rem;
+        margin: 18px 0 8px;
+        font: 400 24px/1.3 Georgia, 'Songti SC', STSong, SimSun, serif;
       }
       p {
         margin: 0;
@@ -48,16 +77,19 @@
       pre {
         margin: 1rem 0 0;
         padding: 0.75rem;
+        border-radius: 4px;
+        background: var(--danger-soft);
         text-align: left;
         white-space: pre-wrap;
         word-break: break-word;
-        font-size: 12px;
-        color: #b91c1c;
+        font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        color: var(--danger);
       }
     </style>
   </head>
   <body>
     <main>
+      <span class="mark">Ex Libris</span>
       <h1 id="title">正在完成授权…</h1>
       <p id="hint">可以关掉这个标签页了。</p>
       <pre id="detail" hidden></pre>
