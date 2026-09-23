@@ -12,19 +12,13 @@ import { siteToMatchPattern } from '@/core/sites';
 import { useTheme } from '@/ui/useTheme';
 import { McpPanel } from './McpPanel';
 import { KnowledgeRetrievalPanel } from './KnowledgeRetrievalPanel';
-import { buttonClass, inputClass, monoInputClass, panelCardClass, primaryButtonClass } from './styles';
 import {
-  AppearanceIcon,
-  KnowledgeSearchIcon,
-  McpIcon,
-  MicIcon,
-  PromptsIcon,
-  ProviderIcon,
-  SessionsIcon,
-  SitesIcon,
-  StorageIcon,
-  SubtitleIcon,
-} from './categoryIcons';
+  buttonClass,
+  inputClass,
+  linkButtonClass,
+  monoInputClass,
+  primaryButtonClass,
+} from './styles';
 
 export type CategoryId =
   | 'providers'
@@ -41,7 +35,6 @@ export type CategoryId =
 export interface CategoryDef {
   id: CategoryId;
   label: string;
-  icon: (props: { className?: string }) => ReactNode;
 }
 
 export interface CategoryGroupDef {
@@ -57,9 +50,9 @@ export const CATEGORY_GROUPS: CategoryGroupDef[] = [
     label: '模型与能力',
     testId: 'options-category-group-model',
     categories: [
-      { id: 'providers', label: '模型提供商', icon: ProviderIcon },
-      { id: 'asr', label: '语音识别', icon: MicIcon },
-      { id: 'mcp', label: 'MCP 工具', icon: McpIcon },
+      { id: 'providers', label: '模型提供商' },
+      { id: 'asr', label: '语音识别' },
+      { id: 'mcp', label: 'MCP 工具' },
     ],
   },
   {
@@ -67,9 +60,9 @@ export const CATEGORY_GROUPS: CategoryGroupDef[] = [
     label: '字幕与知识',
     testId: 'options-category-group-translation',
     categories: [
-      { id: 'sites', label: '允许的网站', icon: SitesIcon },
-      { id: 'subtitle', label: '字幕与翻译', icon: SubtitleIcon },
-      { id: 'knowledge', label: '知识库检索', icon: KnowledgeSearchIcon },
+      { id: 'sites', label: '允许的网站' },
+      { id: 'subtitle', label: '字幕与翻译' },
+      { id: 'knowledge', label: '知识库检索' },
     ],
   },
   {
@@ -77,15 +70,59 @@ export const CATEGORY_GROUPS: CategoryGroupDef[] = [
     label: '应用',
     testId: 'options-category-group-app',
     categories: [
-      { id: 'prompts', label: '快捷提示词', icon: PromptsIcon },
-      { id: 'sessions', label: '会话与导出', icon: SessionsIcon },
-      { id: 'appearance', label: '外观', icon: AppearanceIcon },
-      { id: 'storage', label: '本地数据', icon: StorageIcon },
+      { id: 'prompts', label: '快捷提示词' },
+      { id: 'sessions', label: '会话与导出' },
+      { id: 'appearance', label: '外观' },
+      { id: 'storage', label: '本地数据' },
     ],
   },
 ];
 
 export const CATEGORIES: CategoryDef[] = CATEGORY_GROUPS.flatMap((group) => group.categories);
+
+export const PAGE_META: Record<CategoryId, { description: ReactNode }> = {
+  providers: {
+    description: '支持任何兼容 OpenAI /chat/completions 协议的模型，可在保存前测试连接。',
+  },
+  asr: {
+    description:
+      '针对完全没有自带字幕的视频。接入阿里云百炼（Model Studio）Qwen Audio 语音识别服务，扩展将自动请求固定的 /api/v1/services/aigc/multimodal-generation/generation 端点。',
+  },
+  mcp: {
+    description: '为 Agent 挂载外部工具，写操作会在执行前请求确认。',
+  },
+  sites: {
+    description: 'YouTube 与 Bilibili 默认已开启。填入其他视频站点域名即可允许网络字幕嗅探。',
+  },
+  subtitle: {
+    description: '配置首选字幕语言、自动抓取行为、双语对照展示与翻译目标语言及排版字号。',
+  },
+  knowledge: {
+    description:
+      'Agent 回答时检索已抓取的字幕和外部来源。词法模式使用浏览器自带的分词与倒排索引；混合模式额外调用 Embedding 模型计算语义相似度，并在保存后后台建立向量索引。',
+  },
+  prompts: {
+    description: (
+      <>
+        在侧栏一键发送的高频分析指令。支持模板变量 <code>{'{{selection}}'}</code>。
+      </>
+    ),
+  },
+  sessions: {
+    description: '管理会话持久化与标题生成，以及导出默认格式与时间戳设置。',
+  },
+  appearance: {
+    description: '配置界面明暗主题显示模式。',
+  },
+  storage: {
+    description: '查看本地数据占用情况，支持安全清理。',
+  },
+};
+
+function getCategoryGroupLabel(categoryId: CategoryId): string {
+  const group = CATEGORY_GROUPS.find((g) => g.categories.some((c) => c.id === categoryId));
+  return group?.label ?? '';
+}
 
 /** 几个常用起点，每个字段都还能改。 */
 const PRESETS: Array<Pick<Provider, 'name' | 'baseURL' | 'model'>> = [
@@ -284,151 +321,166 @@ export function Options() {
     update({ quickPrompts: settings.quickPrompts.filter((preset) => preset.id !== id) });
   };
 
+  const currentCategoryDef = CATEGORIES.find((c) => c.id === activeCategory);
+
   return (
-    <div className="flex min-h-screen flex-col bg-neutral-50 text-sm text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
-      {/* 顶部固定页面标题、保存设置及保存状态 */}
-      <header className="sticky top-0 z-20 border-b border-neutral-200 bg-white/95 backdrop-blur dark:border-neutral-800 dark:bg-neutral-900/95">
-        <div className="mx-auto flex max-w-[1280px] items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-xs font-bold text-white shadow-sm">
-              vS
-            </div>
-            <div>
-              <h1 className="text-base font-bold tracking-tight text-neutral-900 dark:text-white sm:text-lg">
-                vSub Agent 设置控制台
-              </h1>
-              <p className="hidden text-xs text-neutral-500 dark:text-neutral-400 sm:block">
-                配置模型、语音识别、MCP 工具、快捷指令及本地数据管理
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3">
-            {saved && (
-              <span
-                role="status"
-                aria-live="polite"
-                aria-atomic="true"
-                className="flex items-center gap-1 text-xs font-semibold text-green-600 dark:text-green-400"
-              >
-                <svg className="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor">
-                  <path
-                    fillRule="evenodd"
-                    d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z"
-                    clipRule="evenodd"
-                  />
-                </svg>
-                已保存
-              </span>
-            )}
-            {saveError && (
-              <span role="alert" className="text-xs font-medium text-red-600 dark:text-red-400">
-                保存失败：{saveError}
-              </span>
-            )}
-            <button
-              type="button"
-              className={primaryButtonClass}
-              disabled={saving}
-              onClick={() => void save()}
-            >
-              {saving ? '保存中…' : '保存设置'}
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {/* 控制台主体布局：最大宽度约 1280px，导航 220px，右侧配置区自适应 */}
-      <div className="mx-auto flex w-full max-w-[1280px] flex-1 flex-col gap-6 px-4 py-6 sm:px-6 md:flex-row md:items-start md:gap-8">
-        {/* 窗口窄于 768px 时导航改为顶部分类选择 */}
-        <div className="w-full md:hidden">
-          <label
-            htmlFor="category-select"
-            className="mb-1.5 block text-xs font-medium text-neutral-500 dark:text-neutral-400"
-          >
-            设置分类
-          </label>
-          <select
-            id="category-select"
-            name="category-select"
-            aria-label="设置分类"
-            value={activeCategory}
-            onChange={(event) => {
-              const value = event.target.value;
-              setActiveCategory((value === 'general' ? 'appearance' : value) as CategoryId);
-            }}
-            className="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-xs font-medium text-neutral-800 shadow-sm focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
-          >
-            {CATEGORY_GROUPS.map((group) => (
-              <optgroup key={group.id} label={group.label}>
-                {group.categories.map((category) => (
-                  <option key={category.id} value={category.id}>
-                    {category.label}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
+    <div className="flex min-h-screen bg-panel text-fg-body">
+      {/* 232px 书架导航 */}
+      <aside className="sticky top-0 hidden h-screen w-[232px] shrink-0 overflow-y-auto bg-shelf p-[18px_12px] md:block">
+        {/* 顶部字标 */}
+        <div className="flex items-center gap-2 px-2 text-accent">
+          <span
+            aria-hidden="true"
+            className="h-[7px] w-[7px] rotate-45 border border-accent shrink-0"
+          />
+          <span className="font-serif text-[11.5px] uppercase tracking-[0.22em] text-accent">
+            EX LIBRIS
+          </span>
+          <span className="font-serif text-[12px] text-fg-subtle">设置</span>
         </div>
 
-        {/* 左侧 220px 分类导航 */}
+        {/* 分组与分类列表 */}
         <nav
-          className="hidden w-[220px] shrink-0 space-y-3 rounded-xl border border-neutral-200 bg-white p-2 shadow-sm dark:border-neutral-800 dark:bg-neutral-900 md:block"
           aria-label="设置分类导航"
           role="tablist"
           aria-orientation="vertical"
+          className="mt-[22px] space-y-[18px]"
         >
-          {CATEGORY_GROUPS.map((group, groupIndex) => (
+          {CATEGORY_GROUPS.map((group) => (
             <div key={group.id} className="space-y-1">
               <div
                 data-testid={group.testId}
-                className={`px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-neutral-400 dark:text-neutral-500 ${
-                  groupIndex > 0 ? 'pt-2' : ''
-                }`}
+                className="px-2 text-[12px] text-fg-subtle"
               >
                 {group.label}
               </div>
-              {group.categories.map((category) => {
-                const isActive = activeCategory === category.id;
-                const Icon = category.icon;
-                const categoryIndex = CATEGORIES.findIndex((c) => c.id === category.id);
-                return (
-                  <button
-                    key={category.id}
-                    id={`tab-${category.id}`}
-                    data-testid={`tab-${category.id}`}
-                    {...(category.id === 'appearance' ? { 'data-alias': 'tab-general' } : {})}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    aria-controls={`panel-${category.id}`}
-                    tabIndex={isActive ? 0 : -1}
-                    ref={(element) => {
-                      categoryButtonRefs.current[category.id] = element;
-                    }}
-                    onClick={() => setActiveCategory(category.id)}
-                    onKeyDown={(event) => handleCategoryKeyDown(event, categoryIndex)}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition ${
-                      isActive
-                        ? 'bg-blue-50 font-semibold text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
-                        : 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200'
-                    }`}
-                  >
-                    <Icon
-                      className={`h-4 w-4 shrink-0 ${
-                        isActive ? 'text-blue-600 dark:text-blue-400' : 'text-neutral-400 dark:text-neutral-500'
+              <div className="mt-1 flex flex-col gap-[1px]">
+                {group.categories.map((category) => {
+                  const isActive = activeCategory === category.id;
+                  const categoryIndex = CATEGORIES.findIndex((c) => c.id === category.id);
+                  return (
+                    <button
+                      key={category.id}
+                      id={`tab-${category.id}`}
+                      data-testid={`tab-${category.id}`}
+                      {...(category.id === 'appearance' ? { 'data-alias': 'tab-general' } : {})}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      aria-controls={`panel-${category.id}`}
+                      tabIndex={isActive ? 0 : -1}
+                      ref={(element) => {
+                        categoryButtonRefs.current[category.id] = element;
+                      }}
+                      onClick={() => setActiveCategory(category.id)}
+                      onKeyDown={(event) => handleCategoryKeyDown(event, categoryIndex)}
+                      className={`flex h-8 w-full items-center rounded-[4px] px-2.5 text-left font-serif text-[13.5px] tracking-[0.02em] transition ${
+                        isActive
+                          ? 'bg-accent-soft text-fg shadow-[inset_1px_0_0_0_var(--vsub-accent)] [html:not(.dark)_&]:bg-accent-soft-hover [html:not(.dark)_&]:shadow-[inset_2px_0_0_0_var(--vsub-accent)]'
+                          : 'text-fg-body hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)]'
                       }`}
-                    />
-                    <span className="truncate">{category.label}</span>
-                  </button>
-                );
-              })}
+                    >
+                      <span className="truncate">{category.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           ))}
         </nav>
+      </aside>
 
-        {/* 右侧配置区：所有分类保持挂载，切换时不卸载任何表单与状态 */}
-        <main className="min-w-0 flex-1">
+      {/* 右侧主配置区 */}
+      <main className="flex-1 min-w-0 px-6 py-9 md:px-14">
+        <div className="max-w-[760px]">
+          {/* 窄屏下拉框（< 768px） */}
+          <div className="mb-6 w-full md:hidden">
+            <label
+              htmlFor="category-select"
+              className="mb-1.5 block text-xs font-medium text-fg-subtle"
+            >
+              设置分类
+            </label>
+            <select
+              id="category-select"
+              name="category-select"
+              aria-label="设置分类"
+              value={activeCategory}
+              onChange={(event) => {
+                const value = event.target.value;
+                setActiveCategory((value === 'general' ? 'appearance' : value) as CategoryId);
+              }}
+              className={inputClass}
+            >
+              {CATEGORY_GROUPS.map((group) => (
+                <optgroup key={group.id} label={group.label}>
+                  {group.categories.map((category) => (
+                    <option key={category.id} value={category.id}>
+                      {category.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </div>
+
+          {/* 粘顶页头 */}
+          <div className="sticky top-0 z-10 bg-panel pb-3">
+            <div className="flex items-start justify-between gap-6">
+              <div className="min-w-0">
+                <span className="font-serif text-[10px] uppercase tracking-[0.22em] text-accent-label">
+                  Settings · {getCategoryGroupLabel(activeCategory)}
+                </span>
+                <h1 className="mt-2 font-serif text-[26px] font-normal leading-[1.3] text-fg">
+                  {currentCategoryDef?.label}
+                </h1>
+              </div>
+              <div className="flex shrink-0 items-center gap-3 pt-0.5">
+                {saved && (
+                  <span
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                    className="flex items-center gap-1.5 text-[12px] font-medium text-ok"
+                  >
+                    <svg
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M5 12.5l4.5 4.5L19 7.5" />
+                    </svg>
+                    已保存
+                  </span>
+                )}
+                {saveError && (
+                  <span role="alert" className="text-[12px] font-medium text-danger">
+                    保存失败：{saveError}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className={primaryButtonClass}
+                  disabled={saving}
+                  onClick={() => void save()}
+                >
+                  {saving ? '保存中…' : '保存设置'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* 说明文字（不粘顶） */}
+          <p className="mt-2 max-w-[600px] text-[13px] leading-[1.7] text-fg-muted">
+            {PAGE_META[activeCategory].description}
+          </p>
+
           {/* 1. 模型提供商 */}
           <section
             role="tabpanel"
@@ -436,12 +488,8 @@ export function Options() {
             data-testid="panel-providers"
             aria-labelledby="tab-providers"
             hidden={activeCategory !== 'providers'}
-            className={activeCategory === 'providers' ? panelCardClass : 'hidden'}
+            className={activeCategory === 'providers' ? 'mt-8 space-y-6' : 'hidden'}
           >
-            <PanelHeader
-              title="模型提供商"
-              description="支持任何兼容 OpenAI /chat/completions 协议的模型，可在保存前测试连接。"
-            />
 
             {settings.providers.length === 0 && (
               <div className="rounded-lg border border-dashed border-neutral-300 p-6 text-center text-neutral-500 dark:border-neutral-700 dark:text-neutral-400">
@@ -604,13 +652,8 @@ export function Options() {
             data-testid="panel-asr"
             aria-labelledby="tab-asr"
             hidden={activeCategory !== 'asr'}
-            className={activeCategory === 'asr' ? panelCardClass : 'hidden'}
+            className={activeCategory === 'asr' ? 'mt-8 space-y-6' : 'hidden'}
           >
-            <PanelHeader
-              title="语音识别"
-              description="针对完全没有自带字幕的视频。接入阿里云百炼（Model Studio）Qwen Audio 语音识别服务，扩展将自动请求固定的 /api/v1/services/aigc/multimodal-generation/generation 端点。"
-            />
-
             <label className="flex cursor-pointer items-center gap-2 text-xs">
               <input
                 type="checkbox"
@@ -702,12 +745,8 @@ export function Options() {
             data-testid="panel-mcp"
             aria-labelledby="tab-mcp"
             hidden={activeCategory !== 'mcp'}
-            className={activeCategory === 'mcp' ? panelCardClass : 'hidden'}
+            className={activeCategory === 'mcp' ? 'mt-8 space-y-6' : 'hidden'}
           >
-            <PanelHeader
-              title="MCP 工具"
-              description="为 Agent 挂载外部工具，写操作会在执行前请求确认。"
-            />
             <McpPanel servers={settings.mcpServers} onChange={(mcpServers) => update({ mcpServers })} />
           </section>
 
@@ -718,12 +757,8 @@ export function Options() {
             data-testid="panel-sites"
             aria-labelledby="tab-sites"
             hidden={activeCategory !== 'sites'}
-            className={activeCategory === 'sites' ? panelCardClass : 'hidden'}
+            className={activeCategory === 'sites' ? 'mt-8 space-y-6' : 'hidden'}
           >
-            <PanelHeader
-              title="允许的网站"
-              description="YouTube 与 Bilibili 默认已开启。填入其他视频站点域名即可允许网络字幕嗅探。"
-            />
             <SiteList sites={settings.extraSites} onChange={(extraSites) => update({ extraSites })} />
           </section>
 
@@ -734,13 +769,8 @@ export function Options() {
             data-testid="panel-subtitle"
             aria-labelledby="tab-subtitle"
             hidden={activeCategory !== 'subtitle'}
-            className={activeCategory === 'subtitle' ? panelCardClass : 'hidden'}
+            className={activeCategory === 'subtitle' ? 'mt-8 space-y-6' : 'hidden'}
           >
-            <PanelHeader
-              title="字幕与翻译"
-              description="配置首选字幕语言、自动抓取行为、双语对照展示与翻译目标语言及排版字号。"
-            />
-
             {/* 字幕抓取与显示 */}
             <div className="space-y-3">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
@@ -851,7 +881,7 @@ export function Options() {
             data-testid="panel-knowledge"
             aria-labelledby="tab-knowledge"
             hidden={activeCategory !== 'knowledge'}
-            className={activeCategory === 'knowledge' ? panelCardClass : 'hidden'}
+            className={activeCategory === 'knowledge' ? 'mt-8 space-y-6' : 'hidden'}
           >
             <KnowledgeRetrievalPanel
               key={saveCount}
@@ -868,17 +898,9 @@ export function Options() {
             data-testid="panel-prompts"
             aria-labelledby="tab-prompts"
             hidden={activeCategory !== 'prompts'}
-            className={activeCategory === 'prompts' ? panelCardClass : 'hidden'}
+            className={activeCategory === 'prompts' ? 'mt-8 space-y-6' : 'hidden'}
           >
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-neutral-200 pb-4 dark:border-neutral-800">
-              <div>
-                <h2 className="text-base font-semibold tracking-tight text-neutral-900 dark:text-white">
-                  快捷提示词
-                </h2>
-                <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
-                  在侧栏一键发送的高频分析指令。支持模板变量 <code>{'{{selection}}'}</code>。
-                </p>
-              </div>
+            <div className="flex items-center justify-end">
               <button type="button" className={buttonClass} onClick={addPreset}>
                 + 添加预设
               </button>
@@ -958,13 +980,8 @@ export function Options() {
             data-testid="panel-sessions"
             aria-labelledby="tab-sessions"
             hidden={activeCategory !== 'sessions'}
-            className={activeCategory === 'sessions' ? panelCardClass : 'hidden'}
+            className={activeCategory === 'sessions' ? 'mt-8 space-y-6' : 'hidden'}
           >
-            <PanelHeader
-              title="会话与导出"
-              description="管理会话持久化与标题生成，以及导出默认格式与时间戳设置。"
-            />
-
             {/* 会话配置 */}
             <div className="space-y-3">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
@@ -1060,12 +1077,8 @@ export function Options() {
             data-alias="panel-general"
             aria-labelledby="tab-appearance"
             hidden={activeCategory !== 'appearance'}
-            className={activeCategory === 'appearance' ? panelCardClass : 'hidden'}
+            className={activeCategory === 'appearance' ? 'mt-8 space-y-6' : 'hidden'}
           >
-            <PanelHeader
-              title="外观"
-              description="配置界面明暗主题显示模式。"
-            />
             <div className="max-w-xs">
               <Field label="界面主题" hint="设置插件界面明暗主题显示风格。">
                 <select
@@ -1094,20 +1107,13 @@ export function Options() {
             data-testid="panel-storage"
             aria-labelledby="tab-storage"
             hidden={activeCategory !== 'storage'}
-            className={activeCategory === 'storage' ? panelCardClass : 'hidden'}
+            className={activeCategory === 'storage' ? 'mt-8 space-y-6' : 'hidden'}
           >
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-neutral-200 pb-4 dark:border-neutral-800">
-              <div>
-                <h2 className="text-base font-semibold tracking-tight text-neutral-900 dark:text-white">
-                  本地数据
-                </h2>
-                <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
-                  查看本地数据占用情况，支持安全清理。
-                </p>
-              </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[12.5px] font-semibold text-fg-muted">占用</span>
               <button
                 type="button"
-                className="text-xs font-medium text-blue-600 transition hover:underline dark:text-blue-400"
+                className={linkButtonClass}
                 onClick={() => void refreshStats()}
               >
                 刷新统计
@@ -1173,48 +1179,8 @@ export function Options() {
               </div>
             )}
           </section>
-
-          {/* 底部保存按钮，方便长页面快速保存 */}
-          <div className="flex items-center justify-between border-t border-neutral-200/80 pt-6 dark:border-neutral-800">
-            <div className="flex items-center gap-2">
-              {saved && (
-                <span
-                  role="status"
-                  aria-live="polite"
-                  aria-atomic="true"
-                  className="text-xs font-semibold text-green-600 dark:text-green-400"
-                >
-                  已保存全部设置
-                </span>
-              )}
-              {saveError && (
-                <span role="alert" className="text-xs text-red-600 dark:text-red-400">
-                  保存失败：{saveError}
-                </span>
-              )}
-            </div>
-            <button
-              type="button"
-              className={primaryButtonClass}
-              disabled={saving}
-              onClick={() => void save()}
-            >
-              {saving ? '保存中…' : '保存设置'}
-            </button>
-          </div>
-        </main>
-      </div>
-    </div>
-  );
-}
-
-function PanelHeader({ title, description }: { title: string; description: string }) {
-  return (
-    <div className="border-b border-neutral-200 pb-4 dark:border-neutral-800">
-      <h2 className="text-base font-semibold tracking-tight text-neutral-900 dark:text-white">
-        {title}
-      </h2>
-      <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">{description}</p>
+        </div>
+      </main>
     </div>
   );
 }

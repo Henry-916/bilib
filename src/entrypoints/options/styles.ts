@@ -18,9 +18,3 @@ export const dangerLinkClass = 'text-[12.5px] text-danger hover:underline';
 export const linkButtonClass = 'text-[12px] text-accent-text hover:underline';
 
 export const cardClass = 'rounded-[6px] border border-subtle p-4 sm:px-[18px]';
-
-/**
- * @deprecated Replaced by cardClass; preserved during Phase 1 transition so
- * untouched Options.tsx continues compiling until Phase 2 rewrite.
- */
-export const panelCardClass = cardClass;
