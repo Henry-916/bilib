@@ -97,11 +97,11 @@ describe('ContextRail Component (Phase 2)', () => {
     isStreaming: false,
   };
 
-  it('renders rail shell with 320px width class and header title', () => {
+  it('renders rail shell with 360px width class and header title', () => {
     const renderer = create(<ContextRail {...defaultProps} />);
     const aside = renderer.root.findByProps({ 'data-testid': 'context-rail' });
     expect(aside).toBeDefined();
-    expect(aside.props.className).toContain('w-80');
+    expect(aside.props.className).toContain('w-[360px]');
 
     const header = renderer.root.findByProps({ 'data-testid': 'context-rail-header' });
     expect(header).toBeDefined();
@@ -137,7 +137,23 @@ describe('ContextRail Component (Phase 2)', () => {
     expect(onSelectSourceMock).toHaveBeenCalledWith('src-1');
 
     // Source 1 is highlighted
-    expect(src1Item.props.className).toContain('border-blue-400');
+    expect(src1Item.props.className).toContain('border-cue');
+  });
+
+  it('counts references per source in the latest answer without showing badges for uncited sources', () => {
+    const references = [
+      { sourceId: 'src-1' },
+      { sourceId: 'src-2' },
+      { sourceId: 'src-1' },
+    ] as MessageReference[];
+    const renderer = create(<ContextRail {...defaultProps} activeReferences={references} />);
+    const first = renderer.root.findByProps({ 'data-testid': 'source-citation-count-src-1' });
+    const second = renderer.root.findByProps({ 'data-testid': 'source-citation-count-src-2' });
+    expect(first.children.join('')).toBe('✦2');
+    expect(first.props.title).toBe('最近一次回答引用了这里 2 处');
+    expect(second.children.join('')).toBe('✦1');
+    renderer.update(<ContextRail {...defaultProps} activeReferences={references.slice(0, 1)} />);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'source-citation-count-src-2' })).toHaveLength(0);
   });
 
   it('displays StatusDot readiness indicator for each source', () => {

@@ -318,7 +318,7 @@ export function ContextRail({
 
     return (
       <aside
-        className="relative flex w-80 shrink-0 flex-col overflow-hidden border-l border-neutral-200/80 bg-neutral-50/50 dark:border-neutral-800 dark:bg-neutral-900/50"
+        className="relative flex w-[360px] w-80 shrink-0 flex-col overflow-hidden border-l border-neutral-200/80 bg-neutral-50/50 dark:border-neutral-800 dark:bg-neutral-900/50"
         data-testid="context-rail"
       >
         {/* View B Header */}
@@ -603,200 +603,217 @@ export function ContextRail({
   }
 
   // View A: Sources List (Default)
-  const isMultiProject = safeProjects.length > 1;
-
   return (
     <aside
-      className="flex w-80 shrink-0 flex-col overflow-hidden border-l border-neutral-200/80 bg-neutral-50/50 dark:border-neutral-800 dark:bg-neutral-900/50"
+      className="flex w-[360px] shrink-0 flex-col overflow-hidden bg-[#1a1917] select-none"
       data-testid="context-rail"
     >
-      {/* Rail Header: 来源 + 计数角标 + ⚙ 项目设置 + 折叠按钮 */}
-      <div className="flex items-center justify-between border-b border-neutral-200/80 px-4 py-3 dark:border-neutral-800">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200" data-testid="context-rail-title">
-            来源
-          </span>
-          <span
-            className="rounded-full bg-neutral-200/70 px-1.5 py-0.2 text-[10px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400"
-            data-testid="context-rail-count"
-          >
-            {safeSources.length}
-          </span>
-        </div>
-        <div className="flex items-center gap-1">
+        {/* Rail Header: SOURCES + 计数 + 项目名 + 刷新 + 折叠按钮 */}
+        <div className="p-[16px_16px_0_18px] shrink-0">
+        <div className="flex items-center justify-between">
+          <div className="flex items-baseline gap-2">
+            <span
+              className="font-serif text-[10px] tracking-[0.22em] uppercase text-[#a08558]"
+              data-testid="context-rail-title"
+            >
+              Sources
+            </span>
+            <span
+              className="font-mono text-[10px] text-fg-subtle"
+              data-testid="context-rail-count"
+            >
+              {safeSources.length}
+            </span>
+          </div>
           {onToggleCollapse && (
             <button
               type="button"
               data-testid="collapse-context-rail-btn"
               onClick={() => onToggleCollapse(true)}
-              className="inline-flex items-center justify-center rounded-md p-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors cursor-pointer"
               title="折叠右栏"
               aria-label="折叠右栏"
             >
-              <ChevronRightIcon className="h-4 w-4" />
+              <ChevronRightIcon className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
+
+        <div className="flex items-center justify-between mt-1">
+          <span className="font-sans text-[12.5px] text-fg-muted truncate">
+            {focusedProject ? focusedProject.name : '项目来源'}
+          </span>
+          <button
+            type="button"
+            onClick={onRefreshSources}
+            disabled={loadingSources}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors cursor-pointer disabled:opacity-50"
+            title="刷新来源列表"
+            aria-label="刷新来源列表"
+          >
+            <RefreshIcon className={`h-3 w-3 ${loadingSources ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+
+        {/* Legacy hidden header testid for backward compatibility */}
+        <div data-testid="context-rail-header" className="sr-only" aria-hidden="true" />
+
+        {/* In-flight Import Job Panel */}
+        {importJob && (importJob.active || importJob.job) && (
+          <div className="mt-2.5">
+            <ProjectImportJobPanel
+              job={importJob.job}
+              busy={importJob.busy}
+              actionError={importJob.actionError}
+              onCancel={() => void importJob.cancel()}
+              onRetry={() => void importJob.retry()}
+            />
+          </div>
+        )}
       </div>
 
-      {/* Legacy hidden header testid for backward compatibility */}
-      <div data-testid="context-rail-header" className="sr-only" aria-hidden="true" />
-
-      {/* In-flight Import Job Panel */}
-      {importJob && (importJob.active || importJob.job) && (
-        <div className="border-b border-neutral-200/60 p-3 dark:border-neutral-800/60">
-          <ProjectImportJobPanel
-            job={importJob.job}
-            busy={importJob.busy}
-            actionError={importJob.actionError}
-            onCancel={() => void importJob.cancel()}
-            onRetry={() => void importJob.retry()}
-          />
-        </div>
-      )}
-
       {/* Scrollable Sources List */}
-      <div className="flex-1 min-h-0 space-y-3 overflow-y-auto p-3">
-        {/* Project Sources Section */}
-        <div className="space-y-2" data-testid="project-sources-section">
-          {/* Multi-project grouping title if more than one project */}
-          {isMultiProject && focusedProject && (
-            <div className="text-[11px] font-normal text-neutral-400 dark:text-neutral-500">
-              {focusedProject.name}
-            </div>
-          )}
-
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <VideoIcon className="h-3.5 w-3.5 text-neutral-500 dark:text-neutral-400" />
-              <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
-                关联来源视频
-              </span>
-              <span className="rounded-full bg-neutral-200/70 px-1.5 py-0.2 text-[10px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
-                {safeSources.length}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={onRefreshSources}
-              disabled={loadingSources}
-              className="rounded p-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-              title="刷新来源列表"
-              aria-label="刷新来源列表"
-            >
-              <RefreshIcon className={`h-3 w-3 ${loadingSources ? 'animate-spin' : ''}`} />
-            </button>
+      <div className="flex-1 min-h-0 overflow-y-auto p-[10px_10px_0_10px]" data-testid="project-sources-section">
+        {sourcesError && (
+          <div
+            role="alert"
+            className="mb-2 flex items-start gap-1.5 rounded bg-[rgba(207,132,114,0.08)] p-2 text-xs text-danger"
+          >
+            <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
+            <span className="break-words">{sourcesError}</span>
           </div>
+        )}
 
-          {sourcesError && (
-            <div
-              role="alert"
-              className="flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
-            >
-              <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
-              <span className="break-words">{sourcesError}</span>
-            </div>
-          )}
+        {loadingSources && safeSources.length === 0 ? (
+          <div className="py-4 text-center text-xs text-fg-subtle">
+            正在读取该项目的知识来源…
+          </div>
+        ) : safeSources.length === 0 ? (
+          <div className="rounded border border-dashed border-[rgba(196,154,108,0.2)] p-3 text-center text-[11px] text-fg-subtle">
+            暂无关联来源视频
+          </div>
+        ) : (
+          <div className="flex flex-col gap-0.5">
+            {safeSources.map((source) => {
+              const isSourceActive = selectedSourceId === source.id;
+              const sourceStatus = knowledge?.state?.byId[source.id];
+              const readiness = sourceStatus?.readiness;
 
-          {loadingSources && safeSources.length === 0 ? (
-            <div className="py-4 text-center text-xs text-neutral-400 dark:text-neutral-500">
-              正在读取该项目的知识来源…
-            </div>
-          ) : safeSources.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-neutral-200 p-3 text-center text-[11px] text-neutral-400 dark:border-neutral-800 dark:text-neutral-500">
-              暂无关联来源视频
-            </div>
-          ) : (
-            <div className="space-y-1.5">
-              {safeSources.map((source) => {
-                const isSourceActive = selectedSourceId === source.id;
-                const sourceStatus = knowledge?.state?.byId[source.id];
-                const statusValue = (() => {
-                  if (!sourceStatus) return 'unready';
-                  switch (sourceStatus.readiness) {
-                    case 'ready':
-                      return 'ready';
-                    case 'indexing':
-                      return 'indexing';
-                    case 'failed':
-                      return 'failed';
-                    case 'pending':
-                      return 'pending';
-                    case 'needs-source-content':
-                      return 'needs-source-content';
-                    default:
-                      return 'unready';
-                  }
-                })();
+              const dotInfo = (() => {
+                switch (readiness) {
+                  case 'ready':
+                    return {
+                      className: 'bg-ok',
+                      title: '已索引',
+                      text: '可检索',
+                      textClass: 'text-fg-subtle',
+                      action: null,
+                    };
+                  case 'indexing':
+                    return {
+                      className: 'border border-accent bg-[linear-gradient(90deg,#c49a6c_50%,transparent_50%)]',
+                      title: '索引中',
+                      text: '建立中…',
+                      textClass: 'text-accent-text',
+                      action: null,
+                    };
+                  case 'failed':
+                    return {
+                      className: 'bg-danger',
+                      title: '失败',
+                      text: '建立失败',
+                      textClass: 'text-danger',
+                      action: null,
+                    };
+                  case 'needs-source-content':
+                    return {
+                      className: 'border border-warn bg-transparent',
+                      title: '未就绪',
+                      text: '缺字幕',
+                      textClass: 'text-warn',
+                      action: null,
+                    };
+                  case 'pending':
+                    return {
+                      className: 'border border-[#6e655a] bg-transparent',
+                      title: '未就绪',
+                      text: '未建立',
+                      textClass: 'text-fg-subtle',
+                      action: null,
+                    };
+                  default:
+                    return {
+                      className: 'border border-[#6e655a] bg-transparent',
+                      title: '未就绪',
+                      text: '未建立',
+                      textClass: 'text-fg-subtle',
+                      action: null,
+                    };
+                }
+              })();
 
-                return (
-                  <div
-                    key={source.id}
-                    data-testid={`source-item-${source.id}`}
-                    onClick={() => onSelectSource?.(source.id)}
-                    className={`group relative flex flex-col gap-1 rounded-lg border p-2 transition cursor-pointer ${
-                      isSourceActive
-                        ? 'border-blue-400 bg-blue-50/50 dark:border-blue-700 dark:bg-blue-950/40'
-                        : 'border-neutral-200/70 bg-white hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-850 dark:hover:border-neutral-700'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-1.5">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1">
-                          <StatusDot status={statusValue} size="sm" testId={`source-status-dot-${source.id}`} />
-                          {source.url ? (
-                            <a
-                              href={source.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              data-testid="source-url-link"
-                              onClick={(e) => e.stopPropagation()}
-                              className="truncate text-xs font-medium text-neutral-800 hover:text-blue-600 dark:text-neutral-200 dark:hover:text-blue-400"
-                              title={source.title || source.url}
-                            >
-                              {source.title || source.url}
-                            </a>
-                          ) : (
-                            <span
-                              className="truncate text-xs font-medium text-neutral-800 dark:text-neutral-200"
-                              title={source.title || '未知来源'}
-                            >
-                              {source.title || '未知来源'}
-                            </span>
-                          )}
-                        </div>
-                      </div>
+              const refCount = activeReferences ? activeReferences.filter((r) => r.sourceId === source.id).length : 0;
+              const sourceDurationMs = (source.video as { durationMs?: number } | undefined)?.durationMs ?? 0;
 
-                      {/* Action Links */}
-                      <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
-                        {source.url && (
-                          <a
-                            href={source.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            data-testid={`open-source-${source.id}`}
-                            className="rounded p-1 text-neutral-400 hover:text-blue-600 dark:hover:text-blue-400"
-                            title="打开原视频"
-                            aria-label="打开原视频"
-                          >
-                            <ExternalLinkIcon className="h-3 w-3" />
-                          </a>
-                        )}
-                        {onRemoveSource && (
-                          <ConfirmAction
-                            testId={`remove-source-${source.id}`}
-                            label="移除"
-                            message="仅从当前项目移除；其他项目中的同一来源与知识不受影响。"
-                            confirmLabel="确认移除"
-                            onConfirm={() => onRemoveSource(source.id)}
-                            className="rounded p-1 text-neutral-400 hover:text-red-600 dark:hover:text-red-400"
-                          />
-                        )}
-                      </div>
+              return (
+                <div
+                  key={source.id}
+                  data-testid={`source-item-${source.id}`}
+                  onClick={() => onSelectSource?.(source.id)}
+                  className={`group relative flex items-start gap-2.5 p-[9px_10px] rounded transition-colors cursor-pointer border ${
+                    isSourceActive
+                      ? 'bg-cue border-cue text-fg'
+                      : 'border-transparent hover:bg-[rgba(196,154,108,0.05)] text-fg-body'
+                  }`}
+                >
+                  {/* Status dot */}
+                  <span
+                    aria-hidden="true"
+                    data-testid={`source-status-dot-${source.id}`}
+                    title={dotInfo.title}
+                    className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full box-border ${dotInfo.className}`}
+                  />
+
+                  {/* Content column */}
+                  <div className="flex-1 min-w-0">
+                    {source.url ? (
+                      <a
+                        href={source.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid="source-url-link"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                        }}
+                        className="font-sans text-[13px] leading-[1.45] text-fg-body line-clamp-2 block hover:text-accent transition-colors"
+                        title={source.title || source.url}
+                      >
+                        {source.title || source.url}
+                      </a>
+                    ) : (
+                      <span
+                        className="font-sans text-[13px] leading-[1.45] text-fg-body line-clamp-2 block"
+                        title={source.title || '未知来源'}
+                      >
+                        {source.title || '未知来源'}
+                      </span>
+                    )}
+
+                    <div className="flex items-center gap-1.5 mt-0.5 text-xs">
+                      {sourceDurationMs > 0 && (
+                        <>
+                          <span className="font-mono text-[10px] text-fg-subtle">
+                            {formatTimestamp(sourceDurationMs)}
+                          </span>
+                          <span className="font-mono text-[10px] text-[#6e655a]">·</span>
+                        </>
+                      )}
+                      <span className={`font-sans text-[11.5px] ${dotInfo.textClass}`}>
+                        {dotInfo.text}
+                      </span>
                     </div>
 
-                    {/* Detailed Knowledge Status & Retry */}
-                    <div className="pt-0.5">
+                    <div className="mt-1">
                       <SourceKnowledgeStatusView
                         sourceId={source.id}
                         status={knowledge?.state?.byId[source.id]}
@@ -806,29 +823,76 @@ export function ContextRail({
                       />
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+
+                  {/* Right actions and citation count */}
+                  <div className="flex shrink-0 items-center gap-1.5 mt-0.5" onClick={(e) => e.stopPropagation()}>
+                    {refCount > 0 && (
+                      <span
+                        data-testid={`source-citation-count-${source.id}`}
+                        className="font-mono text-[10px] text-accent-text shrink-0"
+                        title={`最近一次回答引用了这里 ${refCount} 处`}
+                      >
+                        ✦{refCount}
+                      </span>
+                    )}
+                    {source.url && (
+                      <a
+                        href={source.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid={`open-source-${source.id}`}
+                        className="h-5 w-5 flex items-center justify-center rounded text-fg-subtle hover:text-fg transition-colors"
+                        title="打开原视频"
+                        aria-label="打开原视频"
+                      >
+                        <ExternalLinkIcon className="h-3 w-3" />
+                      </a>
+                    )}
+                    {onRemoveSource && (
+                      <ConfirmAction
+                        testId={`remove-source-${source.id}`}
+                        label="移除"
+                        message="仅从当前项目移除；其他项目中的同一来源与知识不受影响。"
+                        confirmLabel="确认移除"
+                        onConfirm={() => onRemoveSource(source.id)}
+                        className="text-[11px] text-fg-subtle hover:text-danger transition-colors bg-transparent border-0 p-0 cursor-pointer"
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Rail Bottom: ＋ 导入来源 button */}
-      <div className="border-t border-neutral-200/80 p-3 dark:border-neutral-800">
+      <div className="p-[12px_16px_14px_16px] shrink-0">
         <button
           type="button"
           data-testid="rail-import-source-btn"
-          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-neutral-300 py-1.5 text-xs font-medium text-neutral-600 hover:border-neutral-400 hover:bg-neutral-100/50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+          className="w-full h-[34px] flex items-center justify-center gap-1.5 border border-dashed border-[rgba(196,154,108,0.26)] bg-transparent rounded text-fg-muted hover:text-fg hover:border-[rgba(196,154,108,0.4)] text-[12.5px] font-sans transition-colors cursor-pointer"
         >
           <PlusIcon className="h-3.5 w-3.5" />
           <span>＋ 导入来源</span>
         </button>
-      </div>
-
-      {/* Rail Footer / Legend */}
-      <div className="border-t border-neutral-200/80 p-2.5 text-[11px] text-neutral-400 dark:border-neutral-800 dark:text-neutral-500">
-        <div className="flex items-center justify-between">
-          <span>● 已索引 · ◌ 未就绪</span>
+        <div className="flex items-center gap-3 mt-2.5 text-[11px] text-[#6e655a] font-sans">
+          <span className="flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-ok shrink-0" />
+            可检索
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full border border-accent bg-[linear-gradient(90deg,#c49a6c_50%,transparent_50%)] shrink-0" />
+            建立中
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full border border-[#6e655a] bg-transparent shrink-0" />
+            未建立
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-danger shrink-0" />
+            失败
+          </span>
         </div>
       </div>
     </aside>

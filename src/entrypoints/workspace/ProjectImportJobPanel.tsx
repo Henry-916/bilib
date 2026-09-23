@@ -22,12 +22,12 @@ const ITEM_STATUS_LABEL: Record<ImportJobItemStatus, string> = {
 };
 
 const ITEM_STATUS_CLASS: Record<ImportJobItemStatus, string> = {
-  pending: 'text-neutral-500 dark:text-neutral-400',
-  running: 'text-blue-600 dark:text-blue-400',
-  indexed: 'text-emerald-600 dark:text-emerald-400',
-  skipped: 'text-emerald-600 dark:text-emerald-400',
-  failed: 'text-red-600 dark:text-red-400',
-  cancelled: 'text-neutral-500 dark:text-neutral-400',
+  pending: 'text-fg-subtle',
+  running: 'text-accent-text',
+  indexed: 'text-ok',
+  skipped: 'text-ok',
+  failed: 'text-danger',
+  cancelled: 'text-fg-subtle',
 };
 
 export function ProjectImportJobPanel({
@@ -53,19 +53,19 @@ export function ProjectImportJobPanel({
     <div
       data-testid="project-import-job-panel"
       data-status={job.status}
-      className="space-y-2 rounded-xl border border-blue-200/70 bg-blue-50/40 p-3.5 dark:border-blue-900/50 dark:bg-blue-950/20"
+      className="space-y-2 rounded bg-[rgba(196,154,108,0.06)] p-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs font-semibold text-neutral-800 dark:text-neutral-200">
-          {active && <RefreshIcon className="h-3.5 w-3.5 animate-spin text-blue-600 dark:text-blue-400" />}
+        <div className="flex items-center gap-2 text-xs font-semibold text-fg-body font-sans">
+          {active && <RefreshIcon className="h-3.5 w-3.5 animate-spin text-accent" />}
           <span>字幕与知识导入任务</span>
           <span
             data-testid="project-import-job-status"
-            className="rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-neutral-600 ring-1 ring-neutral-200 dark:bg-neutral-900 dark:text-neutral-300 dark:ring-neutral-700"
+            className="rounded-full bg-surface px-2 py-0.5 text-[10px] font-medium text-fg-muted ring-1 ring-[rgba(196,154,108,0.2)]"
           >
             {job.cancelRequested && active ? '正在取消' : JOB_STATUS_LABEL[job.status]}
           </span>
-          <span data-testid="project-import-job-progress" className="font-mono text-[11px] text-neutral-500">
+          <span data-testid="project-import-job-progress" className="font-mono text-[11px] text-accent-text">
             {progress.done} / {progress.total}
           </span>
         </div>
@@ -76,9 +76,9 @@ export function ProjectImportJobPanel({
               data-testid="project-import-job-cancel"
               disabled={busy || job.cancelRequested}
               onClick={onCancel}
-              className="rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-[11px] font-medium text-neutral-700 transition hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
+              className="text-[11.5px] font-sans text-fg-muted hover:text-fg transition-colors bg-transparent border-0 p-0 cursor-pointer disabled:opacity-50"
             >
-              取消任务
+              取消
             </button>
           )}
           {!active && retryable > 0 && (
@@ -87,7 +87,7 @@ export function ProjectImportJobPanel({
               data-testid="project-import-job-retry"
               disabled={busy}
               onClick={onRetry}
-              className="rounded-md bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-blue-700 disabled:opacity-50"
+              className="text-[11.5px] font-sans text-accent-text hover:text-accent-hover transition-colors bg-transparent border-0 p-0 cursor-pointer disabled:opacity-50"
             >
               {job.status === 'interrupted' ? `继续导入剩余 ${retryable} 个` : `重试失败和未完成的 ${retryable} 个`}
             </button>
@@ -95,11 +95,11 @@ export function ProjectImportJobPanel({
         </div>
       </div>
 
-      <div className="h-1.5 overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-800">
-        <div className="h-full bg-blue-600 transition-all dark:bg-blue-500" style={{ width: `${percent}%` }} />
+      <div className="h-[2px] overflow-hidden bg-[rgba(196,154,108,0.14)] w-full">
+        <div className="h-full bg-accent transition-all duration-300" style={{ width: `${percent}%` }} />
       </div>
 
-      <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+      <p className="text-[11px] text-fg-subtle">
         成功 {progress.succeeded} · 失败 {progress.failed}
         {progress.cancelled > 0 ? ` · 取消 ${progress.cancelled}` : ''}
         {progress.pending > 0 ? ` · 未完成 ${progress.pending}` : ''}
@@ -114,7 +114,7 @@ export function ProjectImportJobPanel({
             data-status={item.status}
             className="flex items-start justify-between gap-3 text-[11px]"
           >
-            <span className="min-w-0 flex-1 truncate text-neutral-700 dark:text-neutral-300" title={item.title}>
+            <span className="min-w-0 flex-1 truncate text-fg-body" title={item.title}>
               {item.title}
             </span>
             <span className={`shrink-0 ${ITEM_STATUS_CLASS[item.status]}`} title={item.error}>
@@ -126,7 +126,7 @@ export function ProjectImportJobPanel({
       </ul>
 
       {actionError && (
-        <p data-testid="project-import-job-error" role="alert" className="text-[11px] text-red-600 dark:text-red-400">
+        <p data-testid="project-import-job-error" role="alert" className="text-[11px] text-danger">
           {actionError}
         </p>
       )}

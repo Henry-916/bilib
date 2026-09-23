@@ -1282,7 +1282,7 @@ describe('Workspace Entrypoint Component', () => {
     expect(sendMock).toHaveBeenCalledWith({ type: 'GET_PROJECT_SOURCES', projectId: 'p-1' });
 
     const refreshBtn = renderer.root
-      .findByProps({ 'data-testid': 'project-sources-section' })
+      .findByProps({ 'data-testid': 'context-rail' })
       .findByProps({ title: '刷新来源列表' });
 
     sendMock.mockClear();
@@ -2086,7 +2086,7 @@ describe('Workspace Entrypoint Component', () => {
       expect(getConvsCalls.length).toBe(1);
     });
 
-    it('Phase 2 persistent 3-column shell classes (§3.1): nav is w-[248px] shrink-0, main has flex-1 min-w-0 min-h-0 flex-col overflow-hidden; rail hidden on home and w-80 on project', async () => {
+    it('Phase 2 persistent 3-column shell classes (§3.1): nav is 248px, rail is 360px on project and hidden on home', async () => {
       let renderer!: ReactTestRenderer;
       await act(async () => {
         renderer = create(<Workspace />);
@@ -2107,13 +2107,13 @@ describe('Workspace Entrypoint Component', () => {
       // Home route does NOT render context-rail per §3.1
       expect(renderer.root.findAllByProps({ 'data-testid': 'context-rail' })).toHaveLength(0);
 
-      // Project route renders rail with w-80
+      // Project route renders the 360px rail.
       window.location.hash = '#/p/p-1';
       await act(async () => {
         renderer = create(<Workspace />);
       });
       const rail = renderer.root.findByProps({ 'data-testid': 'context-rail' });
-      expect(rail.props.className).toContain('w-80');
+      expect(rail.props.className).toContain('w-[360px]');
     });
 
     it('Project draft does not create an independent scroll container', async () => {

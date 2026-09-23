@@ -520,7 +520,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
 
       const expandedRail = renderer.root.findByProps({ 'data-testid': 'context-rail' });
       expect(expandedRail.props['data-collapsed']).toBeUndefined();
-      expect(expandedRail.props.className).toContain('w-80');
+      expect(expandedRail.props.className).toContain('w-[360px]');
     });
 
     it('auto-collapses left navigation under < 1024px with toggle-nav-btn available', async () => {
