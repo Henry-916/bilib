@@ -415,4 +415,91 @@ describe('Workspace unified search (P9B)', () => {
     await click(reloaded, `ws-knowledge-open-${sharedChunkId}`);
     expect(tabsCreate).toHaveBeenCalledWith({ url: 'https://www.bilibili.com/video/BV1shared?p=2&t=125' });
   });
+
+  it('highlights search query terms within knowledge snippets and safely handles regex special characters like a.b(', async () => {
+    searchImpl = async (message) => ({
+      ok: true,
+      query: String(message.query),
+      projects: [],
+      sources: [],
+      conversations: [],
+      knowledge: [
+        {
+          chunkId: 'chunk-regex-1',
+          content: 'This is a test snippet containing a.b( inside text.',
+          fromMs: 1000,
+          toMs: 5000,
+          score: 0.9,
+          similarity: 0.9,
+          sourceId: 'src-1',
+          sourceTitle: 'Regex Test Source',
+          projects: [{ id: 'p-a', name: '项目A' }],
+          reference: {
+            id: 'ref-1',
+            kind: 'video',
+            sourceId: 'src-1',
+            title: 'Regex Test Source',
+            url: 'https://example.com',
+            fromMs: 1000,
+            toMs: 5000,
+          },
+        },
+      ],
+    });
+
+    const renderer = await mount();
+    // Search with regex special characters: 'a.b('
+    await searchFor(renderer, 'a.b(');
+
+    expect(byTestId(renderer.root, 'workspace-search-results')).toBeDefined();
+    const knowledgeRow = byTestId(renderer.root, 'ws-knowledge-chunk-regex-1');
+    expect(knowledgeRow).toBeDefined();
+
+    // Check highlighted term
+    const highlights = knowledgeRow.findAll((node) => node.props['data-testid'] === 'search-highlight');
+    expect(highlights.length).toBeGreaterThan(0);
+    expect(highlights[0]!.children).toContain('a.b(');
+    expect(highlights[0]!.props.style?.color).toBe('#e8c79c');
+  });
+
+  it('renders explanatory text for empty sections per §3.9 without hiding the sections', async () => {
+    searchImpl = async (message) => ({
+      ok: true,
+      query: String(message.query),
+      projects: [{ id: 'p-a', name: '项目A', updatedAt: 1 }],
+      sources: [],
+      conversations: [],
+      knowledge: [],
+    });
+
+    const renderer = await mount();
+    await searchFor(renderer, '项目A');
+
+    // All sections are present
+    expect(byTestId(renderer.root, 'workspace-search-projects')).toBeDefined();
+    expect(byTestId(renderer.root, 'workspace-search-sources')).toBeDefined();
+    expect(byTestId(renderer.root, 'workspace-search-conversations')).toBeDefined();
+    expect(byTestId(renderer.root, 'workspace-search-knowledge')).toBeDefined();
+
+    // Empty sections render explanatory text
+    expect(text(byTestId(renderer.root, 'workspace-search-sources'))).toContain('没有标题或网址匹配的来源');
+    expect(text(byTestId(renderer.root, 'workspace-search-conversations'))).toContain('没有标题匹配的会话');
+    expect(text(byTestId(renderer.root, 'workspace-search-knowledge'))).toContain('没有内容匹配的知识片段');
+  });
+
+  it('renders clear button in search input when draft is typed and clears search on click', async () => {
+    const renderer = await mount();
+    expect(allByTestId(renderer.root, 'workspace-search-clear-btn')).toHaveLength(0);
+
+    // Typing search query shows clear button
+    act(() => {
+      byTestId(renderer.root, 'workspace-search-input').props.onChange({ target: { value: '测试查询' } });
+    });
+    expect(allByTestId(renderer.root, 'workspace-search-clear-btn')).toHaveLength(1);
+
+    // Clicking clear resets input
+    await click(renderer, 'workspace-search-clear-btn');
+    expect(byTestId(renderer.root, 'workspace-search-input').props.value).toBe('');
+    expect(allByTestId(renderer.root, 'workspace-search-clear-btn')).toHaveLength(0);
+  });
 });

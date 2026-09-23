@@ -1101,7 +1101,7 @@ export function Workspace() {
               placeholder="搜索项目、来源、会话和知识…"
               className="flex-1 min-w-0 border-0 bg-transparent text-[13px] text-fg outline-none placeholder:text-fg-subtle"
             />
-            {searchActive && searchDraft && (
+            {searchDraft && (
               <button
                 type="button"
                 data-testid="workspace-search-clear-btn"
@@ -1109,7 +1109,7 @@ export function Workspace() {
                 title="清除搜索"
                 onClick={() => {
                   setSearchDraft('');
-                  closeSearch();
+                  if (searchActive) closeSearch();
                 }}
                 className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-subtle hover:text-fg border-0 bg-transparent cursor-pointer"
               >
@@ -1922,13 +1922,13 @@ function EmptyDetailPlaceholder({
       className="flex h-full flex-col items-center justify-center p-8 text-center"
       data-testid="empty-detail-placeholder"
     >
-      <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-neutral-100 text-neutral-400 dark:bg-neutral-800 dark:text-neutral-500">
+      <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[rgba(196,154,108,0.08)] text-accent">
         <LayersIcon className="h-8 w-8" />
       </div>
-      <h3 className="mt-4 text-sm font-semibold text-neutral-800 dark:text-neutral-200">
+      <h3 className="mt-4 text-sm font-semibold text-fg">
         欢迎使用工作区
       </h3>
-      <p className="mt-1.5 max-w-sm text-xs text-neutral-400 dark:text-neutral-500">
+      <p className="mt-1.5 max-w-sm text-xs text-fg-muted">
         {hasProjects
           ? '请从左侧导航选择一个知识库项目查看其来源视频与发起会话，或选择一条历史会话查看基本信息。'
           : '还没有知识库项目。新建一个项目，再从侧边栏把正在观看的视频加入其中。'}
@@ -1938,7 +1938,7 @@ function EmptyDetailPlaceholder({
           type="button"
           data-testid="placeholder-create-project-btn"
           onClick={onCreateProject}
-          className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white shadow-xs transition hover:bg-blue-700"
+          className="mt-4 inline-flex items-center gap-1.5 rounded bg-accent px-3.5 py-2 text-xs font-medium text-accent-fg shadow-xs transition hover:bg-accent-hover border-0 cursor-pointer"
         >
           <PlusIcon className="h-4 w-4" />
           <span>新建项目</span>

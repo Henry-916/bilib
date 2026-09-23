@@ -271,7 +271,7 @@ export function ContextRail({
   if (collapsed) {
     return (
       <aside
-        className="flex w-12 shrink-0 flex-col items-center border-l border-neutral-200/80 bg-neutral-50/50 py-3 dark:border-neutral-800 dark:bg-neutral-900/50"
+        className="flex w-12 shrink-0 flex-col items-center bg-[#121110] py-3 select-none"
         data-testid="context-rail"
         data-collapsed="true"
       >
@@ -281,7 +281,7 @@ export function ContextRail({
             type="button"
             data-testid="expand-context-rail-btn"
             onClick={() => onToggleCollapse?.(false)}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800"
+            className="flex h-8 w-8 items-center justify-center rounded text-fg-subtle hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors border-0 bg-transparent cursor-pointer"
             title="展开右栏"
             aria-label="展开右栏"
           >
@@ -293,12 +293,12 @@ export function ContextRail({
             type="button"
             data-testid="rail-collapsed-sources-btn"
             onClick={() => onToggleCollapse?.(false)}
-            className="relative flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800"
+            className="relative flex h-8 w-8 items-center justify-center rounded text-fg-subtle hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors border-0 bg-transparent cursor-pointer"
             title={`来源列表 (${safeSources.length})`}
             aria-label={`来源列表 (${safeSources.length})`}
           >
             <VideoIcon className="h-4 w-4" />
-            <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-neutral-200 px-1 text-[9px] font-bold text-neutral-700 dark:bg-neutral-700 dark:text-neutral-200">
+            <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[rgba(196,154,108,0.14)] px-1 font-mono text-[9px] font-bold text-accent-text">
               {safeSources.length}
             </span>
           </button>
@@ -309,7 +309,7 @@ export function ContextRail({
               type="button"
               data-testid="rail-collapsed-import-btn"
               onClick={() => onToggleCollapse?.(false)}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40"
+              className="flex h-8 w-8 items-center justify-center rounded text-accent hover:bg-[rgba(196,154,108,0.08)] transition-colors border-0 bg-transparent cursor-pointer"
               title={importJob.active ? '导入任务进行中' : '导入任务详情'}
               aria-label={importJob.active ? '导入任务进行中' : '导入任务详情'}
             >
@@ -322,7 +322,7 @@ export function ContextRail({
             type="button"
             data-testid="rail-collapsed-settings-btn"
             onClick={() => onToggleCollapse?.(false)}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800"
+            className="flex h-8 w-8 items-center justify-center rounded text-fg-subtle hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors border-0 bg-transparent cursor-pointer"
             title="项目设置"
             aria-label="项目设置"
           >
