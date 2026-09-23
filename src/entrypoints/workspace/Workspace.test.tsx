@@ -11,6 +11,7 @@ import {
   type Project,
 } from '@/core/messaging';
 import { Workspace } from './Workspace';
+import * as themeModule from '@/ui/useTheme';
 
 function deferred<T>() {
   let resolve!: (val: T) => void;
@@ -2229,6 +2230,20 @@ describe('Workspace Entrypoint Component', () => {
       for (const s of p2Sources) {
         expect(s.props.className).not.toContain('border-blue-400');
       }
+    });
+
+    it('invokes useTheme hook when Workspace is mounted', async () => {
+      const spy = vi.spyOn(themeModule, 'useTheme');
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(spy).toHaveBeenCalled();
+      expect(document.documentElement.setAttribute).toHaveBeenCalledWith('data-theme-ready', '');
+      await act(async () => {
+        renderer.unmount();
+      });
+      spy.mockRestore();
     });
   });
 });

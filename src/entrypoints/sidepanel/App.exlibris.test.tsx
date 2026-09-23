@@ -797,4 +797,18 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     const noVideoTextarea = noVideoRenderer.root.findByType('textarea');
     expect(noVideoTextarea.props.placeholder).toBe('先打开一个视频，再回来问我');
   });
+
+  it('验收 9: 侧边栏 App 挂载时调用 useTheme 接入主题', async () => {
+    const themeModule = await import('@/ui/useTheme');
+    const spy = vi.spyOn(themeModule, 'useTheme');
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<App />);
+      renderers.push(renderer);
+    });
+
+    expect(spy).toHaveBeenCalled();
+    expect(document.documentElement.setAttribute).toHaveBeenCalledWith('data-theme-ready', '');
+    spy.mockRestore();
+  });
 });

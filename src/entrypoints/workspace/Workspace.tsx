@@ -7,6 +7,7 @@ import { useConversations } from '@/entrypoints/sidepanel/useConversations';
 import { useProjects, type Project } from '@/entrypoints/sidepanel/useProjects';
 import { DownloadIcon, EditIcon, TrashIcon, XIcon } from '@/entrypoints/sidepanel/icons';
 import { useHashRoute, type Route } from '@/ui/useHashRoute';
+import { useTheme } from '@/ui/useTheme';
 import { ContextPill } from '@/ui/components';
 import { NavTree } from './NavTree';
 import { ProjectMenu } from './ProjectMenu';
@@ -84,6 +85,7 @@ function assertOkReply(reply: unknown, fallback: string): void {
 }
 
 export function Workspace() {
+  useTheme();
   // Pure no-current-video context
   const projects = useProjects(null);
   const conversations = useConversations(null, { saveHistory: true });

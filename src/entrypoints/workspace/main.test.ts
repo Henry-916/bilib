@@ -20,7 +20,7 @@ describe('Workspace skin foundation and theme toggle removal', () => {
       vi.resetModules();
     });
 
-    it('sets document.documentElement.dataset.skin to exlibris and adds dark class before rendering', async () => {
+    it('sets document.documentElement.dataset.skin to exlibris and does not force dark class before rendering', async () => {
       const renderMock = vi.fn();
       vi.doMock('react-dom/client', () => ({
         default: {
@@ -36,7 +36,7 @@ describe('Workspace skin foundation and theme toggle removal', () => {
       await import('./main');
 
       expect(document.documentElement.dataset.skin).toBe('exlibris');
-      expect(document.documentElement.classList.contains('dark')).toBe(true);
+      expect(document.documentElement.classList.contains('dark')).toBe(false);
       expect(renderMock).toHaveBeenCalledTimes(1);
     });
   });

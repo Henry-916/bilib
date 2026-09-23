@@ -46,6 +46,7 @@ import {
   OverflowMenu,
   type OverflowMenuItem,
 } from '@/ui/components';
+import { useTheme } from '@/ui/useTheme';
 import { useAsr } from './useAsr';
 import { useChat, type ChatEntry, type ToolRun } from './useChat';
 import { useConversations } from './useConversations';
@@ -125,6 +126,7 @@ export function useIsNarrow(maxWidth = 380): boolean {
 }
 
 export function App() {
+  useTheme();
   const { tabId, state, loading, failure, refresh, fetchTranscript, seek } = useVideoState();
   const asr = useAsr(refresh);
   const [tab, setTab] = useState<Tab>('chat');
