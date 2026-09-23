@@ -60,23 +60,32 @@ describe('IndexedDB repositories', () => {
       const projectA = await createProject('Conversation A');
       const projectB = await createProject('Conversation B');
       const projectC = await createProject('Conversation C');
-      expect(normalizeConversationProjectIds([projectA.id, projectA.id, projectB.id])).toEqual([projectA.id, projectB.id]);
+      expect(normalizeConversationProjectIds([projectA.id, projectA.id])).toEqual([projectA.id]);
+      // A conversation belongs to at most one Project: a stored multi-Project
+      // scope fails closed instead of picking one.
+      expect(normalizeConversationProjectIds([projectA.id, projectB.id])).toEqual([]);
       // A corrupt entry fails the whole scope closed rather than repairing it.
-      expect(normalizeConversationProjectIds([projectA.id, '  ', projectB.id])).toEqual([]);
-      expect(normalizeConversationProjectIds([projectA.id, null, projectB.id])).toEqual([]);
+      expect(normalizeConversationProjectIds([projectA.id, '  '])).toEqual([]);
+      expect(normalizeConversationProjectIds([projectA.id, null])).toEqual([]);
       expect(normalizeConversationProjectIds([projectA.id, 4])).toEqual([]);
       expect(normalizeConversationProjectIds('project-a')).toEqual([]);
 
-      const conversation = await createConversation({ projectIds: [projectA.id, projectA.id, projectB.id] });
-      expect(conversation.projectIds).toEqual([projectA.id, projectB.id]);
-      expect((await setConversationProjects(conversation.id, [projectB.id, projectA.id]))?.projectIds).toEqual([projectB.id, projectA.id]);
-      expect((await addConversationProject(conversation.id, projectC.id))?.projectIds).toEqual([projectB.id, projectA.id, projectC.id]);
-      expect((await removeConversationProject(conversation.id, projectB.id))?.projectIds).toEqual([projectA.id, projectC.id]);
+      const conversation = await createConversation({ projectIds: [projectA.id, projectA.id] });
+      expect(conversation.projectIds).toEqual([projectA.id]);
+      await expect(createConversation({ projectIds: [projectA.id, projectB.id] }))
+        .rejects.toThrow('A conversation can belong to at most one project');
+      expect((await setConversationProjects(conversation.id, [projectB.id]))?.projectIds).toEqual([projectB.id]);
+      await expect(setConversationProjects(conversation.id, [projectB.id, projectA.id]))
+        .rejects.toThrow('A conversation can belong to at most one project');
+      // Joining another Project moves the conversation there.
+      expect((await addConversationProject(conversation.id, projectC.id))?.projectIds).toEqual([projectC.id]);
+      expect((await removeConversationProject(conversation.id, projectB.id))?.projectIds).toEqual([projectC.id]);
       await expect(createConversation({ projectIds: ['missing-project'] })).rejects.toThrow('Project not found');
       expect((await listConversations()).some((item) => item.projectIds?.includes('missing-project'))).toBe(false);
       await expect(setConversationProjects(conversation.id, ['missing-project'])).rejects.toThrow('Project not found');
       await expect(addConversationProject(conversation.id, 'missing-project')).rejects.toThrow('Project not found');
-      expect((await getConversation(conversation.id))?.projectIds).toEqual([projectA.id, projectC.id]);
+      expect((await getConversation(conversation.id))?.projectIds).toEqual([projectC.id]);
+      expect((await removeConversationProject(conversation.id, projectC.id))?.projectIds).toEqual([]);
       expect(await setConversationProjects('missing-conversation', [projectA.id])).toBeNull();
       expect(await addConversationProject('missing-conversation', projectA.id)).toBeNull();
       expect(await removeConversationProject('missing-conversation', projectA.id)).toBeNull();
@@ -273,26 +282,33 @@ describe('IndexedDB repositories', () => {
       }
 
       await dbPut(STORES.conversations, {
-        ...base, id: 'valid-duplicates', projectIds: ['project-a', 'project-b', 'project-a'],
+        ...base, id: 'valid-duplicates', projectIds: ['project-a', 'project-a'],
       });
-      expect((await getConversation('valid-duplicates'))?.projectIds).toEqual(['project-a', 'project-b']);
+      expect((await getConversation('valid-duplicates'))?.projectIds).toEqual(['project-a']);
       expect((await listConversations()).find((item) => item.id === 'valid-duplicates')?.projectIds)
-        .toEqual(['project-a', 'project-b']);
+        .toEqual(['project-a']);
+
+      // An unmigrated multi-Project scope is never narrowed on read.
+      await dbPut(STORES.conversations, {
+        ...base, id: 'legacy-multi-project', projectIds: ['project-a', 'project-b'],
+      });
+      expect((await getConversation('legacy-multi-project'))?.projectIds).toEqual([]);
+      expect((await listConversations()).find((item) => item.id === 'legacy-multi-project')?.projectIds)
+        .toEqual([]);
     });
 
     it('retains project scope across a fresh repository module load', async () => {
       const projectA = await createProject('Restart A');
-      const projectB = await createProject('Restart B');
       const conversation = await createConversation({ title: 'Restart scope' });
-      const updated = await setConversationProjects(conversation.id, [projectA.id, projectB.id]);
+      const updated = await setConversationProjects(conversation.id, [projectA.id]);
       expect(updated).not.toBeNull();
-      expect(updated!.projectIds).toEqual([projectA.id, projectB.id]);
+      expect(updated!.projectIds).toEqual([projectA.id]);
 
       vi.resetModules();
       const freshConversations = await import('./conversations');
       const restored = await freshConversations.getConversation(conversation.id);
       expect(restored).not.toBeNull();
-      expect(restored!.projectIds).toEqual([projectA.id, projectB.id]);
+      expect(restored!.projectIds).toEqual([projectA.id]);
     });
 
     it('only auto-titles a conversation that still has the default title', async () => {

@@ -47,14 +47,24 @@ function validateProjectsInTransaction(
  * empty scope, and a single malformed, sparse, non-string, or blank entry fails
  * the entire scope closed rather than leaking a partial list the writer could
  * never have produced. Duplicate valid IDs are deduplicated while keeping first
- * occurrence order. Callers that must reject bad input instead of scoping to
+ * occurrence order. A conversation belongs to at most one Project, so a scope
+ * that still names several (written by an older build and not yet migrated)
+ * fails closed too. Callers that must reject bad input instead of scoping to
  * none (writes) use {@link validateConversationProjectIds}.
  */
 export function normalizeConversationProjectIds(value: unknown): string[] {
+  const result = dedupeProjectIds(value);
+  return result !== null && result.length <= MAX_CONVERSATION_PROJECTS ? result : [];
+}
+
+/** A conversation retrieves from the Sources of at most one Project. */
+export const MAX_CONVERSATION_PROJECTS = 1;
+
+function dedupeProjectIds(value: unknown): string[] | null {
   if (!Array.isArray(value)) return [];
   const result: string[] = [];
   for (const item of value) {
-    if (!isNonEmptyString(item)) return [];
+    if (!isNonEmptyString(item)) return null;
     if (!result.includes(item)) result.push(item);
   }
   return result;
@@ -63,15 +73,14 @@ export function normalizeConversationProjectIds(value: unknown): string[] {
 function validateConversationProjectIds(value: unknown): string[] {
   // Strict write gate: unlike the read-side normalizer, a caller-supplied scope
   // is rejected loudly so a malformed request never persists at all.
-  if (!Array.isArray(value)) {
+  const result = Array.isArray(value) ? dedupeProjectIds(value) : null;
+  if (result === null) {
     throw new Error('Project IDs must be an array of non-empty strings');
   }
-  for (let index = 0; index < value.length; index += 1) {
-    if (!isNonEmptyString(value[index])) {
-      throw new Error('Project IDs must be an array of non-empty strings');
-    }
+  if (result.length > MAX_CONVERSATION_PROJECTS) {
+    throw new Error('A conversation can belong to at most one project');
   }
-  return normalizeConversationProjectIds(value);
+  return result;
 }
 
 function normalizeConversation(conversation: StoredConversation): Conversation {
@@ -267,8 +276,8 @@ export async function addConversationProject(conversationId: string, projectId: 
       const conversation = request.result as StoredConversation | undefined;
       if (!conversation || conversation.status === 'deleted') { complete(null); return; }
       validateProjectsInTransaction(transaction.objectStore(STORES.projects), [projectId], () => {
-        const projectIds = normalizeConversationProjectIds([...normalizeConversationProjectIds(conversation.projectIds), projectId]);
-        const updated = normalizeConversation({ ...conversation, projectIds, updatedAt: Date.now() });
+        // At most one Project: joining another one moves the conversation.
+        const updated = normalizeConversation({ ...conversation, projectIds: [projectId], updatedAt: Date.now() });
         conversations.put(updated);
         complete(updated);
       }, fail);

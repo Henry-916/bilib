@@ -146,13 +146,17 @@ describe('SEARCH_WORKSPACE', () => {
   });
 
   it('a deleted Project leaks nothing: not listed, its only Sources and Knowledge disappear, conversations drop it from scope', async () => {
-    await createConversation({ title: 'Alpha 笔记会话', projectIds: [projectA.id, projectB.id] });
+    await createConversation({ title: 'Alpha 笔记会话', projectIds: [projectA.id] });
+    await createConversation({ title: 'Alpha 另一会话', projectIds: [projectB.id] });
     await handleMessage({ type: 'DELETE_PROJECT', projectId: projectA.id }, sender);
 
     const results = await search('alpha');
     expect(results.projects).toEqual([]);
     expect(results.sources).toEqual([]);
-    expect(results.conversations[0]!.projects.map((p) => p.id)).toEqual([projectB.id]);
+    const projectsByTitle = Object.fromEntries(
+      results.conversations.map((c) => [c.title, c.projects.map((p) => p.id)]),
+    );
+    expect(projectsByTitle).toEqual({ 'Alpha 笔记会话': [], 'Alpha 另一会话': [projectB.id] });
     expect((await search('alphaknow')).knowledge).toEqual([]);
     // Shared survives through B.
     expect((await search('shared')).sources[0]!.projects.map((p) => p.id)).toEqual([projectB.id]);

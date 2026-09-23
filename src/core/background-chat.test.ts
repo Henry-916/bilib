@@ -524,7 +524,7 @@ describe('background chat port', () => {
 
   it('runs a durable project-only send with {conversationId, projectIds} and never probes a tab', async () => {
     durableSessionIds.add('project-session');
-    durableProjectIds.set('project-session', ['p1', 'p2']);
+    durableProjectIds.set('project-session', ['p1']);
     const chat = connectChatPort();
 
     chat.send({ type: 'send', sessionId: 'project-session', text: 'cross-video question' });
@@ -535,7 +535,7 @@ describe('background chat port', () => {
     expect(getConversation).toHaveBeenCalledWith('project-session');
     const deps = lastRunTurnDeps();
     expect(Object.keys(deps.tools).sort()).toEqual(['conversationId', 'projectIds']);
-    expect(deps.tools).toEqual({ conversationId: 'project-session', projectIds: ['p1', 'p2'] });
+    expect(deps.tools).toEqual({ conversationId: 'project-session', projectIds: ['p1'] });
   });
 
   it('emits a no-available-context error without a tab or project scope and never reaches the model', async () => {
@@ -586,7 +586,7 @@ describe('background chat port', () => {
 
   it('exposes the live active video and the durable project scope together in the tools context', async () => {
     durableSessionIds.add('project-session');
-    durableProjectIds.set('project-session', ['p1', 'p2']);
+    durableProjectIds.set('project-session', ['p1']);
     const chat = connectChatPort();
 
     chat.send({ type: 'send', tabId: 1, sessionId: 'project-session', text: 'hello' });
@@ -595,7 +595,7 @@ describe('background chat port', () => {
     const deps = lastRunTurnDeps();
     expect(deps.tools).toEqual({
       conversationId: 'project-session',
-      projectIds: ['p1', 'p2'],
+      projectIds: ['p1'],
       activeVideo: expect.objectContaining({
         tabId: 1,
         title: 'Video title',
@@ -618,7 +618,7 @@ describe('background chat port', () => {
 
   it('marks a video turn as knowledge-scoped only when the durable conversation grants projects', async () => {
     durableSessionIds.add('project-session');
-    durableProjectIds.set('project-session', ['p1', 'p2']);
+    durableProjectIds.set('project-session', ['p1']);
     const chat = connectChatPort();
 
     chat.send({ type: 'send', tabId: 1, sessionId: 'project-session', text: 'hello' });
@@ -876,7 +876,7 @@ describe('background chat port', () => {
 
   it('UPDATE_CONVERSATION narrowing revokes only that conversation turns, and only after the update succeeds', async () => {
     durableSessionIds.add('session-2');
-    durableProjectIds.set('session-1', ['p1', 'p2']);
+    durableProjectIds.set('session-1', ['p2']);
     durableProjectIds.set('session-2', ['p3']);
     const turns = new Map<string, HangingTurn>();
     const release = deferred<void>();
@@ -908,8 +908,8 @@ describe('background chat port', () => {
     expect(reply).toBe(updated);
     expect(abortedDuringUpdate).toBe(false);
 
-    // The victim tracked ['p1','p2'] after its durable read; p2 is gone from
-    // the updated scope, so exactly that turn is revoked. The bystander's
+    // The victim tracked ['p2'] after its durable read; the update moved the
+    // conversation to p1, so p2 is gone and exactly that turn is revoked. The bystander's
     // tracked ['p3'] and the untracked ephemeral turn are none of this
     // conversation's business.
     expect(turns.get('victim')!.signal.aborted).toBe(true);
@@ -963,17 +963,17 @@ describe('background chat port', () => {
     await waitForRunTurnCount(1);
     const isAborted = () => turns.get('guarded')!.signal.aborted;
 
-    // Addition: tracked ['p1'] is still inside the updated scope.
-    setConversationProjects.mockResolvedValueOnce({ id: 'session-1', projectIds: ['p1', 'p2'] });
+    // Re-saving the same Project: tracked ['p1'] is still the updated scope.
+    setConversationProjects.mockResolvedValueOnce({ id: 'session-1', projectIds: ['p1'] });
     await handleMessage(
-      { type: 'UPDATE_CONVERSATION', conversationId: 'session-1', patch: { projectIds: ['p1', 'p2'] } },
+      { type: 'UPDATE_CONVERSATION', conversationId: 'session-1', patch: { projectIds: ['p1'] } },
       sender,
     );
     expect(isAborted()).toBe(false);
 
     // Title-only edit on the generic route: the scope round-trips unchanged.
     const updateMock = updateConversation as unknown as ReturnType<typeof vi.fn>;
-    updateMock.mockResolvedValueOnce({ id: 'session-1', title: 'Renamed', projectIds: ['p1', 'p2'] });
+    updateMock.mockResolvedValueOnce({ id: 'session-1', title: 'Renamed', projectIds: ['p1'] });
     await handleMessage(
       { type: 'UPDATE_CONVERSATION', conversationId: 'session-1', patch: { title: 'Renamed' } },
       sender,
@@ -1007,7 +1007,7 @@ describe('background chat port', () => {
 
   it('DELETE_PROJECT revokes exactly the tracked turns scoped to it once the delete succeeds', async () => {
     durableSessionIds.add('session-2');
-    durableProjectIds.set('session-1', ['p1', 'p2']);
+    durableProjectIds.set('session-1', ['p2']);
     durableProjectIds.set('session-2', ['p3']);
     const turns = new Map<string, HangingTurn>();
     const release = deferred<void>();
@@ -1273,7 +1273,7 @@ describe('background chat port', () => {
 
   it('never revokes ephemeral or history-disabled turns for removed scope, conversation deletes or clears', async () => {
     getSettings.mockResolvedValue(settings(false));
-    durableProjectIds.set('session-1', ['p1', 'p2']);
+    durableProjectIds.set('session-1', ['p1']);
     const turns = new Map<string, HangingTurn>();
     const release = deferred<void>();
     for (let index = 0; index < 2; index++) {
@@ -1341,7 +1341,7 @@ describe('background chat port', () => {
 
   it('gives a history-off turn on an existing durable scoped conversation an empty scope and no durable identity', async () => {
     getSettings.mockResolvedValue(settings(false));
-    durableProjectIds.set('session-1', ['p1', 'p2']);
+    durableProjectIds.set('session-1', ['p1']);
     const turns = new Map<string, HangingTurn>();
     const release = deferred<void>();
     runTurn.mockImplementationOnce(hangingRunTurn(turns, release));
@@ -1374,7 +1374,7 @@ describe('background chat port', () => {
 
   it('REMOVE_SOURCE_FROM_PROJECT revokes durable turns scoped to that project only after the removal succeeds', async () => {
     durableSessionIds.add('session-2');
-    durableProjectIds.set('session-1', ['p1', 'p2']);
+    durableProjectIds.set('session-1', ['p2']);
     durableProjectIds.set('session-2', ['p3']);
     const turns = new Map<string, HangingTurn>();
     const release = deferred<void>();

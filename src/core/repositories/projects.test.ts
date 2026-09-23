@@ -688,7 +688,7 @@ describe('Project and Source repositories', () => {
     const projectA = await createProject('Conversation project A');
     const projectB = await createProject('Conversation project B');
     const conversationA = await createConversation({ title: 'Only A', projectIds: [projectA.id] });
-    const conversationAB = await createConversation({ title: 'A and B', projectIds: [projectA.id, projectB.id] });
+    const conversationAB = await createConversation({ title: 'Only B', projectIds: [projectB.id] });
 
     const messages: ConversationMessage[] = [
       {
@@ -808,12 +808,17 @@ describe('Project and Source repositories', () => {
       cueIndices: [0],
     });
 
-    // 2. A Conversation has an explicit durable scope containing both Project IDs
+    // 2. One Conversation per Project (a conversation belongs to at most one):
+    //    the one in Project B survives Project A's deletion.
+    const conversationInA = await createConversation({
+      title: 'P8 Project A Conversation',
+      projectIds: [projectA.id],
+    });
     const conversation = await createConversation({
       title: 'P8 Shared Scope Conversation',
-      projectIds: [projectA.id, projectB.id],
+      projectIds: [projectB.id],
     });
-    expect(conversation.projectIds).toEqual([projectA.id, projectB.id]);
+    expect(conversation.projectIds).toEqual([projectB.id]);
 
     const initialMessage: ConversationMessage = {
       id: 'msg_p8_1',
@@ -833,7 +838,7 @@ describe('Project and Source repositories', () => {
     expect(await hasSourceMembership(source.id)).toBe(true);
     expect(await listProjectSources(projectA.id)).toEqual([expect.objectContaining({ id: source.id })]);
     expect(await listProjectSources(projectB.id)).toEqual([expect.objectContaining({ id: source.id })]);
-    const initialHits = await searchKnowledge('shared', { projectIds: conversation.projectIds });
+    const initialHits = await searchKnowledge('shared', { projectIds: [projectA.id, projectB.id] });
     expect(initialHits).toHaveLength(1);
     expect(initialHits[0]?.chunk.id).toBe(chunkId);
     expect(initialHits[0]?.projectIds).toEqual(expect.arrayContaining([projectA.id, projectB.id]));
@@ -860,7 +865,8 @@ describe('Project and Source repositories', () => {
     expect(await getProject(survivingProject.id)).toEqual(survivingProject);
     expect(await getSource(survivingSource.id)).toEqual(survivingSource);
 
-    // Durable conversation scope is normalized to surviving project and usable:
+    // The deleted Project's conversation loses its scope; the surviving one keeps it and stays usable:
+    expect((await getConversation(conversationInA.id))?.projectIds).toEqual([]);
     const convAfterFirst = await getConversation(conversation.id);
     expect(convAfterFirst?.projectIds).toEqual([projectB.id]);
     const hitsAfterFirst = await searchKnowledge('shared', { projectIds: convAfterFirst!.projectIds });

@@ -65,10 +65,16 @@ describe('resolveAgentExecutionContext', () => {
     expect(getConversation).toHaveBeenCalledWith('conv-1');
   });
 
-  it('derives multiple projects and drops duplicates without reordering', async () => {
-    getConversation.mockResolvedValue(durable(['p2', 'p1', 'p2']));
+  it('derives the single project and drops duplicates', async () => {
+    getConversation.mockResolvedValue(durable(['p2', 'p2']));
     const ctx = await resolveAgentExecutionContext({ conversationId: 'conv-1' });
-    expect(ctx.projectIds).toEqual(['p2', 'p1']);
+    expect(ctx.projectIds).toEqual(['p2']);
+  });
+
+  it('fails closed for a stored scope that names more than one project', async () => {
+    getConversation.mockResolvedValue(durable(['p2', 'p1']));
+    const ctx = await resolveAgentExecutionContext({ conversationId: 'conv-1' });
+    expect(ctx.projectIds).toEqual([]);
   });
 
   it('returns an empty scope for a durable conversation with no projects', async () => {
@@ -111,10 +117,10 @@ describe('resolveAgentExecutionContext', () => {
 
   it('delegates scope resolution to the repository canonical normalizer', async () => {
     const canonical = vi.spyOn(conversationRepository, 'normalizeConversationProjectIds');
-    getConversation.mockResolvedValue(durable(['p2', 'p1', 'p2']));
+    getConversation.mockResolvedValue(durable(['p2', 'p2']));
     const ctx = await resolveAgentExecutionContext({ conversationId: 'conv-1' });
-    expect(ctx.projectIds).toEqual(['p2', 'p1']);
-    expect(canonical).toHaveBeenCalledWith(['p2', 'p1', 'p2']);
+    expect(ctx.projectIds).toEqual(['p2']);
+    expect(canonical).toHaveBeenCalledWith(['p2', 'p2']);
     canonical.mockRestore();
   });
 

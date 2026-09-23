@@ -2093,7 +2093,7 @@ describe('background chat Port flow with real Agent and ReadableStream', () => {
 
   it('durable project-only send runs without a tab, probes nothing, and advertises only knowledge tools', async () => {
     durableSessionIds.add('project-session');
-    durableProjectIds.set('project-session', ['project-a', 'project-b']);
+    durableProjectIds.set('project-session', ['project-a']);
     const fetchMock = stubFetch(async () =>
       sseResponse([
         data({ choices: [{ delta: { content: '项目答案。' }, finish_reason: 'stop' }] }),
@@ -2215,7 +2215,7 @@ describe('background chat Port flow with real Agent and ReadableStream', () => {
   });
 
   it('active video and durable project scope coexist in the tool surface and the video prompt', async () => {
-    durableProjectIds.set('session-1', ['project-a', 'project-b']);
+    durableProjectIds.set('session-1', ['project-a']);
     const fetchMock = stubFetch(async () =>
       sseResponse([data({ choices: [{ delta: { content: '两者兼备。' }, finish_reason: 'stop' }] })]),
     );
@@ -2248,7 +2248,6 @@ describe('background chat Port flow with real Agent and ReadableStream', () => {
     // Scope is a bare authorization: the identifiers themselves never cross
     // into the prompt where the model could echo or widen them.
     expect(system).not.toContain('project-a');
-    expect(system).not.toContain('project-b');
   });
 
   it('unscoped video turn keeps the existing video-only prompt with knowledge tools absent', async () => {
@@ -2422,7 +2421,7 @@ describe('background chat Port flow with real Agent and ReadableStream', () => {
   });
 
   it('model-driven knowledge search executes against the durable project scope only', async () => {
-    durableProjectIds.set('session-1', ['project-a', 'project-b']);
+    durableProjectIds.set('session-1', ['project-a']);
     searchKnowledgeMock.mockResolvedValueOnce([
       {
         chunk: {
@@ -2481,7 +2480,7 @@ describe('background chat Port flow with real Agent and ReadableStream', () => {
     expect(searchKnowledgeMock).toHaveBeenCalledOnce();
     expect(searchKnowledgeMock.mock.calls[0]).toEqual([
       '关键词',
-      { projectIds: ['project-a', 'project-b'] },
+      { projectIds: ['project-a'] },
       5,
     ]);
     expect(
@@ -3133,7 +3132,7 @@ describe('background chat Port flow with real Agent and ReadableStream', () => {
 
   it('UPDATE_CONVERSATION narrowing revokes the in-flight model call only for that conversation, after the update persists', async () => {
     durableSessionIds.add('session-2');
-    durableProjectIds.set('session-1', ['project-a', 'project-b']);
+    durableProjectIds.set('session-1', ['project-b']);
     durableProjectIds.set('session-2', ['project-c']);
 
     // Behave like a real network per conversation: the victim's request hangs

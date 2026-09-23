@@ -1,6 +1,7 @@
 export const DATA_MIGRATION_META_KEY = 'dataMigrationVersion';
 export const PROJECT_DATA_MIGRATION_VERSION = 2;
 import { isCanonicalMembershipTuple } from '../repositories/memberships';
+import { runConversationScopeMigration } from './conversation-scope-v1';
 
 const P1_DATA_MIGRATION_VERSION = 1;
 const LEGACY_PROJECT_ID = 'system:legacy-knowledge';
@@ -165,7 +166,9 @@ function runMigrationTransaction(
 }
 
 export function runDataMigrations(db: IDBDatabase): Promise<void> {
-  return runProjectV1Migration(db).then(() => runLegacyKnowledgeMigration(db));
+  return runProjectV1Migration(db)
+    .then(() => runLegacyKnowledgeMigration(db))
+    .then(() => runConversationScopeMigration(db));
 }
 
 function runLegacyKnowledgeMigration(db: IDBDatabase): Promise<void> {

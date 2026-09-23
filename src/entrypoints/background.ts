@@ -3006,9 +3006,10 @@ type TurnActiveVideo = NonNullable<ToolContext['activeVideo']> &
 
 /**
  * Fail-closed mirror of the resolver's `projectIds` normalization: a missing
- * or legacy record without `projectIds` gets no scope, and a single corrupt
- * entry fails the whole list rather than leaking a partial one. Background
- * needs the conversation record itself to tell "existing" from
+ * or legacy record without `projectIds` gets no scope, a single corrupt entry
+ * fails the whole list rather than leaking a partial one, and a scope naming
+ * more than one Project (never written any more) gets no scope either.
+ * Background needs the conversation record itself to tell "existing" from
  * "missing/deleted" — which the resolver does not expose — so it performs the
  * one repository read per turn and assembles
  * `{ conversationId?, projectIds, activeVideo? }` locally from this result.
@@ -3020,7 +3021,7 @@ function toDurableProjectIds(value: unknown): string[] {
     if (typeof item !== 'string' || item.trim().length === 0) return [];
     if (!ids.includes(item)) ids.push(item);
   }
-  return ids;
+  return ids.length <= 1 ? ids : [];
 }
 
 async function runCommand(
