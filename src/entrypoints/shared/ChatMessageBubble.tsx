@@ -680,19 +680,21 @@ export function ToolStep({
 
   const statusIcon =
     tool.status === 'error' ? (
-      <XIcon className="h-3.5 w-3.5 text-red-500" />
+      <XIcon className="h-3.5 w-3.5 text-danger" />
     ) : tool.status === 'running' ? (
       <span className="h-2 w-2 animate-pulse rounded-full bg-accent" />
     ) : waiting ? (
-      <AlertCircleIcon className="h-3.5 w-3.5 text-amber-500" />
+      <AlertCircleIcon className="h-3.5 w-3.5 text-warn" />
     ) : (
-      <CheckIcon className="h-3.5 w-3.5 text-emerald-500" />
+      <CheckIcon className="h-3.5 w-3.5 text-ok" />
     );
 
   const containerClass =
     skin === 'exlibris'
       ? `overflow-hidden rounded-[4px] text-meta transition-colors ${
-          waiting ? 'border border-amber-300 bg-amber-950/40' : 'bg-surface'
+          waiting
+            ? 'border border-[rgb(var(--vsub-warn-rgb)/0.35)] bg-[rgb(var(--vsub-warn-rgb)/0.08)]'
+            : 'bg-surface'
         }`
       : `overflow-hidden rounded-xl border text-meta transition-colors ${
           waiting
@@ -741,7 +743,7 @@ export function ToolStep({
           }
           data-testid="tool-confirm-section"
         >
-          <p className="text-meta leading-snug text-amber-900 dark:text-amber-200">
+          <p className="text-meta leading-snug text-warn">
             {tool.write ? '这个调用会改动对方的数据，确定执行？' : '确定执行这个调用？'}
           </p>
           <div className="mt-2 flex items-center justify-end gap-2">
@@ -755,7 +757,7 @@ export function ToolStep({
             </button>
             <button
               type="button"
-              className="shrink-0 rounded-md bg-amber-600 px-2.5 py-1 text-meta font-medium text-white transition-colors hover:bg-amber-500"
+              className="shrink-0 rounded-md bg-warn px-2.5 py-1 text-meta font-medium text-panel transition-opacity hover:opacity-90"
               onClick={() => onConfirm?.(tool.id, true)}
               data-testid="tool-confirm-allow"
             >
