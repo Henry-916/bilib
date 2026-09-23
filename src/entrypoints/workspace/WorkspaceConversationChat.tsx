@@ -143,7 +143,7 @@ export function WorkspaceConversationChat({
       {/* Input Area (Composer Dock) */}
       <div className="px-10 pb-6 pt-3 shrink-0">
         <div className="max-w-[760px] mx-auto w-full">
-          <div className="bg-surface border border-input rounded-[7px] p-[5px_6px_6px_6px]">
+          <div className="bg-surface border border-input rounded-[7px] p-[5px_6px_6px_6px] shadow-[var(--vsub-shadow-dock)]">
             <label htmlFor="workspace-chat-textarea" className="sr-only">
               提问
             </label>

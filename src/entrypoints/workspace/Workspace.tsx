@@ -1555,7 +1555,7 @@ export function Workspace() {
 
                 {/* Bottom Composer Dock */}
                 <div className="pb-6">
-                  <div className="bg-surface border border-input rounded-[7px] p-[5px_6px_6px_6px]">
+                  <div className="bg-surface border border-input rounded-[7px] p-[5px_6px_6px_6px] shadow-[var(--vsub-shadow-dock)]">
                     <label htmlFor="project-overview-composer" className="sr-only">
                       提问
                     </label>
