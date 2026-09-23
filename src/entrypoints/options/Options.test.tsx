@@ -556,6 +556,7 @@ describe("Options component navigation and behaviors", () => {
     expect(themeRadios).toHaveLength(3);
     const systemRadio = themeRadios.find((b) => b.props["aria-checked"] === true);
     expect(systemRadio).toBeDefined();
+    expect(systemRadio).toBe(themeRadios[0]);
 
     const darkRadio = themeRadios.find((b) =>
       b.findAll((node) => node.props.children === "深色").length > 0
@@ -564,6 +565,7 @@ describe("Options component navigation and behaviors", () => {
     await act(async () => {
       darkRadio?.props.onClick();
     });
+    expect(send.mock.calls.some(([m]) => m.type === "UPDATE_SETTINGS" && m.patch?.theme === "dark")).toBe(true);
 
     // 2. Navigate to knowledge tab
     const knowledgeTab = renderer.root.findAll((node) => node.props.role === "tab").find((t) => t.props.id === "tab-knowledge");
@@ -707,7 +709,9 @@ describe("Options component navigation and behaviors", () => {
 
     const setCalls = send.mock.calls.filter(([m]) => m.type === "SET_SETTINGS");
     const lastCall = setCalls[setCalls.length - 1];
-    expect(lastCall![0].settings.activeProviderId).not.toBe("prov-1");
+    const addedProvider = lastCall![0].settings.providers.find((provider: Settings['providers'][number]) => provider.name === "DeepSeek");
+    expect(addedProvider).toBeDefined();
+    expect(lastCall![0].settings.activeProviderId).toBe(addedProvider!.id);
   });
 
   it("renders accessible Switch with role=switch and preserves id", async () => {

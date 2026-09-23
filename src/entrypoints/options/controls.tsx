@@ -34,11 +34,14 @@ export function Switch({
   ...rest
 }: SwitchProps) {
   const isChecked = Boolean(checked);
+  const [uncontrolledChecked, setUncontrolledChecked] = useState(Boolean(defaultChecked));
+  const visualChecked = checked === undefined ? uncontrolledChecked : isChecked;
   const displayLabel = label ?? children;
 
   const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
     onChange?.(event);
     const nextChecked = event?.target ? event.target.checked : Boolean(event);
+    if (checked === undefined) setUncontrolledChecked(nextChecked);
     onCheckedChange?.(nextChecked);
   };
 
@@ -58,14 +61,14 @@ export function Switch({
           defaultChecked={defaultChecked}
           disabled={disabled}
           onChange={handleChange}
-          aria-checked={checked !== undefined ? isChecked : undefined}
+          aria-checked={visualChecked}
           className="peer sr-only"
           {...rest}
         />
         <span
           aria-hidden="true"
           className={`block h-[15px] w-[26px] rounded-[3px] transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-accent-soft ${
-            isChecked
+            visualChecked
               ? 'bg-[rgb(var(--vsub-accent-rgb)/0.5)]'
               : 'bg-[rgb(var(--vsub-accent-rgb)/0.14)]'
           }`}
@@ -73,7 +76,7 @@ export function Switch({
         <span
           aria-hidden="true"
           className={`pointer-events-none absolute top-[2px] h-[11px] w-[11px] rounded-[2px] transition-all ${
-            isChecked ? 'left-[13px] bg-panel' : 'left-[2px] bg-fg-muted'
+            visualChecked ? 'left-[13px] bg-panel' : 'left-[2px] bg-fg-muted'
           }`}
         />
       </span>
@@ -112,16 +115,18 @@ export function Field({
   htmlFor,
   className,
 }: FieldProps) {
+  const child = React.Children.only(children);
+  const inferredId = React.isValidElement<{ id?: string }>(child) ? child.props.id : undefined;
   return (
-    <label htmlFor={htmlFor} className={`block ${className ?? ''}`}>
-      <span className="mb-1.5 block text-[12.5px] text-fg-body">{label}</span>
+    <div className={`block ${className ?? ''}`}>
+      <label htmlFor={htmlFor ?? inferredId} className="mb-1.5 block text-[12.5px] text-fg-body">{label}</label>
       {children}
       {hint ? (
         <span className="mt-1.5 block text-[11.5px] leading-relaxed text-fg-subtle">
           {hint}
         </span>
       ) : null}
-    </label>
+    </div>
   );
 }
 

@@ -104,7 +104,7 @@ export const PAGE_META: Record<CategoryId, { description: ReactNode }> = {
   },
   knowledge: {
     description:
-      'Agent 回答时检索已抓取的字幕和外部来源。词法模式使用浏览器自带的分词与倒排索引；混合模式额外调用 Embedding 模型计算语义相似度，并在保存后后台建立向量索引。',
+      'Agent 回答时检索已抓取的字幕和外部来源。词法模式使用浏览器自带的分词与倒排索引；混合模式额外调用 Embedding 模型计算语义相似度，并在保存后后台建立向量索引。Workspace 中的知识浏览与统一搜索始终使用关键词检索。',
   },
   prompts: {
     description: (
