@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>浅色 · 定稿 · 对话态</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
+<style>
+body { margin: 0; background: #f9f7f3; }
+.serif { font-family: 'Newsreader', Georgia, 'Songti SC', 'Source Han Serif SC', 'Noto Serif SC', STSong, SimSun, serif; }
+.sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+a { color: #a0703f; } a:hover { color: #7d5226; }
+@keyframes chip-in { from { opacity: 0; transform: scale(.94); } to { opacity: 1; transform: none; } }
+.chip-in { animation: chip-in .16s cubic-bezier(.2,0,0,1) both; }
+@keyframes tip-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.tip-in { animation: tip-in .14s cubic-bezier(.2,0,0,1) both; }
+@media (prefers-reduced-motion: reduce) { .chip-in, .tip-in { animation: none; } }
+textarea::placeholder, input::placeholder { color: #6d6356; }
+</style>
+</helmet>
+
+<div class="sans" style="width: 400px; height: 860px; box-sizing: border-box; background: #f9f7f3; color: #2b2620; display: flex; flex-direction: column; overflow: hidden;">
+
+  <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 14px 16px 0 16px; flex-shrink: 0;">
+    <div style="display: flex; align-items: center; gap: 7px; min-width: 0;">
+      <span aria-hidden="true" style="width: 7px; height: 7px; border: 1px solid #a0703f; transform: rotate(45deg); flex-shrink: 0;"></span>
+      <span class="serif" style="font-size: 11.5px; letter-spacing: 0.22em; text-transform: uppercase; color: #a0703f;">Ex Libris</span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 2px; flex-shrink: 0;">
+      <button type="button" aria-label="新对话" title="新对话" style="width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; border-radius: 15px; color: #6f6558; cursor: pointer;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button type="button" aria-label="更多" title="历史会话 · 加入项目 · 设置" style="width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; border-radius: 15px; color: #6f6558; cursor: pointer;"><svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor"><circle cx="3" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="13" cy="8" r="1.3"/></svg></button>
+    </div>
+  </div>
+
+  <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 13px 16px 0 16px; flex-shrink: 0;">
+    <div style="display: flex; gap: 20px;">
+      <button type="button" class="serif" style="border: 0; background: transparent; padding: 0 0 7px 0; font-size: 14.5px; color: #2b2620; box-shadow: inset 0 -1px 0 0 #a0703f; cursor: pointer;">对话</button>
+      <button type="button" class="serif" style="border: 0; background: transparent; padding: 0 0 7px 0; font-size: 14.5px; color: #6f6558; cursor: pointer; display: flex; align-items: baseline; gap: 6px;">
+        <span>字幕</span><span class="mono" style="font-size: 10px; color: #6d6356;">248</span>
+      </button>
+    </div>
+    <span class="mono" style="font-size: 9.5px; letter-spacing: 0.1em; color: #6d6356; flex-shrink: 0;">01:19:04 · STAMPED</span>
+  </div>
+
+  <div style="margin: 0 16px; height: 1px; background: rgba(160,112,63,0.12); flex-shrink: 0;"></div>
+
+  <div style="padding: 10px 16px 0 16px; flex-shrink: 0;">
+    <div class="mono" style="font-size: 10px; color: #6d6356; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">Karpathy // Deep Dive into LLMs · 3:31:24</div>
+  </div>
+
+  <div style="flex-grow: 1; overflow: hidden; padding: 16px 16px 0 16px; display: flex; flex-direction: column; gap: 18px;">
+
+    <div style="display: flex; justify-content: flex-end;">
+      <div class="serif" style="max-width: 85%; background: #eeeae3; border: 1px solid rgba(110,84,49,0.3); border-radius: 4px; padding: 10px 14px; font-size: 14px; line-height: 1.7; color: #2b2620;">预训练和后训练到底差异在哪？</div>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 13px;">
+      <div class="serif" style="font-size: 10px; letter-spacing: 0.2em; text-transform: uppercase; color: #6e5431;">Annotation · 41 Cues Read</div>
+
+      <div class="serif" style="font-size: 14px; line-height: 1.78; color: #3d362e;">
+        <p style="margin: 0 0 12px 0;">两个阶段的目标之间有一道分水岭。</p>
+        <p style="margin: 0;">预训练产出的只是一个「文档模拟器」；后训练（SFT 与强化学习）才<span style="color: #7a4f25;">给它换上了一副人格</span>，把它塑造成一个懂得回答指令的对话者。</p>
+      </div>
+
+      <div style="position: relative; border: 1px solid rgba(160,112,63,0.2); border-radius: 6px; background: rgba(255,255,255,0.92); padding: 16px 15px 14px 15px;">
+        <span aria-hidden="true" style="position: absolute; top: 5px; left: 5px; width: 7px; height: 7px; border-top: 1px solid rgba(160,112,63,0.4); border-left: 1px solid rgba(160,112,63,0.4);"></span>
+        <span aria-hidden="true" style="position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-top: 1px solid rgba(160,112,63,0.4); border-right: 1px solid rgba(160,112,63,0.4);"></span>
+        <span aria-hidden="true" style="position: absolute; bottom: 5px; left: 5px; width: 7px; height: 7px; border-bottom: 1px solid rgba(160,112,63,0.4); border-left: 1px solid rgba(160,112,63,0.4);"></span>
+        <span aria-hidden="true" style="position: absolute; bottom: 5px; right: 5px; width: 7px; height: 7px; border-bottom: 1px solid rgba(160,112,63,0.4); border-right: 1px solid rgba(160,112,63,0.4);"></span>
+
+        <div class="serif" style="text-align: center; font-size: 9.5px; letter-spacing: 0.22em; text-transform: uppercase; color: #6e5431;">Cited Passage</div>
+        <blockquote lang="en" class="serif" style="margin: 11px 0 0 0; text-align: center; font-style: italic; font-size: 15px; line-height: 1.6; color: #2b2620;">“Post-training is where it takes on a personality.”</blockquote>
+        <p class="serif" style="margin: 8px 0 0 0; text-align: center; font-size: 12.5px; line-height: 1.65; color: #6b6155;">后训练才是它长出人格的地方。</p>
+        <div style="margin: 12px auto 0 auto; width: 36px; height: 1px; background: rgba(160,112,63,0.28);"></div>
+        <button type="button" class="mono" title="跳到这里播放" style="margin: 11px auto 0 auto; display: block; border: 0; background: transparent; padding: 2px 6px; color: #7a4f25; font-size: 9.5px; letter-spacing: 0.1em; cursor: pointer;">✦ 01:26:41 — 跳到这里</button>
+      </div>
+
+      <div style="position: relative;">
+        <sc-if value="{{hasHover}}" hint-placeholder-val="{{true}}">
+          <div class="tip-in" style="position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 9px; background: rgba(255,255,255,0.98); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid rgba(160,112,63,0.22); border-radius: 6px; padding: 11px 13px; box-shadow: 0 14px 34px rgba(74,56,30,0.14);">
+            <div class="mono" style="font-size: 9.5px; letter-spacing: 0.1em; color: #7a4f25;">{{hoveredTime}}</div>
+            <div class="serif" lang="en" style="margin-top: 6px; font-size: 13.5px; font-style: italic; line-height: 1.6; color: #2b2620;">{{hoveredEn}}</div>
+            <div class="serif" style="margin-top: 5px; font-size: 12.5px; line-height: 1.65; color: #6b6155;">{{hoveredZh}}</div>
+          </div>
+        </sc-if>
+
+        <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 6px;">
+          <span class="serif" style="font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: #6d6356;">Also</span>
+          <sc-for list="{{cites}}" as="c" hint-placeholder-count="2">
+            <button type="button" class="mono" onMouseEnter="{{c.enter}}" onMouseLeave="{{c.leave}}" onFocus="{{c.enter}}" onBlur="{{c.leave}}" title="跳到这里播放" style="height: 22px; display: inline-flex; align-items: center; border: 1px solid rgba(160,112,63,0.22); background: rgba(160,112,63,0.08); border-radius: 3px; padding: 0 8px; color: #7a4f25; font-size: 10.5px; cursor: pointer; transition: background-color .18s ease;">✦ {{c.time}}</button>
+          </sc-for>
+        </div>
+      </div>
+    </div>
+
+    <div style="display: flex; justify-content: flex-end;">
+      <div class="serif" style="max-width: 85%; background: #eeeae3; border: 1px solid rgba(110,84,49,0.3); border-radius: 4px; padding: 10px 14px; font-size: 14px; line-height: 1.7; color: #2b2620;">那 RLHF 是在哪一步？</div>
+    </div>
+
+    <div class="serif" style="display: flex; align-items: center; gap: 7px; font-size: 13px; color: #6f6558; font-style: italic;">
+      <span style="width: 4px; height: 4px; background: #6e5431; transform: rotate(45deg);"></span>
+      <span style="width: 4px; height: 4px; background: #b3a48c; transform: rotate(45deg);"></span>
+      <span style="width: 4px; height: 4px; background: #d6cab5; transform: rotate(45deg);"></span>
+      <span style="margin-left: 2px;">正在翻检字幕…</span>
+    </div>
+  </div>
+
+  <div style="padding: 12px 16px 16px 16px; flex-shrink: 0;">
+    <div style="background: #ffffff; border: 1px solid rgba(110,84,49,0.34); border-radius: 7px; box-shadow: 0 1px 3px rgba(74,56,30,0.06); padding: 5px 6px 6px 6px;">
+      <label for="z3c-input" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0);">提问</label>
+      <textarea id="z3c-input" class="serif" rows="1" onInput="{{type}}" placeholder="{{placeholder}}" style="width: 100%; box-sizing: border-box; resize: none; border: 0; outline: none; background: transparent; padding: 8px 9px 6px 9px; color: #2b2620; font-size: 14.5px; line-height: 1.6;"></textarea>
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 1px;">
+        <div style="display: flex; align-items: center; gap: 4px; min-width: 0;">
+          <button type="button" aria-label="截图提问" title="截取当前画面" style="width: 30px; height: 30px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; border-radius: 15px; color: #6f6558; cursor: pointer;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
+
+          <sc-if value="{{anchorOn}}" hint-placeholder-val="{{true}}">
+            <span class="chip-in" style="display: inline-flex; align-items: center; gap: 4px; height: 23px; background: rgba(160,112,63,0.12); border-radius: 4px; padding: 0 3px 0 8px;">
+              <span class="mono" style="font-size: 10.5px; color: #7a4f25;">✦ 1:19:04</span>
+              <button type="button" onClick="{{clearAnchor}}" aria-label="移除时间点，改为提问整片" title="移除时间点，改为提问整片" style="width: 17px; height: 17px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; border-radius: 3px; color: rgba(138,90,43,0.6); cursor: pointer;"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg></button>
+            </span>
+          </sc-if>
+
+          <sc-if value="{{anchorOff}}" hint-placeholder-val="{{true}}">
+            <button type="button" class="chip-in mono" onClick="{{restoreAnchor}}" title="把当前播放时间点带上" style="height: 23px; display: inline-flex; align-items: center; border: 1px solid rgba(160,112,63,0.18); background: transparent; border-radius: 4px; padding: 0 8px; color: #6f6558; cursor: pointer; font-size: 10.5px;">＋ 1:19:04</button>
+          </sc-if>
+        </div>
+
+        <button type="button" aria-label="发送" style="{{sendStyle}}">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 5l7 7-7 7M21 12H3"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":400,"height":860}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { anchor: true, hover: null, text: '' };
+  }
+
+  renderVals() {
+    const cites = [
+      {
+        id: 'c1',
+        time: '1:19:04',
+        en: '“Pre-training builds an internet document simulator.”',
+        zh: '预训练造出的是一个互联网文档的模拟器。',
+      },
+      {
+        id: 'c2',
+        time: '1:31:55',
+        en: '“Far less data here, but it shapes everything you feel.”',
+        zh: '这一步的数据少得多，却决定了你感觉到的一切。',
+      },
+    ];
+
+    const hovered = cites.filter((c) => c.id === this.state.hover)[0];
+    const on = this.state.anchor;
+    const ready = this.state.text.trim().length > 0;
+    const base =
+      'width: 28px; height: 28px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 4px; cursor: pointer; transition: background-color .2s ease, color .2s ease; ';
+
+    return {
+      cites: cites.map((c) => ({
+        time: c.time,
+        enter: () => this.setState({ hover: c.id }),
+        leave: () => this.setState({ hover: null }),
+      })),
+      hasHover: hovered != null,
+      hoveredTime: hovered ? hovered.time : '',
+      hoveredEn: hovered ? hovered.en : '',
+      hoveredZh: hovered ? hovered.zh : '',
+      anchorOn: on,
+      anchorOff: !on,
+      placeholder: on ? '就此印记继续探讨…' : '就整片继续探讨…',
+      sendStyle: ready
+        ? base + 'background: #a0703f; color: #f9f7f3;'
+        : base + 'background: rgba(160,112,63,0.1); color: #6f6558;',
+      type: (e) => this.setState({ text: e.target.value }),
+      clearAnchor: () => this.setState({ anchor: false }),
+      restoreAnchor: () => this.setState({ anchor: true }),
+    };
+  }
+}
+</script>
+</body>
+</html>

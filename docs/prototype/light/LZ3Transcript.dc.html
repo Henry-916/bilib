@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>浅色 · 定稿 · 字幕态</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
+<style>
+body { margin: 0; background: #f9f7f3; }
+.serif { font-family: 'Newsreader', Georgia, 'Songti SC', 'Source Han Serif SC', 'Noto Serif SC', STSong, SimSun, serif; }
+.sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+a { color: #a0703f; } a:hover { color: #7d5226; }
+@keyframes row-in { from { opacity: 0; } to { opacity: 1; } }
+.row-in { animation: row-in .2s ease both; }
+@media (prefers-reduced-motion: reduce) { .row-in { animation: none; } }
+textarea::placeholder, input::placeholder { color: #6d6356; }
+</style>
+</helmet>
+
+<div class="sans" style="width: 400px; height: 860px; box-sizing: border-box; background: #f9f7f3; color: #2b2620; display: flex; flex-direction: column; overflow: hidden;">
+
+  <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 14px 16px 0 16px; flex-shrink: 0;">
+    <div style="display: flex; align-items: center; gap: 7px; min-width: 0;">
+      <span aria-hidden="true" style="width: 7px; height: 7px; border: 1px solid #a0703f; transform: rotate(45deg); flex-shrink: 0;"></span>
+      <span class="serif" style="font-size: 11.5px; letter-spacing: 0.22em; text-transform: uppercase; color: #a0703f;">Ex Libris</span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 2px; flex-shrink: 0;">
+      <button type="button" aria-label="新对话" title="新对话" style="width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; border-radius: 15px; color: #6f6558; cursor: pointer;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button type="button" aria-label="更多" title="导出 · 字幕字号 · 历史会话 · 设置" style="width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; border-radius: 15px; color: #6f6558; cursor: pointer;"><svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor"><circle cx="3" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="13" cy="8" r="1.3"/></svg></button>
+    </div>
+  </div>
+
+  <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 13px 16px 0 16px; flex-shrink: 0;">
+    <div style="display: flex; gap: 20px;">
+      <button type="button" class="serif" style="border: 0; background: transparent; padding: 0 0 7px 0; font-size: 14.5px; color: #6f6558; cursor: pointer;">对话</button>
+      <button type="button" class="serif" style="border: 0; background: transparent; padding: 0 0 7px 0; font-size: 14.5px; color: #2b2620; box-shadow: inset 0 -1px 0 0 #a0703f; cursor: pointer; display: flex; align-items: baseline; gap: 6px;">
+        <span>字幕</span><span class="mono" style="font-size: 10px; color: #7a6440;">248</span>
+      </button>
+    </div>
+    <span class="mono" style="font-size: 9.5px; letter-spacing: 0.1em; color: #6d6356; flex-shrink: 0;">01:19:04 · STAMPED</span>
+  </div>
+
+  <div style="margin: 0 16px; height: 1px; background: rgba(160,112,63,0.12); flex-shrink: 0;"></div>
+
+  <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 16px 0 16px; flex-shrink: 0;">
+    <button type="button" onClick="{{toggleFollow}}" aria-pressed="{{followOn}}" style="display: inline-flex; align-items: center; gap: 7px; border: 0; background: transparent; padding: 0; cursor: pointer;">
+      <span style="{{trackStyle}}"><span style="{{knobStyle}}"></span></span>
+      <span class="serif" style="{{followLabelStyle}}">跟随播放</span>
+    </button>
+
+    <div style="display: flex; align-items: baseline; gap: 12px; min-width: 0;">
+      <button type="button" class="serif" onClick="{{pickOriginal}}" style="{{tabOriginal}}">原文</button>
+
+      <sc-if value="{{idle}}" hint-placeholder-val="{{true}}">
+        <button type="button" class="serif" onClick="{{pickTranslated}}" title="{{translateHint}}" style="{{tabTranslated}}">译文</button>
+        <button type="button" class="serif" onClick="{{pickBoth}}" title="{{translateHint}}" style="{{tabBoth}}">双语</button>
+      </sc-if>
+
+      <sc-if value="{{translating}}" hint-placeholder-val="{{true}}">
+        <span style="display: inline-flex; align-items: center; gap: 6px; min-width: 0;">
+          <span class="serif" style="font-size: 13px; color: #7a4f25;">{{pendingLabel}}</span>
+          <span class="mono" style="font-size: 10px; color: #6e5431;">{{progressText}}</span>
+          <button type="button" onClick="{{cancelTranslate}}" aria-label="取消翻译" title="取消翻译" style="width: 16px; height: 16px; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; border-radius: 3px; color: #6d6356; cursor: pointer;"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg></button>
+        </span>
+      </sc-if>
+    </div>
+  </div>
+
+  <sc-if value="{{translating}}" hint-placeholder-val="{{true}}">
+    <div style="padding: 8px 16px 0 16px; flex-shrink: 0;">
+      <div style="height: 2px; background: rgba(160,112,63,0.14); overflow: hidden;">
+        <div style="{{barStyle}}"></div>
+      </div>
+    </div>
+  </sc-if>
+
+  <div style="padding: 10px 16px 0 16px; flex-shrink: 0;">
+    <div style="display: flex; align-items: center; gap: 8px; border: 1px solid rgba(110,84,49,0.3); border-radius: 4px; padding: 6px 10px; background: #ffffff;">
+      <span class="mono" aria-hidden="true" style="color: #6e5431; font-size: 11px; flex-shrink: 0;">✦</span>
+      <label for="z3t-search" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0);">在字幕中搜索</label>
+      <input id="z3t-search" type="search" class="serif" placeholder="在 248 条字幕里找一句…" style="flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: #2b2620; font-size: 13.5px; line-height: 1.5;" />
+    </div>
+  </div>
+
+  <div style="flex-grow: 1; overflow: hidden; padding: 10px 14px 0 14px; display: flex; flex-direction: column; gap: 5px;">
+    <sc-for list="{{rows}}" as="r" hint-placeholder-count="6">
+      <button type="button" style="{{r.rowStyle}}">
+        <span class="mono" style="{{r.tsStyle}}">{{r.stamp}}</span>
+        <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; text-align: left;">
+          <sc-if value="{{r.showEn}}" hint-placeholder-val="{{true}}">
+            <span lang="en" class="serif" style="{{r.enStyle}}">{{r.en}}</span>
+          </sc-if>
+          <sc-if value="{{r.showZh}}" hint-placeholder-val="{{true}}">
+            <span class="serif row-in" style="{{r.zhStyle}}">{{r.zh}}</span>
+          </sc-if>
+        </span>
+      </button>
+    </sc-for>
+  </div>
+
+  <div style="padding: 8px 16px 14px 16px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+    <span class="serif" style="font-size: 10px; letter-spacing: 0.2em; text-transform: uppercase; color: #786d60;">{{footNote}}</span>
+    <button type="button" class="serif" style="border: 1px solid rgba(160,112,63,0.18); background: transparent; border-radius: 4px; padding: 5px 13px; color: #6b6155; font-size: 12.5px; cursor: pointer;">导出</button>
+  </div>
+</div>
+
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":400,"height":860}}'>
+/*
+ * The translation is not a button any more — it is what 译文 / 双语 do the
+ * first time you press them. That removes a control instead of relocating it,
+ * and it puts the progress exactly where the result will appear.
+ */
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = {
+      follow: true,
+      view: 'original',
+      translated: false,
+      translating: false,
+      pending: null,
+      done: 0,
+    };
+    this.timer = null;
+  }
+
+  componentWillUnmount() {
+    if (this.timer) clearTimeout(this.timer);
+  }
+
+  pick(view) {
+    if (view === 'original') {
+      this.setState({ view: 'original' });
+      return;
+    }
+    if (this.state.translated) {
+      this.setState({ view: view });
+      return;
+    }
+    if (this.state.translating) return;
+    this.setState({ translating: true, pending: view, done: 0 });
+    this.step();
+  }
+
+  step() {
+    this.timer = setTimeout(() => {
+      const next = this.state.done + 34;
+      if (next >= 248) {
+        this.setState({
+          translating: false,
+          translated: true,
+          done: 248,
+          view: this.state.pending,
+          pending: null,
+        });
+      } else {
+        this.setState({ done: next });
+        this.step();
+      }
+    }, 240);
+  }
+
+  cancel() {
+    if (this.timer) clearTimeout(this.timer);
+    this.setState({ translating: false, pending: null, done: 0 });
+  }
+
+  tabStyle(name) {
+    const base = 'border: 0; background: transparent; padding: 0 0 4px 0; font-size: 13px; cursor: pointer; ';
+    if (this.state.view === name) {
+      return base + 'color: #3a332b; box-shadow: inset 0 -1px 0 0 rgba(160,112,63,0.6);';
+    }
+    // Not translated yet: a dotted rule says "pressing this will translate first".
+    if (name !== 'original' && !this.state.translated) {
+      return base + 'color: #6d6356; box-shadow: inset 0 -1px 0 0 rgba(160,112,63,0.22); text-underline-offset: 4px;';
+    }
+    return base + 'color: #6d6356;';
+  }
+
+  renderVals() {
+    const cues = [
+      { t: '1:17:52', en: 'Let me now talk about what happens after pre-training.', zh: '现在来说说预训练之后发生了什么。' },
+      { t: '1:18:26', en: 'The base model is not yet an assistant.', zh: '基座模型还不是一个助手。' },
+      { t: '1:19:04', en: 'Pre-training builds an internet document simulator.', zh: '预训练造出的是一个互联网文档的模拟器。', active: true },
+      { t: '1:20:15', en: 'It knows an enormous amount, but not what it should be.', zh: '它知道得极多，却不知道自己该是什么。' },
+      { t: '1:21:40', en: 'So we collect conversations written by human labelers.', zh: '于是我们收集由人类标注员写的对话。' },
+      { t: '1:26:41', en: 'Post-training is where it takes on a personality.', zh: '后训练才是它长出人格的地方。' },
+    ];
+
+    const view = this.state.view;
+    const showEn = view === 'original' || view === 'both';
+    const showZh = (view === 'translated' || view === 'both') && this.state.translated;
+
+    const rowBase =
+      'width: 100%; box-sizing: border-box; display: flex; align-items: flex-start; gap: 10px; text-align: left; border: 1px solid transparent; border-radius: 4px; padding: 9px 11px; cursor: pointer; background: transparent; transition: background-color .15s ease, border-color .15s ease; ';
+    const tsBase = 'flex-shrink: 0; width: 52px; padding-top: 2px; font-size: 9.5px; letter-spacing: 0.02em; ';
+
+    const pct = Math.round((this.state.done / 248) * 100);
+
+    return {
+      followOn: this.state.follow,
+      trackStyle: this.state.follow
+        ? 'position: relative; display: inline-block; width: 26px; height: 15px; border-radius: 3px; background: rgba(160,112,63,0.5); transition: background-color .2s ease;'
+        : 'position: relative; display: inline-block; width: 26px; height: 15px; border-radius: 3px; background: rgba(160,112,63,0.14); transition: background-color .2s ease;',
+      knobStyle: this.state.follow
+        ? 'position: absolute; top: 2px; left: 13px; width: 11px; height: 11px; border-radius: 2px; background: #f9f7f3; transition: left .2s ease;'
+        : 'position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 2px; background: #6f6558; transition: left .2s ease;',
+      followLabelStyle: this.state.follow ? 'font-size: 13px; color: #3d362e;' : 'font-size: 13px; color: #6f6558;',
+      toggleFollow: () => this.setState({ follow: !this.state.follow }),
+
+      idle: !this.state.translating,
+      translating: this.state.translating,
+      pendingLabel: this.state.pending === 'both' ? '双语' : '译文',
+      progressText: this.state.done + '/248',
+      barStyle:
+        'height: 2px; width: ' + pct + '%; background: #a0703f; transition: width .24s linear;',
+      cancelTranslate: () => this.cancel(),
+
+      translateHint: this.state.translated ? '' : '还没翻译 —— 点一下会先用当前模型翻译全部 248 条',
+      tabOriginal: this.tabStyle('original'),
+      tabTranslated: this.tabStyle('translated'),
+      tabBoth: this.tabStyle('both'),
+      pickOriginal: () => this.pick('original'),
+      pickTranslated: () => this.pick('translated'),
+      pickBoth: () => this.pick('both'),
+
+      footNote: this.state.translating
+        ? 'Rendering…'
+        : view === 'original'
+          ? 'Source · English'
+          : view === 'translated'
+            ? 'Rendered · 中文'
+            : 'Bilingual Plate',
+
+      rows: cues.map((c) => ({
+        stamp: c.active ? '✦ ' + c.t : c.t,
+        en: c.en,
+        zh: c.zh,
+        showEn: showEn,
+        showZh: showZh,
+        rowStyle: c.active
+          ? rowBase + 'background: rgba(160,112,63,0.14); border-color: rgba(160,112,63,0.7); box-shadow: inset 2px 0 0 0 #a0703f;'
+          : rowBase,
+        tsStyle: c.active ? tsBase + 'color: #7a4f25;' : tsBase + 'color: #786d60;',
+        enStyle: c.active
+          ? 'font-size: 14px; line-height: 1.6; color: #2b2620;'
+          : 'font-size: 14px; line-height: 1.6; color: #4a4238;',
+        zhStyle: c.active
+          ? 'font-size: 13px; line-height: 1.65; color: #6b5a45;'
+          : 'font-size: 13px; line-height: 1.65; color: #6d6356;',
+      })),
+    };
+  }
+}
+</script>
+</body>
+</html>
