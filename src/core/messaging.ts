@@ -491,6 +491,9 @@ export type AsrPortEvent =
 
 export const TRANSLATE_PORT = 'vsub-agent:translate';
 
+export const VIEW_MODE_STORAGE_KEY_PREFIX = 'ui.sidepanel.viewMode.';
+export const viewModeStorageKey = (videoKey: string): string => `${VIEW_MODE_STORAGE_KEY_PREFIX}${videoKey}`;
+
 export type TranslatePortCommand =
   | {
       type: 'start';

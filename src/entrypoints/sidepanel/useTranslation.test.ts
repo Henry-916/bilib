@@ -2,7 +2,13 @@ import React, { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TRANSLATE_PORT, type TranslatePortCommand, type TranslatePortEvent } from '@/core/messaging';
+import {
+  TRANSLATE_PORT,
+  VIEW_MODE_STORAGE_KEY_PREFIX,
+  viewModeStorageKey,
+  type TranslatePortCommand,
+  type TranslatePortEvent,
+} from '@/core/messaging';
 import { computeTranscriptFingerprint, type Cue, type Transcript, type VideoInfo } from '@/core/transcript';
 import { useTranslation, type UseTranslationOptions, type UseTranslationReturn } from './useTranslation';
 
@@ -84,6 +90,9 @@ describe('useTranslation message-port lifecycle', () => {
   let current: UseTranslationReturn | undefined;
   let ports: FakePort[];
   let sendMessageMock: ReturnType<typeof vi.fn>;
+  let localStorageData: Record<string, unknown>;
+  let storageGetMock: ReturnType<typeof vi.fn>;
+  let storageSetMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
@@ -94,6 +103,24 @@ describe('useTranslation message-port lifecycle', () => {
 
     ports = [];
     sendMessageMock = vi.fn(async () => null);
+    localStorageData = {};
+    storageGetMock = vi.fn(async (keys?: string | string[] | Record<string, unknown> | null) => {
+      if (typeof keys === 'string') {
+        return keys in localStorageData ? { [keys]: localStorageData[keys] } : {};
+      }
+      if (Array.isArray(keys)) {
+        const result: Record<string, unknown> = {};
+        for (const k of keys) {
+          if (k in localStorageData) result[k] = localStorageData[k];
+        }
+        return result;
+      }
+      return { ...localStorageData };
+    });
+    storageSetMock = vi.fn(async (items: Record<string, unknown>) => {
+      Object.assign(localStorageData, items);
+    });
+
     vi.stubGlobal('chrome', {
       runtime: {
         connect: vi.fn(() => {
@@ -102,6 +129,12 @@ describe('useTranslation message-port lifecycle', () => {
           return port;
         }),
         sendMessage: sendMessageMock,
+      },
+      storage: {
+        local: {
+          get: storageGetMock,
+          set: storageSetMock,
+        },
       },
     });
 
@@ -511,5 +544,240 @@ describe('useTranslation message-port lifecycle', () => {
     // When bilingual setting changes again to false -> manual override is cleared, new preference applies immediately
     await render(video('A'), { targetLang: 'zh-CN', bilingual: false });
     expect(current!.viewMode).toBe('translation');
+  });
+
+  describe('per-video view-mode persistence (Group 5)', () => {
+    it('restores saved view mode from storage on translation cache hit', async () => {
+      sendMessageMock.mockImplementation(async (msg: { type: string; videoRef?: { vid: string } }) => {
+        if (msg.type === 'GET_TRANSLATION') return transcript(msg.videoRef?.vid ?? 'A', '已缓存译文');
+        return null;
+      });
+
+      // 1. Storage has 'bilingual', cache has valid translation
+      localStorageData[viewModeStorageKey('youtube:A')] = 'bilingual';
+      await render(video('A'), { bilingual: false }); // setting says translation default, but saved bilingual wins
+      expect(current!.translatedTranscript).toEqual(transcript('A', '已缓存译文'));
+      expect(current!.viewMode).toBe('bilingual');
+
+      // 2. Storage has 'original', cache has valid translation -> original is valid always
+      localStorageData[viewModeStorageKey('youtube:B')] = 'original';
+      await render(video('B'), { bilingual: false });
+      expect(current!.translatedTranscript).toEqual(transcript('B', '已缓存译文'));
+      expect(current!.viewMode).toBe('original');
+
+      // 3. Storage has 'translation', cache has valid translation
+      localStorageData[viewModeStorageKey('youtube:C')] = 'translation';
+      await render(video('C'), { bilingual: false });
+      expect(current!.translatedTranscript).toEqual(transcript('C', '已缓存译文'));
+      expect(current!.viewMode).toBe('translation');
+    });
+
+    it('falls back to original when stored mode is translated/bilingual but there is no valid translation in cache', async () => {
+      localStorageData[viewModeStorageKey('youtube:A')] = 'bilingual';
+      sendMessageMock.mockResolvedValue(null);
+
+      await render(video('A'), { bilingual: true });
+      expect(current!.translatedTranscript).toBeNull();
+      // Even though storage has 'bilingual', without a valid translation it must fall back to 'original'
+      expect(current!.viewMode).toBe('original');
+
+      localStorageData[viewModeStorageKey('youtube:A')] = 'translation';
+      await render(video('A'), { bilingual: true });
+      expect(current!.translatedTranscript).toBeNull();
+      expect(current!.viewMode).toBe('original');
+    });
+
+    it('persists view mode per video across transitions (video A -> B -> A restores saved choice)', async () => {
+      sendMessageMock.mockImplementation(async (msg: { type: string; videoRef?: { vid: string } }) => {
+        if (msg.type === 'GET_TRANSLATION') {
+          return transcript(msg.videoRef?.vid ?? 'unknown', `译文 ${msg.videoRef?.vid}`);
+        }
+        return null;
+      });
+
+      // 1. Video A: User chooses 'translation'
+      await render(video('A'), { bilingual: true });
+      await act(async () => {
+        current!.setViewMode('translation');
+      });
+      expect(current!.viewMode).toBe('translation');
+      expect(localStorageData[viewModeStorageKey('youtube:A')]).toBe('translation');
+
+      // 2. Video B: User chooses 'original'
+      await render(video('B'), { bilingual: true });
+      await act(async () => {
+        current!.setViewMode('original');
+      });
+      expect(current!.viewMode).toBe('original');
+      expect(localStorageData[viewModeStorageKey('youtube:B')]).toBe('original');
+
+      // 3. Switch back to Video A: restores 'translation'
+      await render(video('A'), { bilingual: true });
+      expect(current!.viewMode).toBe('translation');
+
+      // 4. Switch back to Video B: restores 'original'
+      await render(video('B'), { bilingual: true });
+      expect(current!.viewMode).toBe('original');
+    });
+
+    it('race safety: deferred out-of-order storage get cannot overwrite later setViewMode', async () => {
+      sendMessageMock.mockImplementation(async (msg: { type: string }) => {
+        if (msg.type === 'GET_TRANSLATION') return transcript('A', '译文 A');
+        return null;
+      });
+
+      let resolveGetStorage!: (val: Record<string, unknown>) => void;
+      const deferredGet = new Promise<Record<string, unknown>>((resolve) => {
+        resolveGetStorage = resolve;
+      });
+
+      storageGetMock.mockImplementationOnce(() => deferredGet);
+
+      await render(video('A'), { bilingual: true });
+
+      // User manually sets 'original' while storage GET is still in-flight
+      await act(async () => {
+        current!.setViewMode('original');
+      });
+      expect(current!.viewMode).toBe('original');
+      expect(localStorageData[viewModeStorageKey('youtube:A')]).toBe('original');
+
+      // Stale storage GET now resolves with 'bilingual'
+      await act(async () => {
+        resolveGetStorage({ [viewModeStorageKey('youtube:A')]: 'bilingual' });
+        await Promise.resolve();
+      });
+
+      // Stale GET MUST NOT overwrite user's manual choice
+      expect(current!.viewMode).toBe('original');
+      expect(localStorageData[viewModeStorageKey('youtube:A')]).toBe('original');
+    });
+
+    it('records correct storage write keys and values on manual setViewMode and translation done', async () => {
+      expect(VIEW_MODE_STORAGE_KEY_PREFIX).toBe('ui.sidepanel.viewMode.');
+      expect(viewModeStorageKey('youtube:sample')).toBe('ui.sidepanel.viewMode.youtube:sample');
+
+      await render(video('sample'));
+
+      // Manual view mode writes
+      await act(async () => {
+        current!.setViewMode('translation');
+      });
+      expect(storageSetMock).toHaveBeenCalledWith({
+        'ui.sidepanel.viewMode.youtube:sample': 'translation',
+      });
+
+      await act(async () => {
+        current!.setViewMode('original');
+      });
+      expect(storageSetMock).toHaveBeenCalledWith({
+        'ui.sidepanel.viewMode.youtube:sample': 'original',
+      });
+
+      // Translation completion writes
+      await act(async () => {
+        current!.startTranslate();
+      });
+      const port = ports[0]!;
+      await act(async () => {
+        port.emit({ type: 'done', transcript: transcript('sample', '完成译文') });
+      });
+      expect(storageSetMock).toHaveBeenCalledWith({
+        'ui.sidepanel.viewMode.youtube:sample': expect.stringMatching(/^(original|translation|bilingual)$/),
+      });
+    });
+
+    it('cancellation behavior remains suitable for UI setting original afterward', async () => {
+      await render(video('A'));
+
+      await act(async () => {
+        current!.startTranslate();
+      });
+      expect(current!.translating).toBe(true);
+
+      // User/UI aborts
+      await act(async () => {
+        current!.abortTranslate();
+      });
+      expect(current!.translating).toBe(false);
+
+      // UI sets original afterward
+      await act(async () => {
+        current!.setViewMode('original');
+      });
+      expect(current!.viewMode).toBe('original');
+      expect(localStorageData[viewModeStorageKey('youtube:A')]).toBe('original');
+    });
+
+    it('resilience: handles storage unavailable or thrown errors gracefully', async () => {
+      storageGetMock.mockRejectedValueOnce(new Error('Storage unavailable'));
+      sendMessageMock.mockImplementation(async (msg: { type: string }) => {
+        if (msg.type === 'GET_TRANSLATION') return transcript('A', '译文');
+        return null;
+      });
+
+      await render(video('A'), { bilingual: true });
+      expect(current!.translatedTranscript).toEqual(transcript('A', '译文'));
+      expect(current!.viewMode).toBe('bilingual');
+
+      storageSetMock.mockRejectedValueOnce(new Error('QuotaExceeded'));
+      await act(async () => {
+        current!.setViewMode('original');
+      });
+      expect(current!.viewMode).toBe('original');
+    });
+
+    it('resets in-memory viewMode to original and persists original to storage when in-flight translation port emits error', async () => {
+      await render(video('A'));
+
+      // UI-like trigger: user clicks 'bilingual' tab which calls setViewMode('bilingual') and starts translation
+      await act(async () => {
+        current!.setViewMode('bilingual');
+        current!.startTranslate();
+      });
+
+      expect(current!.translating).toBe(true);
+      expect(current!.viewMode).toBe('bilingual');
+      expect(localStorageData[viewModeStorageKey('youtube:A')]).toBe('bilingual');
+
+      const port = ports[0]!;
+      await act(async () => {
+        port.emit({ type: 'error', message: 'Model rate limit exceeded' });
+      });
+
+      // After error, state is cleared: not translating, error set, viewMode falls back to original
+      expect(current!.translating).toBe(false);
+      expect(current!.error).toBe('Model rate limit exceeded');
+      expect(current!.viewMode).toBe('original');
+
+      // Storage and manual override are reset to 'original'
+      expect(localStorageData[viewModeStorageKey('youtube:A')]).toBe('original');
+      expect(storageSetMock).toHaveBeenCalledWith({
+        [viewModeStorageKey('youtube:A')]: 'original',
+      });
+    });
+
+    it('stale error from prior task or video does not reset current video viewMode', async () => {
+      await render(video('A'));
+      await act(async () => {
+        current!.startTranslate();
+      });
+      const portA = ports[0]!;
+
+      // Switch to video B
+      await render(video('B'));
+      await act(async () => {
+        current!.setViewMode('bilingual');
+      });
+      expect(current!.viewMode).toBe('bilingual');
+
+      // Stale error from portA arrives
+      await act(async () => {
+        portA.emit({ type: 'error', message: 'Delayed error from video A' });
+      });
+
+      // Current video B remains bilingual, not reset by stale task
+      expect(current!.viewMode).toBe('bilingual');
+    });
   });
 });

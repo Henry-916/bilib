@@ -414,11 +414,9 @@ describe('App settings live reaction in sidepanel', () => {
     const renderer = await mountAppAndSwitchToTranscript();
 
     // 1. Initial targetLang: 'zh-CN'
-    let translateBtn = renderer.root
-      .findAllByType('button')
-      .find((b) => getNodeText(b).trim() === 'AI 翻译');
-    expect(translateBtn).toBeDefined();
-    expect(translateBtn?.props.title).toContain('中文');
+    let translatedTab = renderer.root.findByProps({ 'data-testid': 'transcript-view-translated' });
+    expect(translatedTab).toBeDefined();
+    expect(translatedTab.props.title).toBe('还没翻译 —— 点一下会先用当前模型翻译全部 2 条');
 
     // 2. Storage change targetLang to 'en'
     await act(async () => {
@@ -428,10 +426,23 @@ describe('App settings live reaction in sidepanel', () => {
       await Promise.resolve();
     });
 
-    translateBtn = renderer.root
-      .findAllByType('button')
-      .find((b) => getNodeText(b).trim() === 'AI 翻译');
-    expect(translateBtn?.props.title).toContain('English');
+    translatedTab = renderer.root.findByProps({ 'data-testid': 'transcript-view-translated' });
+    expect(translatedTab).toBeDefined();
+    expect(translatedTab.props.title).toBe('还没翻译 —— 点一下会先用当前模型翻译全部 2 条');
+
+    // Translation task starts via the translated tab
+    await act(async () => {
+      translatedTab.props.onClick();
+    });
+
+    expect(ports.length).toBeGreaterThan(0);
+    const port = ports[ports.length - 1]!;
+    expect(port.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'start',
+        targetLang: 'en',
+      }),
+    );
   });
 
   it('REAL App regression: source language change with same video/cues/timing produces distinct fingerprint, invalidates prior task and rejects stale cache/task, while identical language reload remains valid', async () => {
@@ -450,14 +461,12 @@ describe('App settings live reaction in sidepanel', () => {
     expect(getCallsEn.length).toBeGreaterThan(0);
     expect(getCallsEn[getCallsEn.length - 1]![0].originalFingerprint).toBe(expectedFpEn);
 
-    // Click "AI 翻译" button in real App to start translation task for English
-    const translateBtnEn = renderer.root
-      .findAllByType('button')
-      .find((b) => getNodeText(b).trim() === 'AI 翻译');
-    expect(translateBtnEn).toBeDefined();
+    // Click translated tab in real App to start translation task for English
+    const translatedTabEn = renderer.root.findByProps({ 'data-testid': 'transcript-view-translated' });
+    expect(translatedTabEn).toBeDefined();
 
     await act(async () => {
-      translateBtnEn?.props.onClick();
+      translatedTabEn.props.onClick();
     });
 
     // Task for English connected with expectedFpEn and sourceLang: 'en'
@@ -653,10 +662,9 @@ describe('App settings live reaction in sidepanel', () => {
     expect(defaultExportBtn?.props['aria-label']).toContain('SRT');
     expect(getNodeText(defaultExportBtn)).toContain('导出 (SRT)');
 
-    let translateBtn = renderer.root
-      .findAllByType('button')
-      .find((b) => getNodeText(b).trim() === 'AI 翻译');
-    expect(translateBtn?.props.title).toContain('日本語');
+    let translatedTab = renderer.root.findByProps({ 'data-testid': 'transcript-view-translated' });
+    expect(translatedTab).toBeDefined();
+    expect(translatedTab.props.title).toBe('还没翻译 —— 点一下会先用当前模型翻译全部 2 条');
 
     // 3. Now the older initial GET_SETTINGS finally resolves with stale values across ALL consumed settings
     await act(async () => {
@@ -686,10 +694,9 @@ describe('App settings live reaction in sidepanel', () => {
     expect(defaultExportBtn?.props['aria-label']).toContain('SRT');
     expect(getNodeText(defaultExportBtn)).toContain('导出 (SRT)');
 
-    translateBtn = renderer.root
-      .findAllByType('button')
-      .find((b) => getNodeText(b).trim() === 'AI 翻译');
-    expect(translateBtn?.props.title).toContain('日本語');
+    translatedTab = renderer.root.findByProps({ 'data-testid': 'transcript-view-translated' });
+    expect(translatedTab).toBeDefined();
+    expect(translatedTab.props.title).toBe('还没翻译 —— 点一下会先用当前模型翻译全部 2 条');
 
     // Clicking default export button still exports SRT without timestamps
     await act(async () => {

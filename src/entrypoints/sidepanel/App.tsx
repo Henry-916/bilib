@@ -1912,7 +1912,7 @@ function Switch({
   label: string;
 }) {
   return (
-    <label className="inline-flex cursor-pointer select-none items-center gap-2">
+    <label className="inline-flex cursor-pointer select-none items-center gap-[7px]">
       <span className="relative inline-flex items-center">
         <input
           type="checkbox"
@@ -1921,10 +1921,25 @@ function Switch({
           onChange={(event) => onChange(event.target.checked)}
           className="peer sr-only"
         />
-        <span className="h-4 w-7 rounded-full bg-surface-strong transition-colors peer-checked:bg-accent" />
-        <span className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow-pill transition-transform peer-checked:translate-x-3" />
+        <span
+          className="h-[15px] w-[26px] rounded-[3px] transition-colors"
+          style={{
+            backgroundColor: checked ? 'rgba(196,154,108,.5)' : 'rgba(196,154,108,.14)',
+          }}
+        />
+        <span
+          className={`absolute top-[2px] h-[11px] w-[11px] rounded-[2px] transition-all ${
+            checked ? 'left-[13px] bg-panel' : 'left-[2px] bg-fg-muted'
+          }`}
+        />
       </span>
-      <span className="text-control text-fg-muted">{label}</span>
+      <span
+        className={`font-serif text-[13px] transition-colors ${
+          checked ? 'text-fg-body' : 'text-fg-muted'
+        }`}
+      >
+        {label}
+      </span>
     </label>
   );
 }
@@ -2060,11 +2075,11 @@ function ExportTranscriptMenu({
   const defaultMeta = DEFAULT_FORMAT_MAP[defaultFormat] || DEFAULT_FORMAT_MAP.markdown;
 
   return (
-    <div className="relative inline-flex items-center rounded-md border border-subtle bg-panel" ref={menuRef}>
+    <div className="relative inline-flex items-center rounded-[4px] border border-[rgba(196,154,108,.18)] bg-panel" ref={menuRef}>
       <button
         type="button"
         onClick={() => exportFile(defaultMeta.format)}
-        className="inline-flex items-center gap-1 rounded-l-md px-1.5 py-0.5 text-control text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
+        className="inline-flex items-center gap-1 rounded-l-[4px] px-1.5 py-0.5 text-control text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
         title={`按默认格式导出 (${defaultMeta.label})`}
         aria-label={`按默认格式导出 (${defaultMeta.label})`}
       >
@@ -2074,14 +2089,14 @@ function ExportTranscriptMenu({
       <button
         type="button"
         onClick={() => setOpen(!open)}
-        className="border-l border-subtle px-1 py-0.5 text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg-muted"
+        className="border-l border-[rgba(196,154,108,.18)] px-1 py-0.5 text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg-muted"
         title="更多导出格式"
         aria-label="更多导出格式"
       >
         <ChevronRightIcon className={`h-3 w-3 transition-transform ${open ? 'rotate-90' : 'rotate-0'}`} />
       </button>
       {open && (
-        <div className="absolute right-0 top-full z-20 mt-1 w-40 rounded-xl border border-subtle bg-panel py-1 shadow-lg">
+        <div className="absolute right-0 top-full z-20 mt-1 w-40 rounded-[4px] border border-[rgba(196,154,108,.18)] bg-panel py-1 shadow-lg">
           {options.map(([format, label]) => {
             const isDefault = format === defaultMeta.format;
             return (
@@ -2167,6 +2182,7 @@ function TranscriptPane({
 }) {
   const [query, setQuery] = useState('');
   const [follow, setFollow] = useState(true);
+  const [requestedMode, setRequestedMode] = useState<'translation' | 'bilingual'>('translation');
   const [selection, setSelection] = useState<string | null>(null);
   const [selectionPos, setSelectionPos] = useState<{ x: number; y: number } | null>(null);
   const activeRef = useRef<HTMLButtonElement>(null);
@@ -2196,11 +2212,11 @@ function TranscriptPane({
    * Parks the playing line on the panel's eye line.
    *
    * `scrollIntoView({ block: 'center' })` centres it inside the scroller, but
-   * the scroller starts a few hundred pixels down — under the header, the tab
-   * track, the toolbar and the search box — so "centred in the list" lands
-   * well below centred in the panel. Half the height of that chrome is exactly
-   * the correction, and reading it from the list's own position keeps it right
-   * when a band is added or removed.
+   * the scroller starts a few hundred pixels down — under the Ex Libris header,
+   * the tab bar, the toolbar, optional translation progress line, and the search box —
+   * so "centred in the list" lands well below centred in the panel. Half the height
+   * of that chrome is exactly the correction, and reading it from the list's own
+   * position (`list.getBoundingClientRect().top`) keeps it right regardless of chrome height.
    */
   useEffect(() => {
     if (!follow || query.trim()) return;
@@ -2238,75 +2254,184 @@ function TranscriptPane({
     }
   };
 
+  const handleViewModeClick = (mode: 'original' | 'translation' | 'bilingual') => {
+    if (mode === 'original') {
+      translation.setViewMode('original');
+      return;
+    }
+    if (translation.translatedTranscript) {
+      translation.setViewMode(mode);
+      return;
+    }
+    setRequestedMode(mode);
+    translation.setViewMode(mode);
+    translation.startTranslate();
+  };
+
+  const handleCancelTranslation = () => {
+    translation.abortTranslate();
+    translation.setViewMode('original');
+  };
+
+  const isTranslated = Boolean(translation.translatedTranscript);
+
+  const getTabStyleAndTitle = (mode: 'original' | 'translation' | 'bilingual') => {
+    const isCurrent = translation.viewMode === mode;
+    if (isCurrent) {
+      return {
+        className: 'text-[#e3d8c8]',
+        style: { boxShadow: 'inset 0 -1px 0 0 rgba(196,154,108,.6)' },
+        title: undefined,
+      };
+    }
+    if (mode !== 'original' && !isTranslated) {
+      return {
+        className: 'text-[#8c8275]',
+        style: { boxShadow: 'inset 0 -1px 0 0 rgba(196,154,108,.22)' },
+        title: `还没翻译 —— 点一下会先用当前模型翻译全部 ${cues.length} 条`,
+      };
+    }
+    return {
+      className: 'text-fg-subtle hover:text-fg',
+      style: undefined,
+      title: undefined,
+    };
+  };
+
+  const originalTab = getTabStyleAndTitle('original');
+  const translatedTab = getTabStyleAndTitle('translation');
+  const bilingualTab = getTabStyleAndTitle('bilingual');
+
+  const requestedLabel =
+    translation.viewMode === 'bilingual' || requestedMode === 'bilingual'
+      ? '双语'
+      : '译文';
+
+  const totalCues = translation.progress?.total ?? cues.length;
+  const doneCues = translation.progress?.done ?? 0;
+  const safePct = totalCues > 0 ? Math.min(100, Math.max(0, Math.round((doneCues / totalCues) * 100))) : 0;
+
+  const bottomLabel = useMemo(() => {
+    if (translation.translating) {
+      return 'RENDERING…';
+    }
+    if (translation.viewMode === 'original') {
+      const raw = (primaryLang || 'English').toLowerCase();
+      const label = raw.startsWith('en')
+        ? 'ENGLISH'
+        : raw.startsWith('zh')
+          ? '中文'
+          : (primaryLang || 'ENGLISH').toUpperCase();
+      return `SOURCE · ${label}`;
+    }
+    if (translation.viewMode === 'translation') {
+      const targetLabel = getTargetLangLabel(subtitleSettings.targetLang);
+      return `RENDERED · ${targetLabel.toUpperCase()}`;
+    }
+    return 'BILINGUAL PLATE';
+  }, [translation.translating, translation.viewMode, primaryLang, subtitleSettings.targetLang]);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="transcript-pane" onMouseUp={handleMouseUp}>
-      <div className="flex flex-wrap items-center justify-between gap-1.5 bg-accent-soft px-3 py-1.5">
+      {/* Toolbar */}
+      <div className="flex items-center justify-between gap-2.5 px-4 pt-2.5 pb-1.5 shrink-0">
         <div className="flex items-center gap-2">
           <Switch checked={follow} onChange={setFollow} label="跟随播放" />
-          {translation.translatedTranscript && (
-            <div className="flex gap-0.5 rounded-lg bg-surface p-0.5">
-              {(['original', 'translation', 'bilingual'] as const).map((mode) => (
-                <button
-                  type="button"
-                  key={mode}
-                  onClick={() => translation.setViewMode(mode)}
-                  className={`rounded-[5px] px-2 py-0.5 text-[11px] transition-colors ${
-                    translation.viewMode === mode
-                      ? 'bg-surface-raised font-medium text-fg shadow-pill'
-                      : 'text-fg-muted hover:text-fg'
-                  }`}
-                >
-                  {mode === 'original' ? '原文' : mode === 'translation' ? '译文' : '双语'}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
-        <div className="flex items-center gap-2">
-          {translation.translating ? (
-            <div className="flex items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] tabular-nums text-accent-text">
-              <RefreshIcon className="h-2.5 w-2.5 animate-spin" />
-              {translation.progress ? `${translation.progress.done}/${translation.progress.total}` : '翻译中…'}
-              <button type="button" onClick={translation.abortTranslate} title="取消翻译">
-                <XIcon className="h-2.5 w-2.5" />
-              </button>
-            </div>
-          ) : !translation.translatedTranscript ? (
-            <button
-              type="button"
-              onClick={() => translation.startTranslate(subtitleSettings.targetLang)}
-              className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-text transition-colors hover:bg-accent-soft-hover"
-              title={`使用当前 AI 模型将字幕翻译为${getTargetLangLabel(subtitleSettings.targetLang)}`}
-              disabled={cues.length === 0}
-            >
-              AI 翻译
-            </button>
-          ) : null}
+        <div className="flex items-center gap-3">
           {searchResults ? (
             <span className="truncate text-[11px] tabular-nums text-fg-subtle">
               找到 {searchResults.length} 处匹配
             </span>
           ) : null}
-          <ExportTranscriptMenu
-            title={title}
-            video={video}
-            transcript={transcript}
-            cues={cues}
-            alignments={translation.alignments}
-            primaryLang={primaryLang}
-            targetLang={subtitleSettings.targetLang}
-            defaultFormat={exportSettings.defaultFormat}
-            includeTimestamps={exportSettings.includeTimestamps}
-          />
+          <div className="flex items-baseline gap-3" role="tablist" aria-label="字幕视图">
+            <button
+              type="button"
+              data-testid="transcript-view-original"
+              role="tab"
+              aria-selected={translation.viewMode === 'original'}
+              onClick={() => handleViewModeClick('original')}
+              className={`border-0 bg-transparent pb-1 font-serif text-[13px] cursor-pointer transition-colors ${originalTab.className}`}
+              style={originalTab.style}
+            >
+              原文
+            </button>
+            {translation.translating ? (
+              <div
+                data-testid="transcript-translating"
+                className="inline-flex items-center gap-1.5 font-serif text-[13px]"
+              >
+                <span className="text-accent-text">{requestedLabel}</span>
+                <span className="font-mono text-[10px] tabular-nums text-accent-label">
+                  {doneCues}/{totalCues}
+                </span>
+                <button
+                  type="button"
+                  data-testid="transcript-translate-cancel"
+                  onClick={handleCancelTranslation}
+                  className="inline-flex h-4 w-4 items-center justify-center rounded text-[#8c8275] transition-colors hover:text-fg cursor-pointer"
+                  title="取消翻译"
+                  aria-label="取消翻译"
+                >
+                  <XIcon className="h-2.5 w-2.5" />
+                </button>
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  data-testid="transcript-view-translated"
+                  role="tab"
+                  aria-selected={translation.viewMode === 'translation'}
+                  onClick={() => handleViewModeClick('translation')}
+                  title={translatedTab.title}
+                  className={`border-0 bg-transparent pb-1 font-serif text-[13px] cursor-pointer transition-colors ${translatedTab.className}`}
+                  style={translatedTab.style}
+                >
+                  译文
+                </button>
+                <button
+                  type="button"
+                  data-testid="transcript-view-bilingual"
+                  role="tab"
+                  aria-selected={translation.viewMode === 'bilingual'}
+                  onClick={() => handleViewModeClick('bilingual')}
+                  title={bilingualTab.title}
+                  className={`border-0 bg-transparent pb-1 font-serif text-[13px] cursor-pointer transition-colors ${bilingualTab.className}`}
+                  style={bilingualTab.style}
+                >
+                  双语
+                </button>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
-      <div className="px-2.5 py-2">
-        <div className="relative flex items-center">
-          <SearchIcon className="absolute left-2.5 h-3.5 w-3.5 text-fg-subtle" />
+      {/* Progress Bar */}
+      {translation.translating && (
+        <div
+          data-testid="transcript-translate-progress"
+          className="h-[2px] w-full shrink-0 overflow-hidden"
+          style={{ backgroundColor: 'rgba(196, 154, 108, 0.14)' }}
+        >
+          <div
+            className="h-full bg-accent"
+            style={{
+              width: `${safePct}%`,
+              transition: 'width .24s linear',
+            }}
+          />
+        </div>
+      )}
+
+      {/* Subtitle Search Box */}
+      <div className="px-3.5 pt-2.5 pb-1 shrink-0">
+        <div className="flex items-center gap-2 rounded-[4px] border border-[rgba(196,154,108,.18)] bg-surface px-2.5 py-1.5 focus-within:border-[rgba(196,154,108,.4)] transition-colors">
+          <span className="font-mono text-accent-label text-[11px] shrink-0 select-none">✦</span>
           <input
             type="search"
-            className="w-full rounded-lg border border-subtle bg-panel py-1.5 pl-8 pr-7 text-control text-fg outline-none transition placeholder:text-fg-subtle focus:border-accent"
+            className="flex-1 min-w-0 border-0 bg-transparent font-serif text-[13.5px] text-fg outline-none placeholder:text-fg-subtle"
             placeholder="在字幕中搜索关键词…"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -2315,7 +2440,7 @@ function TranscriptPane({
             <button
               type="button"
               onClick={() => setQuery('')}
-              className="absolute right-2 text-fg-subtle transition-colors hover:text-fg"
+              className="text-fg-subtle transition-colors hover:text-fg cursor-pointer"
               title="清除搜索"
             >
               <XIcon className="h-3 w-3" />
@@ -2333,7 +2458,7 @@ function TranscriptPane({
           {cues.length === 0 ? '还没有加载字幕。' : `未找到包含 “${query}” 的字幕`}
         </p>
       ) : (
-        <div ref={listRef} className="relative flex-1 space-y-1 overflow-y-auto p-2.5">
+        <div ref={listRef} className="relative flex-1 space-y-1 overflow-y-auto px-3.5 py-2">
           {displayedCues.map((cue) => {
             const isActive = cue.idx === activeIdx;
             const translatedText = translation.alignments[cue.idx]?.translatedCue?.content;
@@ -2344,36 +2469,40 @@ function TranscriptPane({
                 type="button"
                 key={cue.idx}
                 ref={isActive ? activeRef : undefined}
-                className={`flex w-full items-start gap-2.5 rounded-xl p-2.5 text-left transition-colors ${
+                className={`cue flex w-full items-start gap-2.5 rounded-[4px] p-2.5 text-left transition-colors cursor-pointer ${
                   isActive
-                    ? 'border border-cue bg-cue shadow-pill'
-                    : 'border border-transparent hover:bg-surface-hover'
+                    ? 'border border-cue bg-cue'
+                    : 'border border-transparent hover:bg-[rgba(196,154,108,.04)]'
                 }`}
                 onClick={() => onSeek(cue.fromMs)}
                 data-cue-idx={cue.idx}
                 data-font-size={subtitleSettings.fontSize}
               >
                 <span
-                  className={`cue-marker mt-0.5 shrink-0 font-mono tabular-nums ${sizeStyle.timestamp} ${
-                    isActive ? 'cue-marker-playing font-bold text-accent' : 'font-medium text-fg-subtle'
+                  className={`cue-marker shrink-0 font-mono tabular-nums w-[52px] pt-0.5 text-[9.5px] ${
+                    isActive ? 'cue-marker-playing font-bold text-accent-text' : 'text-[#6e655a]'
                   }`}
                 >
-                  {formatTimestamp(cue.fromMs)}
+                  {isActive ? '✦ ' : ''}{formatTimestamp(cue.fromMs)}
                 </span>
                 <span
-                  className={`flex min-w-0 flex-1 flex-col gap-0.5 ${sizeStyle.cueText} leading-snug ${
-                    isActive ? 'font-semibold text-cue-text' : 'text-fg'
+                  className={`lines flex min-w-0 flex-1 flex-col gap-0.5 font-serif ${sizeStyle.cueText} leading-snug ${
+                    isActive ? 'text-fg' : 'text-[#cdc4b8]'
                   }`}
                 >
                   {translation.viewMode === 'translation' && translatedText ? (
-                    translatedText
+                    <span className="zh row-in font-serif text-[13px] leading-[1.65] text-[#b5a893]">
+                      {translatedText}
+                    </span>
                   ) : (
                     <>
-                      <HighlightedText text={cue.content} matchIndices={matches} />
+                      <span className="en font-serif leading-snug">
+                        <HighlightedText text={cue.content} matchIndices={matches} />
+                      </span>
                       {translation.viewMode === 'bilingual' && translatedText && (
                         <span
-                          className={`${sizeStyle.translatedSecondary} font-normal leading-snug ${
-                            isActive ? 'text-cue-text opacity-95' : 'text-fg-body'
+                          className={`zh row-in font-serif text-[13px] leading-[1.65] ${sizeStyle.translatedSecondary} ${
+                            isActive ? 'text-[#b5a893]' : 'text-[#8f8578]'
                           }`}
                         >
                           {translatedText}
@@ -2388,9 +2517,33 @@ function TranscriptPane({
         </div>
       )}
 
+      {/* Bottom band: language label on left, export on right */}
+      <div
+        data-testid="transcript-bottom-band"
+        className="flex shrink-0 items-center justify-between px-4 py-2 border-t border-transparent"
+      >
+        <span
+          data-testid="transcript-bottom-label"
+          className="text-[10px] uppercase tracking-[0.2em] font-serif text-[#6e655a]"
+        >
+          {bottomLabel}
+        </span>
+        <ExportTranscriptMenu
+          title={title}
+          video={video}
+          transcript={transcript}
+          cues={cues}
+          alignments={translation.alignments}
+          primaryLang={primaryLang}
+          targetLang={subtitleSettings.targetLang}
+          defaultFormat={exportSettings.defaultFormat}
+          includeTimestamps={exportSettings.includeTimestamps}
+        />
+      </div>
+
       {selection && selectionPos && (
         <div
-          className="fixed z-30 flex items-center gap-1 rounded-xl border border-subtle bg-panel p-1 shadow-lg"
+          className="fixed z-30 flex items-center gap-1 rounded-[4px] border border-[rgba(196,154,108,.18)] bg-panel p-1 shadow-lg"
           style={{
             top: `${Math.min(selectionPos.y, window.innerHeight - 50)}px`,
             left: `${Math.max(10, Math.min(selectionPos.x, window.innerWidth - 140))}px`,

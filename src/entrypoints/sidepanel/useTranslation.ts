@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   send,
   TRANSLATE_PORT,
+  viewModeStorageKey,
   type TranslatePortCommand,
   type TranslatePortEvent,
 } from '@/core/messaging';
 import {
   alignCues,
   computeTranscriptFingerprint,
+  videoKey,
   type Cue,
   type CueAlignment,
   type Transcript,
@@ -47,7 +49,7 @@ export function useTranslation(
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [translatedTranscript, setTranslatedTranscript] = useState<Transcript | null>(null);
-  const currentVideoKey = video ? `${video.tid}\u0000${video.vid}` : null;
+  const currentVideoKey = video ? videoKey(video) : null;
   const currentVideoKeyRef = useRef<string | null>(currentVideoKey);
   const currentTargetLangRef = useRef<string>(targetLang);
   const manualModesRef = useRef<Map<string, SubtitleViewMode>>(new Map());
@@ -55,6 +57,9 @@ export function useTranslation(
   const bilingualPrefRef = useRef<boolean>(bilingualPref);
   const translatedTranscriptRef = useRef<Transcript | null>(translatedTranscript);
   const taskSequenceRef = useRef(0);
+  const modeWriteCountRef = useRef(0);
+  const userInteractedModeRef = useRef(false);
+  const videoLifecycleGenRef = useRef(0);
 
   const fingerprint = useMemo(
     () => (cues.length > 0 ? computeTranscriptFingerprint(cues, options?.sourceLang ?? '') : null),
@@ -105,18 +110,23 @@ export function useTranslation(
   useEffect(() => {
     if (prevBilingualPrefRef.current !== bilingualPref) {
       prevBilingualPrefRef.current = bilingualPref;
-      const videoKey = currentVideoKeyRef.current;
+      const vKey = currentVideoKeyRef.current;
       const lang = currentTargetLangRef.current;
-      if (videoKey) {
-        manualModesRef.current.delete(`${videoKey}::${lang}`);
+      if (vKey) {
+        manualModesRef.current.delete(`${vKey}::${lang}`);
       }
       if (translatedTranscriptRef.current) {
-        setViewModeState(bilingualPref ? 'bilingual' : 'translation');
+        const nextMode: SubtitleViewMode = bilingualPref ? 'bilingual' : 'translation';
+        setViewModeState(nextMode);
+        modeWriteCountRef.current += 1;
+        if (vKey && typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
+          void chrome.storage.local.set({ [viewModeStorageKey(vKey)]: nextMode }).catch(() => {});
+        }
       }
     }
   }, [bilingualPref]);
 
-  // Check stored translation when video, targetLang, or original content changes
+  // Check stored translation and persisted view mode when video, targetLang, or original content changes
   useEffect(() => {
     cancelActiveTranslation(false);
     setTranslatedTranscript(null);
@@ -130,33 +140,99 @@ export function useTranslation(
     }
 
     let active = true;
-    const videoKey = currentVideoKey;
+    const lifecycleGen = ++videoLifecycleGenRef.current;
+    const readGen = modeWriteCountRef.current;
+    userInteractedModeRef.current = false;
+
+    const vKey = currentVideoKey;
     const lang = targetLang;
     const fp = fingerprint;
+    const storageKey = vKey ? viewModeStorageKey(vKey) : null;
+
+    let translationResolved = false;
+    let translationResult: Transcript | null = null;
+    let storageResolved = false;
+    let storageResult: SubtitleViewMode | null = null;
+
+    const applyState = () => {
+      if (!active || videoLifecycleGenRef.current !== lifecycleGen) return;
+      if (
+        currentVideoKeyRef.current !== vKey ||
+        currentTargetLangRef.current !== lang ||
+        currentFingerprintRef.current !== fp
+      ) {
+        return;
+      }
+
+      if (translationResolved) {
+        setTranslatedTranscript(translationResult);
+      }
+
+      // Race-safety guard: if user switched mode or a write was initiated while GET was in flight, discard!
+      if (modeWriteCountRef.current > readGen || userInteractedModeRef.current) {
+        return;
+      }
+
+      // If translation check completed and there is no valid translation:
+      // Must remain / fall back to original even if storage has 'translation'/'bilingual'.
+      if (translationResolved && translationResult === null) {
+        setViewModeState('original');
+        return;
+      }
+
+      // If translation is valid:
+      if (translationResolved && translationResult !== null) {
+        if (storageResolved) {
+          if (storageResult !== null) {
+            setViewModeState(storageResult);
+          } else {
+            const manual = vKey ? manualModesRef.current.get(`${vKey}::${lang}`) : undefined;
+            setViewModeState(manual ?? (bilingualPrefRef.current ? 'bilingual' : 'translation'));
+          }
+        } else {
+          // Storage still in flight: apply manual or preference until storage resolves
+          const manual = vKey ? manualModesRef.current.get(`${vKey}::${lang}`) : undefined;
+          setViewModeState(manual ?? (bilingualPrefRef.current ? 'bilingual' : 'translation'));
+        }
+      }
+    };
 
     void send({
       type: 'GET_TRANSLATION',
       videoRef: { tid: video.tid, vid: video.vid },
       targetLang: lang,
       originalFingerprint: fp,
-    }).then((stored) => {
-      if (
-        !active ||
-        currentVideoKeyRef.current !== videoKey ||
-        currentTargetLangRef.current !== lang ||
-        currentFingerprintRef.current !== fp
-      ) {
-        return;
+    })
+      .then((stored) => {
+        translationResolved = true;
+        translationResult = stored;
+        applyState();
+      })
+      .catch(() => {
+        translationResolved = true;
+        translationResult = null;
+        applyState();
+      });
+
+    void (async () => {
+      try {
+        if (typeof chrome !== 'undefined' && chrome.storage?.local?.get && storageKey) {
+          const res = await chrome.storage.local.get(storageKey);
+          const val = res?.[storageKey];
+          if (val === 'original' || val === 'translation' || val === 'bilingual') {
+            storageResult = val;
+          } else {
+            storageResult = null;
+          }
+        } else {
+          storageResult = null;
+        }
+      } catch {
+        storageResult = null;
       }
-      if (stored) {
-        setTranslatedTranscript(stored);
-        const manual = videoKey ? manualModesRef.current.get(`${videoKey}::${lang}`) : undefined;
-        setViewModeState(manual ?? (bilingualPrefRef.current ? 'bilingual' : 'translation'));
-      } else {
-        setTranslatedTranscript(null);
-        setViewModeState('original');
-      }
-    });
+      storageResolved = true;
+      applyState();
+    })();
 
     return () => {
       active = false;
@@ -170,12 +246,19 @@ export function useTranslation(
 
   const setViewMode = useCallback(
     (mode: SubtitleViewMode) => {
-      if (currentVideoKey) {
-        manualModesRef.current.set(`${currentVideoKey}::${currentTargetLangRef.current}`, mode);
+      userInteractedModeRef.current = true;
+      modeWriteCountRef.current += 1;
+      const vKey = currentVideoKeyRef.current;
+      const lang = currentTargetLangRef.current;
+      if (vKey) {
+        manualModesRef.current.set(`${vKey}::${lang}`, mode);
+        if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
+          void chrome.storage.local.set({ [viewModeStorageKey(vKey)]: mode }).catch(() => {});
+        }
       }
       setViewModeState(mode);
     },
-    [currentVideoKey],
+    [],
   );
 
   const startTranslate = useCallback(
@@ -219,7 +302,12 @@ export function useTranslation(
           setTranslating(false);
           setProgress(null);
           const manual = manualModesRef.current.get(`${task.videoKey}::${task.targetLang}`);
-          setViewModeState(manual ?? (bilingualPrefRef.current ? 'bilingual' : 'translation'));
+          const targetMode = manual ?? (bilingualPrefRef.current ? 'bilingual' : 'translation');
+          setViewModeState(targetMode);
+          modeWriteCountRef.current += 1;
+          if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
+            void chrome.storage.local.set({ [viewModeStorageKey(task.videoKey)]: targetMode }).catch(() => {});
+          }
           try {
             port.disconnect();
           } catch {
@@ -230,6 +318,12 @@ export function useTranslation(
           setError(event.message);
           setTranslating(false);
           setProgress(null);
+          manualModesRef.current.delete(`${task.videoKey}::${task.targetLang}`);
+          setViewModeState('original');
+          modeWriteCountRef.current += 1;
+          if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
+            void chrome.storage.local.set({ [viewModeStorageKey(task.videoKey)]: 'original' }).catch(() => {});
+          }
           try {
             port.disconnect();
           } catch {
