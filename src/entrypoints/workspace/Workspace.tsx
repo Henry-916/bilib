@@ -17,7 +17,7 @@ import { WorkspaceSearchResults, type SourceContextChooser } from './WorkspaceSe
 import { handleReferenceTimeAction } from '@/entrypoints/sidepanel/ReferenceList';
 import type { WorkspaceSearchKnowledgeHit } from '@/core/messaging';
 import { loadTranscriptFromDB } from '@/core/repositories/transcripts';
-import { formatTimestamp, type Transcript } from '@/core/transcript';
+import { formatTimestamp, type Transcript, type VideoInfo } from '@/core/transcript';
 import { useProjectKnowledgeStatus } from './useProjectKnowledgeStatus';
 import { useProjectImportJob } from './useProjectImportJob';
 import { WorkspaceConversationChat } from './WorkspaceConversationChat';
@@ -61,6 +61,16 @@ export type NavSelection =
 
 import { formatDate } from './formatDate';
 export { formatDate };
+
+export function formatConversationDate(ts?: number | null): string {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${mm}-${dd} ${hh}:${min}`;
+}
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -274,6 +284,21 @@ export function Workspace() {
   const [transcriptLoading, setTranscriptLoading] = useState(false);
   const [transcriptError, setTranscriptError] = useState<string | null>(null);
   const transcriptReqGenRef = useRef(0);
+
+  const readingVideo = useMemo<VideoInfo | null>(() => {
+    if (!readingSource?.video) return null;
+    const totalDurationMs =
+      transcript?.cues && transcript.cues.length > 0
+        ? transcript.cues[transcript.cues.length - 1]!.toMs
+        : 0;
+    return {
+      tid: readingSource.video.tid,
+      vid: readingSource.video.vid,
+      url: readingSource.url ?? '',
+      title: readingSource.title,
+      durationMs: totalDurationMs,
+    };
+  }, [readingSource, transcript?.cues]);
 
   useEffect(() => {
     if (route.type !== 'source' || !readingSource || !readingSource.video) {
@@ -1139,53 +1164,150 @@ export function Workspace() {
           ) : route.type === 'source' ? (
             /* Source route keeps middle Chat pane intact */
             <div
-              className="flex flex-1 min-h-0 flex-col overflow-hidden p-6 md:p-8 space-y-4"
+              className="flex flex-1 min-h-0 flex-col overflow-hidden"
               data-testid="reading-chat-pane"
             >
-              {/* Context Pills Bar */}
-              <div className="flex flex-wrap items-center gap-1.5" data-testid="conversation-context-pills">
-                <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
-                  知识范围
-                </span>
-                {scopedProjectNames.length > 0 ? (
-                  <>
-                    {scopedProjectNames.map((name, idx) => (
-                      <ContextPill
-                        key={idx}
-                        label={name}
-                        tone="primary"
-                        icon={<FolderIcon className="h-3 w-3" />}
-                      />
-                    ))}
-                    <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
-                      整个项目的来源都在检索范围内
-                    </span>
-                  </>
-                ) : (
-                  <span className="text-xs text-amber-600 dark:text-amber-400">
-                    未关联知识项目（对话已停用）
-                  </span>
-                )}
-              </div>
-
-              {/* Chat Area */}
               {activeChatConversation ? (
-                <div className="flex flex-1 min-h-0 flex-col">
-                  <WorkspaceConversationChat conversation={activeChatConversation} chat={chat} />
-                </div>
+                <>
+                  <div className="px-10 pt-8 shrink-0">
+                    <div className="max-w-[760px] mx-auto">
+                      <div className="flex items-end justify-between gap-4">
+                        <div className="min-w-0">
+                          <span className="font-mono text-[9.5px] tracking-[0.12em] text-fg-subtle">
+                            CONVERSATION · {formatConversationDate(activeChatConversation.createdAt)}
+                          </span>
+                          {renamingConversation ? (
+                            <form
+                              data-testid="rename-conversation-form"
+                              className="mt-2 flex items-center gap-2"
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void submitConversationRename();
+                              }}
+                            >
+                              <input
+                                type="text"
+                                id="rename-conversation-input"
+                                name="conversation-title"
+                                data-testid="rename-conversation-input"
+                                value={conversationTitleDraft}
+                                disabled={savingConversationTitle}
+                                onChange={(e) => setConversationTitleDraft(e.target.value)}
+                                className="min-w-0 flex-1 rounded border border-[rgba(196,154,108,0.3)] bg-surface px-2.5 py-1 font-serif text-[18px] text-fg outline-none focus:border-accent"
+                                autoFocus
+                              />
+                              <button
+                                type="submit"
+                                data-testid="rename-conversation-submit"
+                                disabled={savingConversationTitle || !conversationTitleDraft.trim()}
+                                className="rounded bg-accent px-3 py-1 text-xs font-medium text-[#161514] hover:bg-accent-hover transition-colors disabled:opacity-50 cursor-pointer border-0"
+                              >
+                                保存
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingConversationTitle}
+                                onClick={() => setRenamingConversation(false)}
+                                className="rounded px-2 py-1 text-xs text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0"
+                              >
+                                取消
+                              </button>
+                            </form>
+                          ) : (
+                            <h2
+                              data-testid="conversation-title"
+                              className="mt-2 font-serif text-[22px] font-normal leading-[1.35] text-fg truncate"
+                            >
+                              {activeChatConversation.title || '未命名会话'}
+                            </h2>
+                          )}
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          {!renamingConversation && (
+                            <button
+                              type="button"
+                              data-testid="rename-conversation-btn"
+                              onClick={() => {
+                                setConversationTitleDraft(activeChatConversation.title || '');
+                                setRenamingConversation(true);
+                              }}
+                              className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
+                            >
+                              <EditIcon className="h-3.5 w-3.5" />
+                              <span>重命名</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            data-testid="export-conversation-btn"
+                            onClick={() => void handleExportConversation(activeChatConversation)}
+                            className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
+                          >
+                            <DownloadIcon className="h-3.5 w-3.5" />
+                            <span>导出 Markdown</span>
+                          </button>
+                          <ConfirmAction
+                            testId="delete-conversation-btn"
+                            label="删除"
+                            icon={<TrashIcon className="h-3.5 w-3.5" />}
+                            message="连同全部消息删除？"
+                            confirmLabel="确认删除"
+                            onConfirm={() => handleDeleteConversation(activeChatConversation.id)}
+                            className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgba(207,132,114,0.08)] hover:text-danger transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Readonly Knowledge Scope Bar */}
+                      <div
+                        className="font-sans flex items-center flex-wrap gap-2 mt-3 text-xs text-fg-subtle"
+                        data-testid="conversation-context-pills"
+                      >
+                        {scopedProjectNames.length > 0 ? (
+                          <>
+                            <span
+                              data-testid="context-pill"
+                              title={scopedProjectNames[0]}
+                              className="inline-flex items-center gap-1 h-[23px] bg-accent-soft rounded px-2"
+                            >
+                              <span className="font-sans text-xs text-accent-text">✦ {scopedProjectNames[0]}</span>
+                            </span>
+                            <span>
+                              检索这一卷的全部{' '}
+                              <span className="font-mono text-fg-body">{currentSources.length}</span> 个来源，其中{' '}
+                              <span className="font-mono text-ok">{knowledge.state?.summary?.ready ?? 0}</span> 个可检索
+                            </span>
+                          </>
+                        ) : (
+                          <span>这段对话没有归入项目，只能查看。回到视频页的侧边栏可以继续聊。</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-1 min-h-0 flex-col">
+                    <WorkspaceConversationChat
+                      conversation={activeChatConversation}
+                      chat={chat}
+                      currentVideo={readingVideo}
+                      currentCues={transcript?.cues}
+                    />
+                  </div>
+                </>
               ) : (
                 <div className="flex flex-1 flex-col items-center justify-center p-6 text-center space-y-3">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-purple-50 text-purple-600 dark:bg-purple-950/60 dark:text-purple-400">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-accent-soft text-accent">
                     <MessageSquareIcon className="h-6 w-6" />
                   </div>
-                  <p className="text-xs text-neutral-500">该项目暂无关联会话，可在此新建会话进行提问</p>
+                  <p className="text-xs text-fg-muted font-sans">该项目暂无关联会话，可在此新建会话进行提问</p>
                   {selectedProject && (
                     <button
                       type="button"
                       data-testid="reading-start-chat-btn"
                       disabled={isCreatingConv}
                       onClick={() => void handleCreateProjectConversation(selectedProject)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-blue-700 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 h-[34px] px-4 rounded border border-[rgba(196,154,108,0.22)] bg-accent-soft text-[#e3dbd0] text-[13px] hover:text-fg hover:border-[rgba(196,154,108,0.34)] transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <PlusIcon className="h-3.5 w-3.5" />
                       <span>{isCreatingConv ? '正在创建…' : '开始对话'}</span>
@@ -1493,92 +1615,126 @@ export function Workspace() {
               </div>
             </div>
           ) : selectedConversation ? (
-            /* Conversation Chat View (IA §5.2 rule 1, 6) */
+            /* Conversation Chat View (§3.5) */
             <div
-              className="flex flex-1 min-h-0 flex-col overflow-hidden p-6 md:p-8 space-y-4"
+              className="flex flex-1 min-h-0 flex-col overflow-hidden"
               data-testid="conversation-detail"
             >
               {/* Header */}
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                  <span className="rounded-md bg-purple-100 p-1.5 text-purple-600 dark:bg-purple-950/60 dark:text-purple-400">
-                    <MessageSquareIcon className="h-5 w-5" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    {renamingConversation ? (
-                      <form
-                        data-testid="rename-conversation-form"
-                        className="flex items-center gap-2"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void submitConversationRename();
-                        }}
-                      >
-                        <input
-                          type="text"
-                          id="rename-conversation-input"
-                          name="conversation-title"
-                          data-testid="rename-conversation-input"
-                          value={conversationTitleDraft}
-                          disabled={savingConversationTitle}
-                          onChange={(e) => setConversationTitleDraft(e.target.value)}
-                          className="min-w-0 flex-1 rounded-md border border-blue-400 bg-white px-2 py-1 text-sm text-neutral-900 outline-none dark:bg-neutral-800 dark:text-neutral-100"
-                        />
-                        <button
-                          type="submit"
-                          data-testid="rename-conversation-submit"
-                          disabled={savingConversationTitle || !conversationTitleDraft.trim()}
-                          className="rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+              <div className="px-10 pt-8 shrink-0">
+                <div className="max-w-[760px] mx-auto">
+                  <div className="flex items-end justify-between gap-4">
+                    <div className="min-w-0">
+                      <span className="font-mono text-[9.5px] tracking-[0.12em] text-fg-subtle">
+                        CONVERSATION · {formatConversationDate(selectedConversation.createdAt)}
+                      </span>
+                      {renamingConversation ? (
+                        <form
+                          data-testid="rename-conversation-form"
+                          className="mt-2 flex items-center gap-2"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void submitConversationRename();
+                          }}
                         >
-                          保存
-                        </button>
+                          <input
+                            type="text"
+                            id="rename-conversation-input"
+                            name="conversation-title"
+                            data-testid="rename-conversation-input"
+                            value={conversationTitleDraft}
+                            disabled={savingConversationTitle}
+                            onChange={(e) => setConversationTitleDraft(e.target.value)}
+                            className="min-w-0 flex-1 rounded border border-[rgba(196,154,108,0.3)] bg-surface px-2.5 py-1 font-serif text-[18px] text-fg outline-none focus:border-accent"
+                            autoFocus
+                          />
+                          <button
+                            type="submit"
+                            data-testid="rename-conversation-submit"
+                            disabled={savingConversationTitle || !conversationTitleDraft.trim()}
+                            className="rounded bg-accent px-3 py-1 text-xs font-medium text-[#161514] hover:bg-accent-hover transition-colors disabled:opacity-50 cursor-pointer border-0"
+                          >
+                            保存
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingConversationTitle}
+                            onClick={() => setRenamingConversation(false)}
+                            className="rounded px-2 py-1 text-xs text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0"
+                          >
+                            取消
+                          </button>
+                        </form>
+                      ) : (
+                        <h2
+                          data-testid="conversation-title"
+                          className="mt-2 font-serif text-[22px] font-normal leading-[1.35] text-fg truncate"
+                        >
+                          {selectedConversation.title || '未命名会话'}
+                        </h2>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      {!renamingConversation && (
                         <button
                           type="button"
-                          disabled={savingConversationTitle}
-                          onClick={() => setRenamingConversation(false)}
-                          className="rounded px-2 py-1 text-xs text-neutral-500 hover:bg-neutral-200/60 dark:hover:bg-neutral-700/60"
+                          data-testid="rename-conversation-btn"
+                          onClick={() => {
+                            setConversationTitleDraft(selectedConversation.title || '');
+                            setRenamingConversation(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
                         >
-                          取消
+                          <EditIcon className="h-3.5 w-3.5" />
+                          <span>重命名</span>
                         </button>
-                      </form>
+                      )}
+                      <button
+                        type="button"
+                        data-testid="export-conversation-btn"
+                        onClick={() => void handleExportConversation(selectedConversation)}
+                        className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
+                      >
+                        <DownloadIcon className="h-3.5 w-3.5" />
+                        <span>导出 Markdown</span>
+                      </button>
+                      <ConfirmAction
+                        testId="delete-conversation-btn"
+                        label="删除"
+                        icon={<TrashIcon className="h-3.5 w-3.5" />}
+                        message="连同全部消息删除？"
+                        confirmLabel="确认删除"
+                        onConfirm={() => handleDeleteConversation(selectedConversation.id)}
+                        className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgba(207,132,114,0.08)] hover:text-danger transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Readonly Knowledge Scope Bar */}
+                  <div
+                    className="font-sans flex items-center flex-wrap gap-2 mt-3 text-xs text-fg-subtle"
+                    data-testid="conversation-context-pills"
+                  >
+                    {scopedProjectNames.length > 0 ? (
+                      <>
+                        <span
+                          data-testid="context-pill"
+                          title={scopedProjectNames[0]}
+                          className="inline-flex items-center gap-1 h-[23px] bg-accent-soft rounded px-2"
+                        >
+                          <span className="font-sans text-xs text-accent-text">✦ {scopedProjectNames[0]}</span>
+                        </span>
+                        <span>
+                          检索这一卷的全部{' '}
+                          <span className="font-mono text-fg-body">{currentSources.length}</span> 个来源，其中{' '}
+                          <span className="font-mono text-ok">{knowledge.state?.summary?.ready ?? 0}</span> 个可检索
+                        </span>
+                      </>
                     ) : (
-                      <h2 className="truncate text-lg font-bold text-neutral-900 dark:text-neutral-100">
-                        {selectedConversation.title || '未命名会话'}
-                      </h2>
+                      <span>这段对话没有归入项目，只能查看。回到视频页的侧边栏可以继续聊。</span>
                     )}
                   </div>
-                </div>
-
-                {/* Title Actions */}
-                <div className="flex shrink-0 items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="rename-conversation-btn"
-                    onClick={() => {
-                      setConversationTitleDraft(selectedConversation.title);
-                      setRenamingConversation(true);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-600 transition hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                  >
-                    <EditIcon className="h-3.5 w-3.5" />
-                    <span>重命名</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="export-conversation-btn"
-                    onClick={() => void handleExportConversation(selectedConversation)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-600 transition hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                  >
-                    <DownloadIcon className="h-3.5 w-3.5" />
-                    <span>导出 Markdown</span>
-                  </button>
-                  <ConfirmAction
-                    testId="delete-conversation-btn"
-                    label="删除"
-                    icon={<TrashIcon className="h-3.5 w-3.5" />}
-                    message={`删除会话「${selectedConversation.title || '未命名会话'}」及其全部消息？`}
-                    onConfirm={() => handleDeleteConversation(selectedConversation.id)}
-                  />
                 </div>
               </div>
 
@@ -1586,42 +1742,20 @@ export function Workspace() {
                 <div
                   role="alert"
                   data-testid="conversation-action-error"
-                  className="flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                  className="px-10 pt-2 text-xs text-danger"
                 >
-                  <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
-                  <span>{conversationActionError}</span>
+                  <div className="max-w-[760px] mx-auto">
+                    <span>{conversationActionError}</span>
+                  </div>
                 </div>
               )}
 
-              {/* Context Pills Bar */}
-              <div className="flex flex-wrap items-center gap-1.5" data-testid="conversation-context-pills">
-                <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
-                  知识范围
-                </span>
-                {scopedProjectNames.length > 0 ? (
-                  <>
-                    {scopedProjectNames.map((name, idx) => (
-                      <ContextPill
-                        key={idx}
-                        label={name}
-                        tone="primary"
-                        icon={<FolderIcon className="h-3 w-3" />}
-                      />
-                    ))}
-                    <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
-                      整个项目的来源都在检索范围内
-                    </span>
-                  </>
-                ) : (
-                  <span className="text-xs text-amber-600 dark:text-amber-400">
-                    未关联知识项目（对话已停用）
-                  </span>
-                )}
-              </div>
-
-              {/* Chat Area - flex-1 min-h-0 */}
+              {/* Chat View */}
               <div className="flex flex-1 min-h-0 flex-col">
-                <WorkspaceConversationChat conversation={selectedConversation} chat={chat} />
+                <WorkspaceConversationChat
+                  conversation={selectedConversation}
+                  chat={chat}
+                />
               </div>
             </div>
           ) : (

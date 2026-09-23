@@ -417,9 +417,9 @@ describe('Phase 2 — Middle Column (Project Overview, Pure Scope Row, Top-Align
     expect(byTestId(renderer.root, 'project-detail').findByType('h2').children).toContain('全栈架构演进');
   });
 
-  it('7. Scope row is pure display, shows all associated project names, without remove or add controls', async () => {
-    // Open multi-project conversation c-shared (projectIds: ['p-1', 'p-2'])
-    window.location.hash = '#/c/c-shared';
+  it('7. Scope row is read-only (§3.5), shows project scope without remove or add controls, and unscoped shows view-only message', async () => {
+    // Open project conversation c-1 (scoped to p-1)
+    window.location.hash = '#/c/c-1';
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<Workspace />);
@@ -428,21 +428,41 @@ describe('Phase 2 — Middle Column (Project Overview, Pure Scope Row, Top-Align
     const scopeBar = byTestId(renderer.root, 'conversation-context-pills');
     expect(scopeBar).toBeDefined();
 
-    // Pure display prefix and suffix
-    expect(scopeBar.findAll((n) => typeof n.children?.[0] === 'string' && n.children[0].includes('知识范围')).length).toBeGreaterThan(0);
-    expect(scopeBar.findAll((n) => typeof n.children?.[0] === 'string' && n.children[0].includes('整个项目的来源都在检索范围内')).length).toBeGreaterThan(0);
-
-    // Both project names are displayed as ContextPill components
+    // Read-only project pill and retrieval range text
     const pills = scopeBar.findAllByProps({ 'data-testid': 'context-pill' });
-    expect(pills.length).toBe(2);
+    expect(pills.length).toBe(1);
     expect(pills[0]?.props.title).toBe('全栈架构演进');
-    expect(pills[1]?.props.title).toBe('大语言模型实战');
+    expect(scopeBar.findAll((n) => Array.isArray(n.children) && n.children.join('').includes('检索这一卷的全部')).length).toBeGreaterThan(0);
 
     // No remove button exists on pills
     expect(scopeBar.findAllByProps({ 'data-testid': 'context-pill-remove' })).toHaveLength(0);
 
     // No add project button exists
     expect(scopeBar.findAll((n) => typeof n.children?.[0] === 'string' && n.children[0].includes('添加项目'))).toHaveLength(0);
+
+    // Unscoped conversation shows view-only guidance
+    const unassociatedConv: Conversation = {
+      id: 'c-viewonly',
+      title: '未关联项目会话',
+      scope: 'global',
+      video: null,
+      videoKey: null,
+      projectIds: [],
+      status: 'active',
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    mockConversations = [unassociatedConv, ...mockConversations];
+    window.location.hash = '#/c/c-viewonly';
+    await act(async () => {
+      renderer = create(<Workspace />);
+    });
+    const unassocScope = byTestId(renderer.root, 'conversation-context-pills');
+    expect(unassocScope.findAll((n) => Array.isArray(n.children) && n.children.join('').includes('这段对话没有归入项目，只能查看')).length).toBeGreaterThan(0);
+    const textarea = byTestId(renderer.root, 'workspace-chat-textarea');
+    expect(textarea.props.disabled).toBe(true);
+    expect(textarea.props.placeholder).toBe('这段对话没有归入项目，只能查看');
+    expect(renderer.root.findAllByProps({ 'data-testid': 'chat-scope-prompt' })).toHaveLength(0);
   });
 
   it('8. Chat messages container is top-aligned and auto-scrolls to bottom', async () => {

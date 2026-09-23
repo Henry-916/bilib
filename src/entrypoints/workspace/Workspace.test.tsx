@@ -804,15 +804,17 @@ describe('Workspace Entrypoint Component', () => {
       emptyConvBtn.props.onClick();
     });
 
-    // Assert prompt is rendered
-    const prompt = renderer.root.findByProps({ 'data-testid': 'chat-scope-prompt' });
-    expect(prompt.children).toContain(
-      '当前会话尚未关联知识库项目，请在右侧勾选至少一个项目以开始对话。',
-    );
+    // Assert chat-scope-prompt is removed per §3.5
+    expect(renderer.root.findAllByProps({ 'data-testid': 'chat-scope-prompt' })).toHaveLength(0);
 
-    // Assert textarea is disabled
+    // Assert read-only scope row shows view-only message
+    const scopeRow = renderer.root.findByProps({ 'data-testid': 'conversation-context-pills' });
+    expect(scopeRow.findAll((n) => Array.isArray(n.children) && n.children.join('').includes('这段对话没有归入项目，只能查看')).length).toBeGreaterThan(0);
+
+    // Assert textarea is disabled with updated placeholder
     const textarea = renderer.root.findByProps({ 'data-testid': 'workspace-chat-textarea' });
     expect(textarea.props.disabled).toBe(true);
+    expect(textarea.props.placeholder).toBe('这段对话没有归入项目，只能查看');
 
     // Assert send button is disabled
     const sendBtn = renderer.root.findByProps({ 'data-testid': 'chat-send-btn' });
