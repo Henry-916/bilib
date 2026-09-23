@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>工作区 · 会话</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
+<style>
+body { margin: 0; background: #161514; }
+.serif { font-family: 'Newsreader', Georgia, 'Songti SC', 'Source Han Serif SC', 'Noto Serif SC', STSong, SimSun, serif; }
+.sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+a { color: #d3a978; text-decoration: none; } a:hover { color: #ddb98e; }
+.row { transition: background-color .15s ease; }
+.row:hover { background: rgba(196,154,108,0.05); }
+.ibtn:hover { background: rgba(196,154,108,0.08); color: #f0e9df; }
+.card { transition: border-color .2s ease; }
+.card:hover { border-color: rgba(196,154,108,0.34); }
+.cite:hover { background: rgba(196,154,108,0.12); }
+.clamp2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+textarea::placeholder, input::placeholder { color: #8a8073; }
+@keyframes tip-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.tip-in { animation: tip-in .14s cubic-bezier(.2,0,0,1) both; }
+@keyframes tip-slide { from { opacity: 0; transform: translateX(8px); } to { opacity: 1; transform: none; } }
+.tip-slide { animation: tip-slide .2s cubic-bezier(.2,.8,.2,1) both; }
+@media (prefers-reduced-motion: reduce) { .tip-in, .tip-slide { animation: none; } }
+</style>
+</helmet>
+
+<div style="width: 1440px; height: 900px; box-sizing: border-box; display: flex; overflow: hidden; background: #161514; color: #d6cec2;">
+
+  <aside style="width: 248px; flex-shrink: 0; background: #121110; display: flex; flex-direction: column; padding: 16px 12px 14px 12px; box-sizing: border-box;">
+    <div style="display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 6px;">
+      <a href="WHome.dc.html" style="display: flex; align-items: center; gap: 8px; color: #c49a6c;">
+        <span aria-hidden="true" style="width: 7px; height: 7px; border: 1px solid #c49a6c; transform: rotate(45deg);"></span>
+        <span class="serif" style="font-size: 11.5px; letter-spacing: 0.22em; text-transform: uppercase;">Ex Libris</span>
+        <span class="sans" style="font-size: 12px; color: #8a8073; letter-spacing: 0;">工作区</span>
+      </a>
+      <button type="button" class="ibtn" aria-label="折叠导航栏" title="折叠导航栏" style="width: 28px; height: 28px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; border-radius: 4px; color: #8a8073; cursor: pointer;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
+    </div>
+
+    <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 26px; padding: 0 2px 0 6px;">
+      <span class="sans" style="font-size: 12px; color: #8a8073;">项目</span>
+      <div style="display: flex; gap: 0;"><button type="button" class="ibtn" aria-label="新建项目" title="新建项目" style="width: 28px; height: 28px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; border-radius: 4px; color: #8a8073; cursor: pointer;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><button type="button" class="ibtn" aria-label="刷新项目列表" title="刷新项目列表" style="width: 28px; height: 28px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; border-radius: 4px; color: #8a8073; cursor: pointer;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></button></div>
+    </div>
+
+    <nav aria-label="项目" style="margin-top: 2px; display: flex; flex-direction: column; gap: 1px; flex-shrink: 0;">
+      
+      <a href="WProject.dc.html" class="row" style="display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 8px 0 6px; border-radius: 4px; color: #f0e9df;">
+        <span style="display: flex; color: #6e655a; transform: rotate(0);"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+        <span class="sans trunc" style="flex: 1; min-width: 0; font-size: 13.5px;">LLM 原理精读</span>
+        <span class="mono" style="font-size: 10px; color: #8a8073;">3</span>
+      </a>
+      <a href="WConversation.dc.html" class="row" style="display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px 0 24px; border-radius: 4px; color: #f0e9df; background: rgba(196,154,108,0.08);">
+        <span aria-hidden="true" style="width: 4px; height: 4px; flex-shrink: 0; transform: rotate(45deg); background: #c49a6c;"></span>
+        <span class="sans trunc" style="flex: 1; min-width: 0; font-size: 12.5px;">预训练和后训练的分界</span>
+      </a>
+      <a href="#" class="row" style="display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px 0 24px; border-radius: 4px; color: #a29889;">
+        <span aria-hidden="true" style="width: 4px; height: 4px; flex-shrink: 0; transform: rotate(45deg); border: 1px solid #6e655a; box-sizing: border-box;"></span>
+        <span class="sans trunc" style="flex: 1; min-width: 0; font-size: 12.5px;">RLHF 到底奖励了什么</span>
+      </a>
+      <a href="#" class="row" style="display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px 0 24px; border-radius: 4px; color: #a29889;">
+        <span aria-hidden="true" style="width: 4px; height: 4px; flex-shrink: 0; transform: rotate(45deg); border: 1px solid #6e655a; box-sizing: border-box;"></span>
+        <span class="sans trunc" style="flex: 1; min-width: 0; font-size: 12.5px;">Tokenizer 为什么总出怪事</span>
+      </a>
+      <button type="button" class="row sans" style="display: flex; align-items: center; gap: 7px; width: 100%; height: 26px; padding: 0 8px 0 22px; border: 0; background: transparent; border-radius: 4px; color: #6e655a; font-size: 12px; cursor: pointer; text-align: left;"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>新会话</span></button>
+      <a href="#" class="row" style="display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 8px 0 6px; border-radius: 4px; color: #d6cec2;">
+        <span style="display: flex; color: #6e655a; transform: rotate(-90deg);"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+        <span class="sans trunc" style="flex: 1; min-width: 0; font-size: 13.5px;">Rust 异步编程</span>
+        <span class="mono" style="font-size: 10px; color: #8a8073;">2</span>
+      </a>
+      <a href="#" class="row" style="display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 8px 0 6px; border-radius: 4px; color: #d6cec2;">
+        <span style="display: flex; color: #6e655a; transform: rotate(-90deg);"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span>
+        <span class="sans trunc" style="flex: 1; min-width: 0; font-size: 13.5px;">独立游戏开发笔记</span>
+        <span class="mono" style="font-size: 10px; color: #8a8073;">1</span>
+      </a>
+    </nav>
+
+    <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 20px; padding: 0 2px 0 6px;">
+      <span class="sans" style="font-size: 12px; color: #8a8073;">最近</span>
+      <button type="button" class="ibtn" aria-label="刷新会话列表" title="刷新会话列表" style="width: 28px; height: 28px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; border-radius: 4px; color: #8a8073; cursor: pointer;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></button>
+    </div>
+    <nav aria-label="最近的会话" style="margin-top: 2px; flex-grow: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 1px;">
+      
+      <a href="#" class="row" title="Mixture of Experts Explained" style="display: flex; align-items: center; height: 30px; padding: 0 8px 0 6px; border-radius: 4px; color: #d6cec2;">
+        <span class="sans trunc" style="flex: 1; min-width: 0; font-size: 13px;">这个视频讲的 MoE 靠谱吗</span>
+      </a>
+      <a href="#" class="row" title="【李永乐】量子纠缠到底是什么" style="display: flex; align-items: center; height: 30px; padding: 0 8px 0 6px; border-radius: 4px; color: #d6cec2;">
+        <span class="sans trunc" style="flex: 1; min-width: 0; font-size: 13px;">翻译一下第三段字幕</span>
+      </a>
+      <a href="#" class="row" title="Lex Fridman Podcast #452" style="display: flex; align-items: center; height: 30px; padding: 0 8px 0 6px; border-radius: 4px; color: #d6cec2;">
+        <span class="sans trunc" style="flex: 1; min-width: 0; font-size: 13px;">这期播客的嘉宾是谁</span>
+      </a>
+      <a href="#" class="row" title="But what is a GPT?" style="display: flex; align-items: center; height: 30px; padding: 0 8px 0 6px; border-radius: 4px; color: #d6cec2;">
+        <span class="sans trunc" style="flex: 1; min-width: 0; font-size: 13px;">总结一下这期 3Blue1Brown</span>
+      </a>
+      <a href="#" class="row" title="Intro to Large Language Models" style="display: flex; align-items: center; height: 30px; padding: 0 8px 0 6px; border-radius: 4px; color: #d6cec2;">
+        <span class="sans trunc" style="flex: 1; min-width: 0; font-size: 13px;">字幕里的 SFT 是什么意思</span>
+      </a>
+      <a href="#" class="row" title="Crust of Rust: Channels" style="display: flex; align-items: center; height: 30px; padding: 0 8px 0 6px; border-radius: 4px; color: #d6cec2;">
+        <span class="sans trunc" style="flex: 1; min-width: 0; font-size: 13px;">这段代码为什么会死锁</span>
+      </a>
+      <a href="#" class="row" title="我用 3 个月做了一款独立游戏" style="display: flex; align-items: center; height: 30px; padding: 0 8px 0 6px; border-radius: 4px; color: #d6cec2;">
+        <span class="sans trunc" style="flex: 1; min-width: 0; font-size: 13px;">UP 主用的是什么引擎</span>
+      </a>
+    </nav>
+
+    <button type="button" class="row sans" style="display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; margin-top: 4px; padding: 0 8px; border: 0; background: transparent; border-radius: 4px; color: #a29889; font-size: 12.5px; cursor: pointer; text-align: left;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span>设置</span></button>
+  </aside>
+  <main style="flex: 1; min-width: 0; display: flex; flex-direction: column; background: #161514;">
+
+
+    <div style="display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 40px 0 40px; flex-shrink: 0;">
+      <form role="search" style="flex: 1; max-width: 520px; display: flex; align-items: center; gap: 9px; height: 36px; padding: 0 8px 0 12px; box-sizing: border-box; background: #1b1a18; border: 1px solid rgba(196,154,108,0.16); border-radius: 6px;">
+        <span class="mono" aria-hidden="true" style="font-size: 11px; color: #a08558;">✦</span>
+        <label for="ws-q" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0);">搜索工作区</label>
+       <input id="ws-q" type="search" class="sans" placeholder="搜索项目、来源、会话和知识…" style="flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: #f0e9df; font-size: 13px;" />
+       <span class="mono" style="font-size: 9.5px; color: #6e655a; border: 1px solid rgba(196,154,108,0.16); border-radius: 3px; padding: 1px 5px;">Enter</span>
+      </form>
+      <span class="mono" style="font-size: 9.5px; letter-spacing: 0.1em; color: #6e655a;">3 VOLUMES · 19 SOURCES · 13 CONVERSATIONS</span>
+    </div>
+    <div style="padding: 32px 40px 0 40px; flex-shrink: 0;">
+      <div style="max-width: 760px; margin: 0 auto;">
+        
+      <div style="display: flex; align-items: flex-end; justify-content: space-between; gap: 16px;">
+        <div style="min-width: 0;">
+          <span class="mono" style="font-size: 9.5px; letter-spacing: 0.12em; color: #8a8073;">CONVERSATION · 09-22 21:14</span>
+          <h1 class="serif trunc" style="margin: 8px 0 0 0; font-weight: 400; font-size: 22px; line-height: 1.35; color: #f0e9df;">预训练和后训练的分界</h1>
+        </div>
+        
+        <div style="display: flex; align-items: center; gap: 2px; flex-shrink: 0;">
+          <button type="button" class="ibtn sans" style="display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 0; background: transparent; border-radius: 4px; color: #a29889; font-size: 12.5px; cursor: pointer;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg><span>重命名</span></button>
+          <button type="button" class="ibtn sans" style="display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 0; background: transparent; border-radius: 4px; color: #a29889; font-size: 12.5px; cursor: pointer;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg><span>导出 Markdown</span></button>
+          <sc-if value="{{notConfirming}}" hint-placeholder-val="{{true}}">
+            <button type="button" class="ibtn sans" onClick="{{askDelete}}" style="display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 0; background: transparent; border-radius: 4px; color: #a29889; font-size: 12.5px; cursor: pointer;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg><span>删除</span></button>
+          </sc-if>
+          <sc-if value="{{confirming}}" hint-placeholder-val="{{false}}">
+            <span class="sans" style="display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 4px 0 10px; font-size: 12.5px; color: #cf8472;">
+              <span>连同全部消息删除？</span>
+              <button type="button" class="sans" style="height: 26px; padding: 0 10px; border: 1px solid rgba(207,132,114,0.4); background: rgba(207,132,114,0.1); border-radius: 4px; color: #cf8472; font-size: 12px; cursor: pointer;">确认删除</button>
+              <button type="button" class="sans" onClick="{{cancelDelete}}" style="height: 26px; padding: 0 8px; border: 0; background: transparent; border-radius: 4px; color: #a29889; font-size: 12px; cursor: pointer;">取消</button>
+            </span>
+          </sc-if>
+        </div>
+      </div>
+      <div class="sans" style="display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; font-size: 12px; color: #8a8073;">
+        
+            <span style="display: inline-flex; align-items: center; gap: 4px; height: 23px; background: rgba(196,154,108,0.12); border-radius: 4px; padding: 0 8px 0 8px;">
+              <span class="sans" style="font-size: 12px; color: #d3a978;">✦ LLM 原理精读</span>
+              
+            </span>
+        <span>检索这一卷的全部 <span class="mono" style="color: #d6cec2;">9</span> 个来源，其中 <span class="mono" style="color: #9aae84;">5</span> 个可检索</span>
+      </div>
+      </div>
+    </div>
+    <div style="flex-grow: 1; overflow: hidden; padding: 30px 40px 0 40px;">
+      <div style="max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px;">
+        
+          <div style="display: flex; justify-content: flex-end;">
+            <div class="serif" style="max-width: 80%; background: #1f1d1b; border: 1px solid rgba(196,154,108,0.18); border-radius: 4px; padding: 10px 14px; font-size: 14px; line-height: 1.7; color: #f0e9df;">预训练和后训练到底差异在哪？</div>
+          </div>
+        <div style="display: flex; flex-direction: column; gap: 12px;">
+          
+            <div class="serif" style="font-size: 10px; letter-spacing: 0.2em; text-transform: uppercase; color: #a08558;">Annotation · 5 Passages</div>
+            <div class="serif" style="font-size: 14.5px; line-height: 1.8; color: #d6cec2;">
+              <p style="margin: 0;">两个阶段的目标之间有一道分水岭。预训练产出的只是一个「互联网文档模拟器」；后训练（SFT 与强化学习）才<span style="color: #d9b184;">给它换上了一副人格</span>，把它塑造成懂得回答指令的对话者。</p>
+            </div>
+          <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 6px;">
+            <span class="serif" style="font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: #8a8073;">Sources</span>
+            <button type="button" class="mono cite" style="height: 22px; display: inline-flex; align-items: center; border: 1px solid rgba(196,154,108,0.22); background: rgba(196,154,108,0.08); border-radius: 3px; padding: 0 8px; color: #d3a978; font-size: 10.5px; cursor: pointer;">✦ Deep Dive · 1:19:04</button><button type="button" class="mono cite" style="height: 22px; display: inline-flex; align-items: center; border: 1px solid rgba(196,154,108,0.22); background: rgba(196,154,108,0.08); border-radius: 3px; padding: 0 8px; color: #d3a978; font-size: 10.5px; cursor: pointer;">✦ Deep Dive · 1:26:41</button><button type="button" class="mono cite" style="height: 22px; display: inline-flex; align-items: center; border: 1px solid rgba(196,154,108,0.22); background: rgba(196,154,108,0.08); border-radius: 3px; padding: 0 8px; color: #d3a978; font-size: 10.5px; cursor: pointer;">✦ Intro to LLMs · 0:21:10</button>
+          </div>
+        </div>
+        
+          <div style="display: flex; justify-content: flex-end;">
+            <div class="serif" style="max-width: 80%; background: #1f1d1b; border: 1px solid rgba(196,154,108,0.18); border-radius: 4px; padding: 10px 14px; font-size: 14px; line-height: 1.7; color: #f0e9df;">那 RLHF 是在哪一步？</div>
+          </div>
+        <div style="display: flex; flex-direction: column; gap: 12px;">
+          
+            <div class="serif" style="font-size: 10px; letter-spacing: 0.2em; text-transform: uppercase; color: #a08558;">Annotation · 4 Passages</div>
+            <div class="serif" style="font-size: 14.5px; line-height: 1.8; color: #d6cec2;">
+              <p style="margin: 0 0 12px 0;">RLHF 属于后训练的第二步。先用人类写好的对话做监督微调（SFT），得到一个会回答的助手；接着让人对同一问题的多个回答<span style="color: #d9b184;">排序</span>，训练出一个模仿这些排序的奖励模型；最后用强化学习把模型往高分回答上推。</p><p style="margin: 0;">它有个天然的上限：奖励模型本身也是神经网络，强化学习跑久了会找到骗过它的回答，所以 RLHF 只能跑一小段。</p>
+            </div>
+          
+            <div style="position: relative;">
+              <sc-if value="{{hasHover}}" hint-placeholder-val="{{false}}">
+                <div class="tip-in" style="position: absolute; left: 0; bottom: 100%; margin-bottom: 9px; width: 380px; background: rgba(28,26,24,0.96); border: 1px solid rgba(196,154,108,0.22); border-radius: 6px; padding: 11px 13px; box-shadow: 0 14px 34px rgba(0,0,0,0.55);">
+                  <div class="mono" style="font-size: 9.5px; letter-spacing: 0.1em; color: #c9a577;">{{hoverRange}}</div>
+                  <div class="sans" style="margin-top: 5px; font-size: 13px; line-height: 1.5; color: #f0e9df;">{{hoverTitle}}</div>
+                  <div class="sans" style="margin-top: 6px; font-size: 11.5px; color: #8a8073;">{{hoverHint}}</div>
+                </div>
+              </sc-if>
+              <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 6px;">
+                <span class="serif" style="font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: #8a8073;">Sources</span>
+                <sc-for list="{{cites}}" as="c" hint-placeholder-count="4">
+                  <a href="{{c.href}}" class="mono cite" onMouseEnter="{{c.enter}}" onMouseLeave="{{c.leave}}" onFocus="{{c.enter}}" onBlur="{{c.leave}}" style="height: 22px; display: inline-flex; align-items: center; border: 1px solid rgba(196,154,108,0.22); background: rgba(196,154,108,0.08); border-radius: 3px; padding: 0 8px; color: #d3a978; font-size: 10.5px;">✦ {{c.label}}</a>
+                </sc-for>
+              </div>
+            </div>
+        </div>
+      </div>
+    </div>
+    <div style="padding: 14px 40px 22px 40px; flex-shrink: 0;">
+      <div style="max-width: 760px; margin: 0 auto;">
+        
+        <div style="background: #1b1a18; border: 1px solid rgba(196,154,108,0.2); border-radius: 7px; padding: 5px 6px 6px 6px;">
+          <label for="wc-input" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0);">提问</label>
+          <textarea id="wc-input" class="serif" rows="2" onInput="{{type}}" placeholder="继续追问…" style="width: 100%; box-sizing: border-box; resize: none; border: 0; outline: none; background: transparent; padding: 8px 9px 6px 9px; color: #f0e9df; font-size: 14.5px; line-height: 1.6;"></textarea>
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 1px 0 5px;">
+            <div style="display: flex; align-items: center; gap: 8px; min-width: 0;"></div>
+            <button type="button" aria-label="发送" title="发送（Enter）· 换行（Shift+Enter）" style="{{sendStyle}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 5l7 7-7 7M21 12H3"/></svg></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <aside style="width: 360px; flex-shrink: 0; background: #1a1917; display: flex; flex-direction: column;">
+    
+    <div style="padding: 16px 16px 0 18px; flex-shrink: 0;">
+      <div style="display: flex; align-items: center; justify-content: space-between;">
+        <div style="display: flex; align-items: baseline; gap: 8px;"><span class="serif" style="font-size: 10px; letter-spacing: 0.22em; text-transform: uppercase; color: #a08558;">Sources</span><span class="mono" style="font-size: 10px; color: #8a8073;">9</span></div>
+        <button type="button" class="ibtn" aria-label="折叠右栏" title="折叠右栏" style="width: 28px; height: 28px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; border-radius: 4px; color: #8a8073; cursor: pointer;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg></button>
+      </div>
+      <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 4px;">
+        <span class="sans" style="font-size: 12.5px; color: #a29889;">LLM 原理精读</span>
+        <div style="display: flex;"><button type="button" class="ibtn" aria-label="刷新来源列表" title="刷新来源列表" style="width: 28px; height: 28px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; border-radius: 4px; color: #8a8073; cursor: pointer;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></button></div>
+      </div>
+      
+    </div>
+    <div style="flex-grow: 1; overflow: hidden; padding: 10px 10px 0 10px; display: flex; flex-direction: column; gap: 2px;">
+      
+        <div class="row" style="display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px; border-radius: 4px; border: 1px solid transparent;">
+          <span aria-hidden="true" style="margin-top: 6px; width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; box-sizing: border-box; background: #9aae84;"></span>
+          <span style="flex: 1; min-width: 0;">
+            <a href="WReading.dc.html" class="sans clamp2" style="font-size: 13px; line-height: 1.45; color: #d6cec2;">Deep Dive into LLMs like ChatGPT</a>
+            <span style="display: flex; align-items: center; gap: 6px; margin-top: 3px;">
+              <span class="mono" style="font-size: 10px; color: #8a8073;">3:31:24</span>
+              <span class="mono" style="font-size: 10px; color: #6e655a;">·</span>
+              <span class="sans" style="font-size: 11.5px; color: #8a8073;">可检索</span>
+              
+            </span>
+          </span>
+          <span class="mono" title="最近一次回答引用了这里 3 处" style="margin-top: 2px; flex-shrink: 0; font-size: 10px; color: #d3a978;">✦3</span>
+        </div>
+        <div class="row" style="display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px; border-radius: 4px; border: 1px solid transparent;">
+          <span aria-hidden="true" style="margin-top: 6px; width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; box-sizing: border-box; background: #9aae84;"></span>
+          <span style="flex: 1; min-width: 0;">
+            <a href="#" class="sans clamp2" style="font-size: 13px; line-height: 1.45; color: #d6cec2;">Let's build GPT: from scratch, in code, spelled out</a>
+            <span style="display: flex; align-items: center; gap: 6px; margin-top: 3px;">
+              <span class="mono" style="font-size: 10px; color: #8a8073;">1:56:20</span>
+              <span class="mono" style="font-size: 10px; color: #6e655a;">·</span>
+              <span class="sans" style="font-size: 11.5px; color: #8a8073;">可检索</span>
+              
+            </span>
+          </span>
+          
+        </div>
+        <div class="row" style="display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px; border-radius: 4px; border: 1px solid transparent;">
+          <span aria-hidden="true" style="margin-top: 6px; width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; box-sizing: border-box; background: #9aae84;"></span>
+          <span style="flex: 1; min-width: 0;">
+            <a href="#" class="sans clamp2" style="font-size: 13px; line-height: 1.45; color: #d6cec2;">Intro to Large Language Models</a>
+            <span style="display: flex; align-items: center; gap: 6px; margin-top: 3px;">
+              <span class="mono" style="font-size: 10px; color: #8a8073;">59:48</span>
+              <span class="mono" style="font-size: 10px; color: #6e655a;">·</span>
+              <span class="sans" style="font-size: 11.5px; color: #8a8073;">可检索</span>
+              
+            </span>
+          </span>
+          
+        </div>
+        <div class="row" style="display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px; border-radius: 4px; border: 1px solid transparent;">
+          <span aria-hidden="true" style="margin-top: 6px; width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; box-sizing: border-box; background: #9aae84;"></span>
+          <span style="flex: 1; min-width: 0;">
+            <a href="#" class="sans clamp2" style="font-size: 13px; line-height: 1.45; color: #d6cec2;">State of GPT | Microsoft Build</a>
+            <span style="display: flex; align-items: center; gap: 6px; margin-top: 3px;">
+              <span class="mono" style="font-size: 10px; color: #8a8073;">42:40</span>
+              <span class="mono" style="font-size: 10px; color: #6e655a;">·</span>
+              <span class="sans" style="font-size: 11.5px; color: #8a8073;">可检索</span>
+              
+            </span>
+          </span>
+          <span class="mono" title="最近一次回答引用了这里 1 处" style="margin-top: 2px; flex-shrink: 0; font-size: 10px; color: #d3a978;">✦1</span>
+        </div>
+        <div class="row" style="display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px; border-radius: 4px; border: 1px solid transparent;">
+          <span aria-hidden="true" style="margin-top: 6px; width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; box-sizing: border-box; background: #9aae84;"></span>
+          <span style="flex: 1; min-width: 0;">
+            <a href="#" class="sans clamp2" style="font-size: 13px; line-height: 1.45; color: #d6cec2;">Let's build the GPT Tokenizer</a>
+            <span style="display: flex; align-items: center; gap: 6px; margin-top: 3px;">
+              <span class="mono" style="font-size: 10px; color: #8a8073;">2:13:35</span>
+              <span class="mono" style="font-size: 10px; color: #6e655a;">·</span>
+              <span class="sans" style="font-size: 11.5px; color: #8a8073;">可检索</span>
+              
+            </span>
+          </span>
+          
+        </div>
+        <div class="row" style="display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px; border-radius: 4px; border: 1px solid transparent;">
+          <span aria-hidden="true" style="margin-top: 6px; width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; box-sizing: border-box; border: 1px solid #c49a6c; background: linear-gradient(90deg, #c49a6c 50%, transparent 50%);"></span>
+          <span style="flex: 1; min-width: 0;">
+            <a href="#" class="sans clamp2" style="font-size: 13px; line-height: 1.45; color: #d6cec2;">【生成式 AI 导论】第 6 讲 · 大模型修练史</a>
+            <span style="display: flex; align-items: center; gap: 6px; margin-top: 3px;">
+              <span class="mono" style="font-size: 10px; color: #8a8073;">1:12:05</span>
+              <span class="mono" style="font-size: 10px; color: #6e655a;">·</span>
+              <span class="sans" style="font-size: 11.5px; color: #d3a978;">建立中…</span>
+              
+            </span>
+          </span>
+          
+        </div>
+        <div class="row" style="display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px; border-radius: 4px; border: 1px solid transparent;">
+          <span aria-hidden="true" style="margin-top: 6px; width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; box-sizing: border-box; background: #cf8472;"></span>
+          <span style="flex: 1; min-width: 0;">
+            <a href="#" class="sans clamp2" style="font-size: 13px; line-height: 1.45; color: #d6cec2;">RLHF: Reinforcement Learning from Human Feedback</a>
+            <span style="display: flex; align-items: center; gap: 6px; margin-top: 3px;">
+              <span class="mono" style="font-size: 10px; color: #8a8073;">58:11</span>
+              <span class="mono" style="font-size: 10px; color: #6e655a;">·</span>
+              <span class="sans" style="font-size: 11.5px; color: #cf8472;">建立失败</span>
+              <button type="button" class="sans" style="border: 0; background: transparent; padding: 0; margin-left: 2px; font-size: 11.5px; color: #d3a978; cursor: pointer;">重试</button>
+            </span>
+          </span>
+          
+        </div>
+        <div class="row" style="display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px; border-radius: 4px; border: 1px solid transparent;">
+          <span aria-hidden="true" style="margin-top: 6px; width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; box-sizing: border-box; border: 1px solid #d0a45a;"></span>
+          <span style="flex: 1; min-width: 0;">
+            <a href="#" class="sans clamp2" style="font-size: 13px; line-height: 1.45; color: #d6cec2;">Software Is Changing (Again)</a>
+            <span style="display: flex; align-items: center; gap: 6px; margin-top: 3px;">
+              <span class="mono" style="font-size: 10px; color: #8a8073;">39:31</span>
+              <span class="mono" style="font-size: 10px; color: #6e655a;">·</span>
+              <span class="sans" style="font-size: 11.5px; color: #d0a45a;">缺字幕</span>
+              <button type="button" class="sans" style="border: 0; background: transparent; padding: 0; margin-left: 2px; font-size: 11.5px; color: #d3a978; cursor: pointer;">获取字幕并建立</button>
+            </span>
+          </span>
+          
+        </div>
+        <div class="row" style="display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px; border-radius: 4px; border: 1px solid transparent;">
+          <span aria-hidden="true" style="margin-top: 6px; width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; box-sizing: border-box; border: 1px solid #6e655a;"></span>
+          <span style="flex: 1; min-width: 0;">
+            <a href="#" class="sans clamp2" style="font-size: 13px; line-height: 1.45; color: #d6cec2;">How I use LLMs</a>
+            <span style="display: flex; align-items: center; gap: 6px; margin-top: 3px;">
+              <span class="mono" style="font-size: 10px; color: #8a8073;">2:11:12</span>
+              <span class="mono" style="font-size: 10px; color: #6e655a;">·</span>
+              <span class="sans" style="font-size: 11.5px; color: #8a8073;">未建立</span>
+              
+            </span>
+          </span>
+          
+        </div>
+    </div>
+    <div style="padding: 12px 16px 14px 16px; flex-shrink: 0;">
+      <button type="button" class="sans" style="width: 100%; height: 34px; display: flex; align-items: center; justify-content: center; gap: 6px; border: 1px dashed rgba(196,154,108,0.26); background: transparent; border-radius: 4px; color: #a29889; font-size: 12.5px; cursor: pointer;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>导入来源</span></button>
+      <div class="sans" style="display: flex; align-items: center; gap: 12px; margin-top: 10px; font-size: 11px; color: #6e655a;">
+        <span style="display: flex; align-items: center; gap: 5px;"><span style="width: 6px; height: 6px; border-radius: 50%; background: #9aae84;"></span>可检索</span>
+        <span style="display: flex; align-items: center; gap: 5px;"><span style="width: 6px; height: 6px; border-radius: 50%; box-sizing: border-box; border: 1px solid #c49a6c; background: linear-gradient(90deg, #c49a6c 50%, transparent 50%);"></span>建立中</span>
+        <span style="display: flex; align-items: center; gap: 5px;"><span style="width: 6px; height: 6px; border-radius: 50%; box-sizing: border-box; border: 1px solid #6e655a;"></span>未建立</span>
+        <span style="display: flex; align-items: center; gap: 5px;"><span style="width: 6px; height: 6px; border-radius: 50%; background: #cf8472;"></span>失败</span>
+      </div>
+    </div>
+  </aside>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+
+  constructor(props) { super(props); this.state = { text: '', hover: null, confirming: false }; }
+
+  sendStyle() {
+    const base = 'width: 30px; height: 30px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 4px; cursor: pointer; transition: background-color .2s ease, color .2s ease; ';
+    return this.state.text.trim()
+      ? base + 'background: #c49a6c; color: #161514;'
+      : base + 'background: rgba(196,154,108,0.1); color: #948a7e;';
+  }
+
+  citeVals(list) {
+    const hovered = list.filter((c) => c.id === this.state.hover)[0];
+    return {
+      cites: list.map((c) => ({
+        label: c.label,
+        href: c.href || '#',
+        enter: () => this.setState({ hover: c.id }),
+        leave: () => this.setState({ hover: null }),
+      })),
+      hasHover: hovered != null,
+      hoverRange: hovered ? hovered.range : '',
+      hoverTitle: hovered ? hovered.title : '',
+      hoverHint: hovered ? hovered.hint : '',
+    };
+  }
+  renderVals() {
+    const cites = [{"id":"a","label":"Deep Dive · 2:02:40","range":"2:02:40 – 2:03:05","title":"Deep Dive into LLMs like ChatGPT","hint":"点一下在右栏阅读这一段","href":"WReading.dc.html"},{"id":"b","label":"Deep Dive · 2:08:15","range":"2:08:15 – 2:08:49","title":"Deep Dive into LLMs like ChatGPT","hint":"点一下在右栏阅读这一段","href":"WReading.dc.html"},{"id":"c","label":"Deep Dive · 2:14:30","range":"2:14:30 – 2:14:58","title":"Deep Dive into LLMs like ChatGPT","hint":"点一下在右栏阅读这一段","href":"WReading.dc.html"},{"id":"d","label":"State of GPT · 0:18:02","range":"0:18:02 – 0:18:40","title":"State of GPT | Microsoft Build","hint":"点一下在右栏阅读这一段"}];
+    return Object.assign(this.citeVals(cites), {
+      type: (e) => this.setState({ text: e.target.value }),
+      sendStyle: this.sendStyle(),
+      confirming: this.state.confirming,
+      notConfirming: !this.state.confirming,
+      askDelete: () => this.setState({ confirming: true }),
+      cancelDelete: () => this.setState({ confirming: false }),
+    });
+  }
+}
+</script>
+</body>
+</html>
