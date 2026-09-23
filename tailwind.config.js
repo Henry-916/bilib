@@ -26,6 +26,7 @@ export default {
           soft: 'var(--vsub-accent-soft)',
           'soft-hover': 'var(--vsub-accent-soft-hover)',
           text: 'var(--vsub-accent-text)',
+          label: 'var(--vsub-accent-label)',
         },
         panel: 'var(--vsub-panel)',
         surface: {
@@ -34,6 +35,10 @@ export default {
           strong: 'var(--vsub-surface-strong)',
           raised: 'var(--vsub-raised)',
         },
+        shelf: 'var(--vsub-shelf)',
+        rail: 'var(--vsub-rail)',
+        popover: 'var(--vsub-popover)',
+        highlight: 'var(--vsub-highlight)',
         cue: {
           DEFAULT: 'var(--vsub-cue-bg)',
           text: 'var(--vsub-cue-text)',
@@ -43,6 +48,10 @@ export default {
           body: 'var(--vsub-fg-body)',
           muted: 'var(--vsub-fg-muted)',
           subtle: 'var(--vsub-fg-subtle)',
+          strong: 'var(--vsub-fg-strong)',
+          quiet: 'var(--vsub-fg-quiet)',
+          faint: 'var(--vsub-fg-faint)',
+          disabled: 'var(--vsub-fg-disabled)',
         },
       },
       borderColor: {
@@ -51,6 +60,8 @@ export default {
         accent: 'var(--vsub-accent)',
         'accent-soft': 'var(--vsub-accent-border)',
         cue: 'var(--vsub-cue-border)',
+        input: 'var(--vsub-input-border)',
+        'input-border': 'var(--vsub-input-border)',
       },
       ringColor: {
         accent: 'var(--vsub-accent)',
@@ -96,6 +107,8 @@ export default {
         // The composer dock lifts off the conversation without drawing a line.
         dock: '0 -1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -12px rgba(15, 23, 42, 0.18)',
         pill: '0 1px 2px rgba(15, 23, 42, 0.06)',
+        pop: 'var(--vsub-shadow-pop)',
+        plate: 'var(--vsub-shadow-plate)',
       },
     },
   },

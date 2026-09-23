@@ -205,13 +205,67 @@
   }
 
   /*
-   * 侧边栏皮肤：中古藏书票。只在侧边栏生效——Workspace 与 Options 不使用
-   * 这些令牌，但 html 的 background-color 是全局的，所以必须限定作用域。
-   *
-   * 两个选择器都写上：与 `html.dark` 特指度相同，靠源码顺序取胜，
-   * 所以这个块必须在 `html.dark` 之后。
+   * 侧边栏及工作区皮肤：中古藏书票（浅色 / 深色 / 第一帧防白闪回退）。
+   * 必须在 `html.dark` 之后，且三段顺序不能改变：
+   * 1. 浅色（默认）
+   * 2. 深色（特指度更高，压过浅色）
+   * 3. 首帧跟随系统（避免深色偏好闪白）
    */
-  html[data-skin='exlibris'],
+  /* 浅色（默认） */
+  html[data-skin='exlibris'] {
+    --vsub-accent: #a0703f;
+    --vsub-accent-hover: #8a5f33;
+    --vsub-accent-fg: #ffffff;
+    --vsub-accent-soft: rgba(160, 112, 63, 0.08);
+    --vsub-accent-soft-hover: rgba(160, 112, 63, 0.12);
+    --vsub-accent-border: rgba(160, 112, 63, 0.22);
+    --vsub-accent-text: #7a4f25;
+
+    --vsub-panel: #f9f7f3;
+    --vsub-surface: #ffffff;
+    --vsub-surface-hover: #eeeae3;
+    --vsub-surface-strong: #e8e3da;
+    --vsub-raised: rgba(255, 255, 255, 0.92);
+    --vsub-border: rgba(160, 112, 63, 0.12);
+    --vsub-border-strong: rgba(160, 112, 63, 0.2);
+
+    --vsub-fg: #2b2620;
+    --vsub-fg-body: #3d362e;
+    --vsub-fg-muted: #5f564a;
+    --vsub-fg-subtle: #6d6356;
+
+    --vsub-cue-bg: rgba(160, 112, 63, 0.14);
+    --vsub-cue-border: rgba(160, 112, 63, 0.7);
+    --vsub-cue-text: #2b2620;
+
+    /* Status tokens */
+    --vsub-ok: #546d3d;
+    --vsub-warn: #7d5410;
+    --vsub-danger: #a8452f;
+
+    /* 新增令牌 */
+    --vsub-accent-rgb: 160 112 63;
+    --vsub-danger-rgb: 168 69 47;
+    --vsub-warn-rgb: 125 84 16;
+    --vsub-shelf: #f0ede7;
+    --vsub-rail: #f4f1ec;
+    --vsub-popover: rgba(255, 255, 255, 0.98);
+    --vsub-fg-strong: #3a332b;
+    --vsub-fg-quiet: #544b40;
+    --vsub-fg-faint: #786d60;
+    --vsub-fg-disabled: #b0a697;
+    --vsub-accent-label: #6e5431;
+    --vsub-highlight: #7a4f25;
+    --vsub-input-border: rgba(110, 84, 49, 0.32);
+    --vsub-cue-bar: #a0703f;
+    --vsub-shadow-pop: 0 14px 34px rgba(74, 56, 30, 0.14);
+    --vsub-shadow-plate: 0 12px 28px rgba(74, 56, 30, 0.1);
+    --vsub-shadow-dock: 0 1px 3px rgba(74, 56, 30, 0.06);
+
+    color-scheme: light;
+  }
+
+  /* 深色：选择器更具体，所以压过浅色 */
   html[data-skin='exlibris'].dark {
     --vsub-accent: #c49a6c;
     --vsub-accent-hover: #ddb98e;
@@ -243,7 +297,82 @@
     --vsub-warn: #d0a45a;
     --vsub-danger: #cf8472;
 
+    /* 新增令牌 */
+    --vsub-accent-rgb: 196 154 108;
+    --vsub-danger-rgb: 207 132 114;
+    --vsub-warn-rgb: 208 164 90;
+    --vsub-shelf: #121110;
+    --vsub-rail: #1a1917;
+    --vsub-popover: rgba(28, 26, 24, 0.96);
+    --vsub-fg-strong: #e3d8c8;
+    --vsub-fg-quiet: #b9b0a4;
+    --vsub-fg-faint: #6e655a;
+    --vsub-fg-disabled: #5a5249;
+    --vsub-accent-label: #a08558;
+    --vsub-highlight: #e8c79c;
+    --vsub-input-border: rgba(196, 154, 108, 0.2);
+    --vsub-cue-bar: transparent;
+    --vsub-shadow-pop: 0 14px 34px rgba(0, 0, 0, 0.55);
+    --vsub-shadow-plate: 0 18px 40px rgba(0, 0, 0, 0.45);
+    --vsub-shadow-dock: none;
+
     color-scheme: dark;
+  }
+
+  /* 主题还没读出来的第一帧：跟随系统，避免深色用户先闪一下白 */
+  @media (prefers-color-scheme: dark) {
+    html[data-skin='exlibris']:not([data-theme-ready]) {
+      --vsub-accent: #c49a6c;
+      --vsub-accent-hover: #ddb98e;
+      --vsub-accent-fg: #161514;
+      --vsub-accent-soft: rgba(196, 154, 108, 0.08);
+      --vsub-accent-soft-hover: rgba(196, 154, 108, 0.12);
+      --vsub-accent-border: rgba(196, 154, 108, 0.22);
+      --vsub-accent-text: #d3a978;
+
+      --vsub-panel: #161514;
+      --vsub-surface: #1b1a18;
+      --vsub-surface-hover: #1f1d1b;
+      --vsub-surface-strong: #252220;
+      --vsub-raised: rgba(25, 24, 22, 0.7);
+      --vsub-border: rgba(196, 154, 108, 0.12);
+      --vsub-border-strong: rgba(196, 154, 108, 0.2);
+
+      --vsub-fg: #f0e9df;
+      --vsub-fg-body: #d6cec2;
+      --vsub-fg-muted: #a29889;
+      --vsub-fg-subtle: #8a8073;
+
+      --vsub-cue-bg: rgba(196, 154, 108, 0.07);
+      --vsub-cue-border: rgba(196, 154, 108, 0.35);
+      --vsub-cue-text: #f0e9df;
+
+      /* Status tokens */
+      --vsub-ok: #9aae84;
+      --vsub-warn: #d0a45a;
+      --vsub-danger: #cf8472;
+
+      /* 新增令牌 */
+      --vsub-accent-rgb: 196 154 108;
+      --vsub-danger-rgb: 207 132 114;
+      --vsub-warn-rgb: 208 164 90;
+      --vsub-shelf: #121110;
+      --vsub-rail: #1a1917;
+      --vsub-popover: rgba(28, 26, 24, 0.96);
+      --vsub-fg-strong: #e3d8c8;
+      --vsub-fg-quiet: #b9b0a4;
+      --vsub-fg-faint: #6e655a;
+      --vsub-fg-disabled: #5a5249;
+      --vsub-accent-label: #a08558;
+      --vsub-highlight: #e8c79c;
+      --vsub-input-border: rgba(196, 154, 108, 0.2);
+      --vsub-cue-bar: transparent;
+      --vsub-shadow-pop: 0 14px 34px rgba(0, 0, 0, 0.55);
+      --vsub-shadow-plate: 0 18px 40px rgba(0, 0, 0, 0.45);
+      --vsub-shadow-dock: none;
+
+      color-scheme: dark;
+    }
   }
 
   /* Timestamps and counters sit in columns; proportional digits make them jitter. */
