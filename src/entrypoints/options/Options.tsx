@@ -526,7 +526,7 @@ export function Options() {
           </div>
 
           {/* 粘顶页头 */}
-          <div className="sticky top-0 z-10 bg-panel pb-3">
+          <div className="sticky top-0 z-10 -mt-4 bg-panel pb-3 pt-4">
             <div className="flex items-start justify-between gap-6">
               <div className="min-w-0">
                 <span className="font-serif text-[10px] uppercase tracking-[0.22em] text-accent-label">
