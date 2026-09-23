@@ -3,7 +3,16 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Source } from '@/core/domain';
 import type { Conversation, Project } from '@/core/messaging';
 import type { MessageReference } from '@/core/references';
+import { useTranslation } from '@/entrypoints/sidepanel/useTranslation';
 import { ContextRail, type ContextRailProps } from './ContextRail';
+
+vi.mock('@/entrypoints/sidepanel/useTranslation', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/entrypoints/sidepanel/useTranslation')>();
+  return {
+    ...actual,
+    useTranslation: vi.fn(actual.useTranslation),
+  };
+});
 
 describe('ContextRail Component (Phase 2)', () => {
   const mockProjects: Project[] = [
@@ -295,22 +304,28 @@ describe('ContextRail Component (Phase 2)', () => {
       expect(hitBar).toBeDefined();
       expect(renderer.root.findByProps({ 'data-testid': 'hit-nav-count' }).children.join('')).toBe('1 / 2');
 
-      // Cues rendered
+      // Cues rendered with exlibris styling
       const cue0 = renderer.root.findByProps({ 'data-testid': 'reading-transcript-cue-0' });
       expect(cue0.props.href).toContain('BV1test1');
-      expect(cue0.props.className).toContain('bg-blue-50/80');
+      expect(cue0.props.style?.background).toContain('rgba(196,154,108');
+      expect(cue0.children.some((c) => typeof c === 'object' && c !== null)).toBe(true);
 
       // Cue 1 is not cited
       const cue1 = renderer.root.findByProps({ 'data-testid': 'reading-transcript-cue-1' });
-      expect(cue1.props.className).not.toContain('bg-blue-50/80');
+      expect(cue1.props.style?.background).toBe('transparent');
 
-      // Gap separator between non-continuous citations
-      const gap = renderer.root.findByProps({ 'data-testid': 'transcript-gap-2' });
-      expect(gap).toBeDefined();
+      // Gap separator between non-continuous citations is removed per §3.8
+      expect(renderer.root.findAllByProps({ 'data-testid': 'transcript-gap-2' })).toHaveLength(0);
 
-      // 9px scale rail exists
+      // source-detail-menu-btn is removed per §3.8
+      expect(renderer.root.findAllByProps({ 'data-testid': 'source-detail-menu-btn' })).toHaveLength(0);
+
+      // Hit scale rail exists and markers are buttons per §3.8
       const scaleRail = renderer.root.findByProps({ 'data-testid': 'hit-scale-rail' });
       expect(scaleRail).toBeDefined();
+      const marker0 = renderer.root.findByProps({ 'data-testid': 'hit-scale-marker-0' });
+      expect(marker0.type).toBe('button');
+      expect(marker0.props['aria-label']).toContain('第 1 处引用');
     });
 
     it('derives detail readiness dynamically from knowledge.state.byId[activeSource.id]', () => {
@@ -482,9 +497,185 @@ describe('ContextRail Component (Phase 2)', () => {
       const cue0 = renderer.root.findByProps({ 'data-testid': 'reading-transcript-cue-0' });
       const cue1 = renderer.root.findByProps({ 'data-testid': 'reading-transcript-cue-1' });
       const cue2 = renderer.root.findByProps({ 'data-testid': 'reading-transcript-cue-2' });
-      expect(cue0.props.className).not.toContain('bg-blue-50/80');
-      expect(cue1.props.className).not.toContain('bg-blue-50/80');
-      expect(cue2.props.className).not.toContain('bg-blue-50/80');
+      expect(cue0.props.style?.background).toBe('transparent');
+      expect(cue1.props.style?.background).toBe('transparent');
+      expect(cue2.props.style?.background).toBe('transparent');
+    });
+
+    it('scale rail markers are interactive buttons that update hit navigation and reflect hover state', () => {
+      const renderer = create(
+        <ContextRail
+          {...defaultProps}
+          activeSource={activeSrc}
+          transcript={mockTranscript}
+          activeReferences={mockReferences}
+        />,
+      );
+
+      // Verify markers are buttons with non-overlapping zones
+      const marker0 = renderer.root.findByProps({ 'data-testid': 'hit-scale-marker-0' });
+      const marker1 = renderer.root.findByProps({ 'data-testid': 'hit-scale-marker-1' });
+      expect(marker0.type).toBe('button');
+      expect(marker1.type).toBe('button');
+      expect(marker0.props['aria-label']).toContain('第 1 处引用');
+      expect(marker1.props['aria-label']).toContain('第 2 处引用');
+
+      // Click marker 1 to change active citation hit
+      act(() => {
+        marker1.props.onClick();
+      });
+      expect(renderer.root.findByProps({ 'data-testid': 'hit-nav-count' }).children.join('')).toBe('2 / 2');
+
+      // Hover triggers bookmark tooltip
+      act(() => {
+        marker0.props.onMouseEnter();
+      });
+      const tooltip = renderer.root.findByProps({ 'data-testid': 'hit-scale-tooltip' });
+      expect(tooltip).toBeDefined();
+      expect(tooltip.children.join('')).toContain('点击跳转');
+    });
+
+    it('integrates useTranslation and TranscriptViewTabs: supports view mode switching and displays bilingual aligned cues', () => {
+      const mockSetViewMode = vi.fn();
+      const mockStartTranslate = vi.fn();
+      const mockAbortTranslate = vi.fn();
+
+      vi.mocked(useTranslation).mockReturnValueOnce({
+        viewMode: 'original',
+        setViewMode: mockSetViewMode,
+        translating: false,
+        progress: null,
+        error: null,
+        translatedTranscript: null,
+        alignments: [],
+        startTranslate: mockStartTranslate,
+        abortTranslate: mockAbortTranslate,
+      });
+
+      const renderer = create(
+        <ContextRail
+          {...defaultProps}
+          activeSource={activeSrc}
+          transcript={mockTranscript}
+          activeReferences={mockReferences}
+        />,
+      );
+
+      // Verify useTranslation was called with video info and cues
+      expect(useTranslation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tid: 'bilibili',
+          vid: 'BV1test1',
+          title: '第一讲：概述',
+        }),
+        mockTranscript.cues,
+        { targetLang: 'zh-CN' },
+      );
+
+      // Tabs exist
+      const originalTab = renderer.root.findByProps({ 'data-testid': 'transcript-view-original' });
+      const translatedTab = renderer.root.findByProps({ 'data-testid': 'transcript-view-translated' });
+      const bilingualTab = renderer.root.findByProps({ 'data-testid': 'transcript-view-bilingual' });
+      expect(originalTab).toBeDefined();
+      expect(translatedTab).toBeDefined();
+      expect(bilingualTab).toBeDefined();
+
+      // Untranslated tabs have hint titles
+      expect(translatedTab.props.title).toContain('还没翻译');
+      expect(bilingualTab.props.title).toContain('还没翻译');
+
+      // Clicking translated tab triggers translation
+      act(() => {
+        translatedTab.props.onClick();
+      });
+      expect(mockSetViewMode).toHaveBeenCalledWith('translation');
+      expect(mockStartTranslate).toHaveBeenCalled();
+
+      // Test translating state
+      vi.mocked(useTranslation).mockReturnValueOnce({
+        viewMode: 'translation',
+        setViewMode: mockSetViewMode,
+        translating: true,
+        progress: { done: 1, total: 3 },
+        error: null,
+        translatedTranscript: null,
+        alignments: [],
+        startTranslate: mockStartTranslate,
+        abortTranslate: mockAbortTranslate,
+      });
+
+      renderer.update(
+        <ContextRail
+          {...defaultProps}
+          activeSource={activeSrc}
+          transcript={mockTranscript}
+          activeReferences={mockReferences}
+        />,
+      );
+
+      const translatingEl = renderer.root.findByProps({ 'data-testid': 'transcript-translating' });
+      expect(translatingEl).toBeDefined();
+      const cancelBtn = renderer.root.findByProps({ 'data-testid': 'transcript-translate-cancel' });
+      expect(cancelBtn).toBeDefined();
+      const progressBar = renderer.root.findByProps({ 'data-testid': 'transcript-translate-progress' });
+      expect(progressBar).toBeDefined();
+
+      act(() => {
+        cancelBtn.props.onClick();
+      });
+      expect(mockAbortTranslate).toHaveBeenCalled();
+      expect(mockSetViewMode).toHaveBeenCalledWith('original');
+
+      // Test bilingual view with alignments
+      vi.mocked(useTranslation).mockReturnValueOnce({
+        viewMode: 'bilingual',
+        setViewMode: mockSetViewMode,
+        translating: false,
+        progress: { done: 3, total: 3 },
+        error: null,
+        translatedTranscript: {
+          tid: 'bilibili',
+          vid: 'BV1test1',
+          source: 'native',
+          lang: 'zh-CN',
+          fetchedAt: 2000,
+          cues: [
+            { idx: 0, fromMs: 10000, toMs: 15000, content: '第一段中文翻译' },
+            { idx: 1, fromMs: 20000, toMs: 25000, content: '第二段中文翻译' },
+            { idx: 2, fromMs: 30000, toMs: 35000, content: '第三段中文翻译' },
+          ],
+        },
+        alignments: [
+          { cueIdx: 0, originalCue: mockTranscript.cues[0]!, translatedCue: { idx: 0, fromMs: 10000, toMs: 15000, content: '第一段中文翻译' } },
+          { cueIdx: 1, originalCue: mockTranscript.cues[1]!, translatedCue: { idx: 1, fromMs: 20000, toMs: 25000, content: '第二段中文翻译' } },
+          { cueIdx: 2, originalCue: mockTranscript.cues[2]!, translatedCue: { idx: 2, fromMs: 30000, toMs: 35000, content: '第三段中文翻译' } },
+        ],
+        startTranslate: mockStartTranslate,
+        abortTranslate: mockAbortTranslate,
+      });
+
+      renderer.update(
+        <ContextRail
+          {...defaultProps}
+          activeSource={activeSrc}
+          transcript={mockTranscript}
+          activeReferences={mockReferences}
+        />,
+      );
+
+      // Bilingual cues render both original and translated lines
+      const cue0 = renderer.root.findByProps({ 'data-testid': 'reading-transcript-cue-0' });
+      expect(cue0.findByProps({ lang: 'en' }).children).toContain('第一段逐字稿内容');
+      const zhLines = cue0.findAll((n) => n.children && n.children.includes('第一段中文翻译'));
+      expect(zhLines.length).toBeGreaterThan(0);
+      // Cited line has #c9bba6 color
+      expect(zhLines[0]!.props.style?.color).toBe('#c9bba6');
+
+      const cue1 = renderer.root.findByProps({ 'data-testid': 'reading-transcript-cue-1' });
+      const zhLines1 = cue1.findAll((n) => n.children && n.children.includes('第二段中文翻译'));
+      expect(zhLines1.length).toBeGreaterThan(0);
+      // Uncited line has #8f8578 color
+      expect(zhLines1[0]!.props.style?.color).toBe('#8f8578');
     });
 
     it('supports transcript search filtering', () => {

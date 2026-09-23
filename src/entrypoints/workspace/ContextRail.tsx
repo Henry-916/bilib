@@ -2,14 +2,17 @@ import React, { useMemo, useState } from 'react';
 import type { Source } from '@/core/domain';
 import type { Conversation, Project } from '@/core/messaging';
 import type { MessageReference } from '@/core/references';
-import type { Cue, Transcript } from '@/core/transcript';
+import type { Cue, Transcript, VideoInfo } from '@/core/transcript';
 import { formatTimestamp } from '@/core/transcript';
 import { getReferenceNavigationUrl } from '@/entrypoints/sidepanel/ReferenceList';
+import { useTranslation } from '@/entrypoints/sidepanel/useTranslation';
 import { StatusDot } from '@/ui/components/StatusDot';
 import { SectionHeader } from '@/ui/components/SectionHeader';
 import { ConfirmAction } from './ConfirmAction';
 import { SourceKnowledgeStatusView } from './SourceKnowledge';
 import { ProjectImportJobPanel } from './ProjectImportJobPanel';
+import { TranscriptViewTabs } from './TranscriptViewTabs';
+import { HitScaleRail } from './HitScaleRail';
 import type { useProjectKnowledgeStatus } from './useProjectKnowledgeStatus';
 import type { useProjectImportJob } from './useProjectImportJob';
 import {
@@ -225,26 +228,45 @@ export function ContextRail({
     return '#';
   };
 
-  // Filtered cues based on transcript search query
   const cues = transcript?.cues ?? [];
-  const trimmedSearch = transcriptSearchQuery.trim().toLowerCase();
-  const searchMatchedCueIndices = useMemo(() => {
-    if (!trimmedSearch) return [];
-    return cues
-      .map((c, i) => (c.content.toLowerCase().includes(trimmedSearch) ? i : -1))
-      .filter((i) => i >= 0);
-  }, [cues, trimmedSearch]);
-
-  // Cited cue indices
-  const citedCueIndices = useMemo(() => {
-    return cues.map((c, i) => (isCueCited(c) ? i : -1)).filter((i) => i >= 0);
-  }, [cues, citedRanges]);
 
   const totalDurationMs = useMemo(() => {
     if (cues.length === 0) return 0;
     const lastCue = cues[cues.length - 1];
     return lastCue ? Math.max(lastCue.toMs, 1) : 1;
   }, [cues]);
+
+  const readingVideo: VideoInfo | null = useMemo(() => {
+    if (!activeSource?.video || cues.length === 0) return null;
+    return {
+      tid: activeSource.video.tid,
+      vid: activeSource.video.vid,
+      url: activeSource.url ?? '',
+      title: activeSource.title || '',
+      durationMs: totalDurationMs,
+    };
+  }, [activeSource?.video, activeSource?.url, activeSource?.title, cues.length, totalDurationMs]);
+
+  const translation = useTranslation(readingVideo, cues, { targetLang: 'zh-CN' });
+
+  // Filtered cues based on transcript search query
+  const trimmedSearch = transcriptSearchQuery.trim().toLowerCase();
+  const searchMatchedCueIndices = useMemo(() => {
+    if (!trimmedSearch) return [];
+    return cues
+      .map((c, i) => {
+        const enMatch = c.content.toLowerCase().includes(trimmedSearch);
+        const zh = translation.alignments[c.idx]?.translatedCue?.content;
+        const zhMatch = zh ? zh.toLowerCase().includes(trimmedSearch) : false;
+        return enMatch || zhMatch ? i : -1;
+      })
+      .filter((i) => i >= 0);
+  }, [cues, trimmedSearch, translation.alignments]);
+
+  // Cited cue indices
+  const citedCueIndices = useMemo(() => {
+    return cues.map((c, i) => (isCueCited(c) ? i : -1)).filter((i) => i >= 0);
+  }, [cues, citedRanges]);
 
   if (collapsed) {
     return (
@@ -315,69 +337,68 @@ export function ContextRail({
   if (activeSource) {
     const totalLines = cues.length;
     const hitCount = citedRanges.length;
+    const hasTranslation = Boolean(translation.translatedTranscript);
+    const showEn = translation.viewMode === 'original' || translation.viewMode === 'bilingual' || !hasTranslation;
+    const showZh = (translation.viewMode === 'translation' || translation.viewMode === 'bilingual') && hasTranslation;
+    const activeRange = citedRanges[activeHitIndex];
 
     return (
       <aside
-        className="relative flex w-[360px] w-80 shrink-0 flex-col overflow-hidden border-l border-neutral-200/80 bg-neutral-50/50 dark:border-neutral-800 dark:bg-neutral-900/50"
+        className="relative flex w-[360px] w-80 shrink-0 flex-col overflow-hidden bg-[#1a1917] select-none"
         data-testid="context-rail"
       >
         {/* View B Header */}
-        <div className="border-b border-neutral-200/80 px-4 py-3 dark:border-neutral-800 space-y-2">
+        <div className="p-[14px_16px_0_18px] shrink-0">
           <div className="flex items-center justify-between">
             <button
               type="button"
               data-testid="return-to-sources-btn"
               onClick={onBackToSources}
-              className="inline-flex items-center gap-1 text-xs text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200"
+              className="inline-flex items-center gap-1 font-sans text-xs text-[#a29889] hover:text-[#f0e9df] transition-colors border-0 bg-transparent cursor-pointer p-0"
             >
               <ChevronLeftIcon className="h-3.5 w-3.5" />
-              <span>返回来源列表</span>
+              <span>来源列表</span>
             </button>
             {onToggleCollapse && (
               <button
                 type="button"
                 data-testid="collapse-context-rail-btn"
                 onClick={() => onToggleCollapse(true)}
-                className="inline-flex items-center justify-center rounded-md p-1 text-neutral-400 transition hover:bg-neutral-200/60 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-[#8a8073] hover:bg-[rgba(196,154,108,0.08)] hover:text-[#f0e9df] transition-colors cursor-pointer"
                 title="折叠右栏"
                 aria-label="折叠右栏"
               >
-                <ChevronRightIcon className="h-4 w-4" />
+                <ChevronRightIcon className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
 
-          <div className="flex items-start justify-between gap-2">
-            <h3 className="truncate text-sm font-semibold text-neutral-900 dark:text-neutral-100" title={activeSource.title}>
+          <div className="flex items-start justify-between gap-2 mt-3">
+            <h2
+              className="font-serif font-normal text-[16.5px] leading-[1.4] text-[#f0e9df] truncate m-0"
+              lang="en"
+              title={activeSource.title}
+            >
               {activeSource.title || '未知来源'}
-            </h3>
-            <div className="flex shrink-0 items-center gap-1">
-              {activeSource.url && (
+            </h2>
+            {activeSource.url && (
+              <div className="flex shrink-0">
                 <a
                   href={activeSource.url}
                   target="_blank"
                   rel="noopener noreferrer"
                   data-testid="detail-open-in-site"
-                  className="rounded p-1 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+                  className="flex h-7 w-7 items-center justify-center rounded text-[#8a8073] hover:bg-[rgba(196,154,108,0.08)] hover:text-[#f0e9df] transition-colors"
                   title="在原站打开"
                   aria-label="在原站打开"
                 >
                   <ExternalLinkIcon className="h-3.5 w-3.5" />
                 </a>
-              )}
-              <button
-                type="button"
-                data-testid="source-detail-menu-btn"
-                className="rounded p-1 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
-                title="更多操作"
-                aria-label="更多操作"
-              >
-                ⋯
-              </button>
-            </div>
+              </div>
+            )}
           </div>
 
-          {/* Meta Info Row: StatusDot + 时长 + 行数 (No slice mention!) */}
+          {/* Meta Info Row */}
           {(() => {
             const detailStatus = knowledge?.state?.byId[activeSource.id];
             const detailStatusValue = (() => {
@@ -398,36 +419,44 @@ export function ContextRail({
               }
             })();
             return (
-              <div className="flex items-center gap-2 text-[11px] text-neutral-400 dark:text-neutral-500" data-testid="source-detail-meta">
+              <div className="flex items-center gap-1.5 mt-1.5 font-sans text-[11.5px] text-[#8a8073]" data-testid="source-detail-meta">
                 <StatusDot status={detailStatusValue} size="sm" showLabel testId="source-detail-status-dot" />
-                <span>·</span>
-                <span>{formatTimestamp(totalDurationMs)}</span>
-                <span>·</span>
-                <span>{totalLines} 行</span>
+                <span className="font-mono text-[10px] text-[#6e655a]">
+                  · {formatTimestamp(totalDurationMs)} · {totalLines} 行
+                </span>
               </div>
             );
           })()}
 
+          {/* Transcript View Tabs (Original / Translated / Bilingual) */}
+          <TranscriptViewTabs
+            translation={translation}
+            cuesCount={totalLines}
+            sourceLang={transcript?.lang}
+          />
+
           {/* Search Transcript Input Box */}
-          <div className="relative">
-            <SearchIcon className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-400" />
+          <div className="relative mt-3 flex items-center gap-2 rounded border border-[rgba(196,154,108,0.18)] bg-[#1b1a18] px-2.5 py-1.5">
+            <span className="font-mono text-[11px] text-[#a08558]" aria-hidden="true">✦</span>
             <input
-              type="text"
+              type="search"
               data-testid="transcript-search-input"
               value={transcriptSearchQuery}
               onChange={(e) => {
                 setTranscriptSearchQuery(e.target.value);
                 setActiveHitIndex(0);
               }}
-              placeholder="在逐字稿中搜索"
-              className="w-full rounded-md border border-neutral-200 bg-white py-1.5 pl-8 pr-7 text-xs text-neutral-800 placeholder:text-neutral-400 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
+              placeholder={cues.length > 0 ? `在 ${cues.length.toLocaleString('en-US')} 行里找一句…` : '在逐字稿中搜索'}
+              className="flex-1 min-w-0 border-0 bg-transparent p-0 font-sans text-[12.5px] text-[#f0e9df] placeholder-[#8a8073] outline-none"
             />
             {transcriptSearchQuery && (
               <button
                 type="button"
                 data-testid="transcript-search-clear-btn"
                 onClick={() => setTranscriptSearchQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200"
+                className="text-[#8a8073] hover:text-[#f0e9df] cursor-pointer border-0 bg-transparent p-0"
+                title="清除搜索"
+                aria-label="清除搜索"
               >
                 <XIcon className="h-3 w-3" />
               </button>
@@ -437,29 +466,31 @@ export function ContextRail({
           {/* Hit Navigation Bar */}
           {hitCount > 0 && (
             <div
-              className="flex items-center justify-between rounded-lg bg-blue-50/80 px-2.5 py-1 text-xs text-blue-700 dark:bg-blue-950/40 dark:text-blue-300"
+              className="mt-2.5 flex items-center justify-between rounded bg-[rgba(196,154,108,0.08)] px-2.5 py-1.5"
               data-testid="hit-navigation-bar"
             >
-              <span>本次回答引用了本来源 {hitCount} 段</span>
-              <div className="flex items-center gap-1 font-mono">
+              <span className="font-sans text-xs text-[#d3a978]">
+                最近一次回答引用了这里 {hitCount} 段
+              </span>
+              <div className="flex items-center gap-0.5 font-mono">
                 <button
                   type="button"
                   data-testid="hit-nav-prev-btn"
                   onClick={() => handleHitNav(activeHitIndex > 0 ? activeHitIndex - 1 : hitCount - 1)}
-                  className="rounded px-1 hover:bg-blue-100 dark:hover:bg-blue-900/60"
-                  aria-label="上一处命中"
+                  className="flex h-[22px] w-[22px] items-center justify-center rounded border-0 bg-transparent text-[#d3a978] hover:bg-[rgba(196,154,108,0.12)] cursor-pointer"
+                  aria-label="上一处引用"
                 >
                   ‹
                 </button>
-                <span data-testid="hit-nav-count">
+                <span data-testid="hit-nav-count" className="min-w-[34px] text-center text-[10.5px] text-[#d3a978]">
                   {activeHitIndex + 1} / {hitCount}
                 </span>
                 <button
                   type="button"
                   data-testid="hit-nav-next-btn"
                   onClick={() => handleHitNav(activeHitIndex < hitCount - 1 ? activeHitIndex + 1 : 0)}
-                  className="rounded px-1 hover:bg-blue-100 dark:hover:bg-blue-900/60"
-                  aria-label="下一处命中"
+                  className="flex h-[22px] w-[22px] items-center justify-center rounded border-0 bg-transparent text-[#d3a978] hover:bg-[rgba(196,154,108,0.12)] cursor-pointer"
+                  aria-label="下一处引用"
                 >
                   ›
                 </button>
@@ -468,19 +499,25 @@ export function ContextRail({
           )}
         </div>
 
-        {/* Transcript Content Area + 9px Scale Rail on the Right */}
-        <div className="relative flex flex-1 min-h-0">
-          <div className="flex-1 min-h-0 overflow-y-auto p-3 pr-4 space-y-1" data-testid="reading-transcript-panel">
+        {/* Transcript Content Area + Hit Scale Rail on the Right */}
+        <div className="relative flex flex-1 min-h-0 overflow-hidden">
+          <div
+            className="flex-1 min-h-0 overflow-y-auto p-[10px_28px_10px_10px]"
+            data-testid="reading-transcript-panel"
+          >
             {transcriptLoading ? (
-              <div data-testid="reading-transcript-loading" className="flex items-center justify-center gap-2 py-12 text-xs text-neutral-500">
-                <RefreshIcon className="h-4 w-4 animate-spin" />
+              <div
+                data-testid="reading-transcript-loading"
+                className="flex items-center justify-center gap-2 py-12 font-sans text-xs text-[#8a8073]"
+              >
+                <RefreshIcon className="h-4 w-4 animate-spin text-[#a08558]" />
                 <span>正在加载逐字稿…</span>
               </div>
             ) : transcriptError ? (
               <div
                 role="alert"
                 data-testid="reading-transcript-error"
-                className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                className="rounded border border-[rgba(220,38,38,0.3)] bg-[rgba(220,38,38,0.08)] p-3 font-sans text-xs text-[#f87171]"
               >
                 <p className="font-medium">加载逐字稿失败</p>
                 <p className="mt-1 break-words">{transcriptError}</p>
@@ -488,86 +525,96 @@ export function ContextRail({
             ) : !activeSource.video ? (
               <div
                 data-testid="reading-transcript-empty"
-                className="rounded-lg border border-dashed border-neutral-200 p-8 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500"
+                className="rounded border border-dashed border-[rgba(196,154,108,0.18)] p-8 text-center font-sans text-xs text-[#8a8073]"
               >
                 该来源未关联视频信息，暂无逐字稿。
               </div>
             ) : cues.length === 0 ? (
               <div
                 data-testid="reading-transcript-empty"
-                className="rounded-lg border border-dashed border-neutral-200 p-8 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500"
+                className="rounded border border-dashed border-[rgba(196,154,108,0.18)] p-8 text-center font-sans text-xs text-[#8a8073]"
               >
                 暂无逐字稿内容。可在侧边栏获取字幕或建立语音识别。
               </div>
             ) : (
-              <div data-testid="reading-transcript-content" className="space-y-1">
-                <div data-testid="reading-transcript-cues" className="space-y-1">
+              <div data-testid="reading-transcript-content">
+                <div data-testid="reading-transcript-cues" className="flex flex-col gap-[3px]">
                   {cues.map((cue, idx) => {
                     const cited = isCueCited(cue);
-                    const prevCue = idx > 0 ? cues[idx - 1] : null;
-                    const prevCited = prevCue ? isCueCited(prevCue) : false;
+                    const isCurrentHit = Boolean(
+                      activeRange && cue.fromMs < activeRange.toMs && cue.toMs > activeRange.fromMs,
+                    );
                     const isSearchMatch = searchMatchedCueIndices.includes(idx);
 
-                    // If searching, hide non-matches (or highlight match)
+                    // If searching, hide non-matches
                     if (trimmedSearch && !isSearchMatch) {
                       return null;
                     }
 
-                    // Gap separator between non-continuous citations
-                    let gapElement = null;
-                    if (!trimmedSearch && cited && prevCue && !prevCited) {
-                      // Find how many cues between last cited and this cited
-                      let unreferencedCount = 0;
-                      for (let j = idx - 1; j >= 0; j--) {
-                        if (!isCueCited(cues[j]!)) {
-                          unreferencedCount++;
-                        } else {
-                          break;
-                        }
-                      }
-                      if (unreferencedCount > 0 && idx > 0) {
-                        gapElement = (
-                          <div
-                            key={`gap-${idx}`}
-                            data-testid={`transcript-gap-${idx}`}
-                            className="my-2 flex items-center justify-center border-y border-neutral-100 py-1 text-[10px] text-neutral-400 dark:border-neutral-800"
-                          >
-                            <span>中间 {unreferencedCount} 行未被引用</span>
-                          </div>
-                        );
-                      }
-                    }
-
                     const cueUrl = getCueUrl(cue);
+                    const translatedText = translation.alignments[cue.idx]?.translatedCue?.content;
+
+                    const rowStyle: React.CSSProperties = isCurrentHit
+                      ? {
+                          background: 'rgba(196,154,108,0.14)',
+                          borderColor: 'rgba(196,154,108,0.65)',
+                        }
+                      : cited
+                        ? {
+                            background: 'rgba(196,154,108,0.08)',
+                            borderColor: 'rgba(196,154,108,0.35)',
+                          }
+                        : {
+                            background: 'transparent',
+                            borderColor: 'transparent',
+                          };
 
                     return (
-                      <React.Fragment key={cue.idx ?? idx}>
-                        {gapElement}
-                        <a
-                          ref={(el) => {
-                            if (el) {
-                              cueRefs.current.set(cue.idx, el);
-                            } else {
-                              cueRefs.current.delete(cue.idx);
-                            }
-                          }}
-                          href={cueUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          tabIndex={0}
-                          data-testid={`reading-transcript-cue-${cue.idx ?? idx}`}
-                          className={`group flex items-start gap-2 rounded-md p-1.5 text-left text-xs transition-colors focus:ring-1 focus:ring-blue-500 outline-none ${
-                            cited
-                              ? 'bg-blue-50/80 text-blue-900 dark:bg-blue-950/50 dark:text-blue-200'
-                              : 'hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300'
-                          }`}
+                      <a
+                        key={cue.idx ?? idx}
+                        ref={(el) => {
+                          if (el) {
+                            cueRefs.current.set(cue.idx, el);
+                          } else {
+                            cueRefs.current.delete(cue.idx);
+                          }
+                        }}
+                        href={cueUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        tabIndex={0}
+                        data-testid={`reading-transcript-cue-${cue.idx ?? idx}`}
+                        style={rowStyle}
+                        className={`group flex items-start gap-2.5 rounded p-[8px_10px] border border-solid text-left transition-colors cursor-pointer outline-none focus:ring-1 focus:ring-[#c49a6c] ${
+                          !cited ? 'hover:bg-[rgba(196,154,108,0.05)]' : ''
+                        }`}
+                      >
+                        <span
+                          className="shrink-0 w-[52px] font-mono text-[9.5px] pt-[2px]"
+                          style={{ color: cited ? '#d3a978' : '#6e655a' }}
                         >
-                          <span className="shrink-0 font-mono text-[10px] text-neutral-400 group-hover:text-blue-600 dark:text-neutral-500 dark:group-hover:text-blue-400 pt-0.5">
-                            {formatTimestamp(cue.fromMs)}
-                          </span>
-                          <span className="flex-1 break-words leading-relaxed">{cue.content}</span>
-                        </a>
-                      </React.Fragment>
+                          {cited ? '✦ ' : ''}{formatTimestamp(cue.fromMs)}
+                        </span>
+                        <span className="flex flex-1 min-w-0 flex-col gap-[3px]">
+                          {showEn && (
+                            <span
+                              lang="en"
+                              className="font-serif text-[13.5px] leading-[1.6]"
+                              style={{ color: cited ? '#f0e9df' : '#b9b0a4' }}
+                            >
+                              {cue.content}
+                            </span>
+                          )}
+                          {showZh && translatedText && (
+                            <span
+                              className="font-serif text-[13px] leading-[1.65]"
+                              style={{ color: cited ? '#c9bba6' : '#8f8578' }}
+                            >
+                              {translatedText}
+                            </span>
+                          )}
+                        </span>
+                      </a>
                     );
                   })}
                 </div>
@@ -575,28 +622,13 @@ export function ContextRail({
             )}
           </div>
 
-          {/* Right Edge 9px Hit Scale Rail */}
-          <div
-            data-testid="hit-scale-rail"
-            className="absolute right-0 top-0 bottom-0 w-[9px] border-l border-neutral-200/40 bg-neutral-100/50 dark:border-neutral-800 dark:bg-neutral-900/50 pointer-events-none"
-          >
-            {totalDurationMs > 0 &&
-              citedRanges.map((range, idx) => {
-                const topPct = (range.fromMs / totalDurationMs) * 100;
-                const heightPct = Math.max(((range.toMs - range.fromMs) / totalDurationMs) * 100, 1.5);
-                return (
-                  <div
-                    key={idx}
-                    data-testid={`hit-scale-marker-${idx}`}
-                    className="absolute left-0 right-0 rounded-xs bg-blue-500/80 dark:bg-blue-400/80"
-                    style={{
-                      top: `${Math.min(topPct, 98)}%`,
-                      height: `max(6px, ${heightPct}%)`,
-                    }}
-                  />
-                );
-              })}
-          </div>
+          {/* Right Edge Hit Scale Rail */}
+          <HitScaleRail
+            citedRanges={citedRanges}
+            totalDurationMs={totalDurationMs}
+            activeHitIndex={activeHitIndex}
+            onHitNav={handleHitNav}
+          />
         </div>
       </aside>
     );
