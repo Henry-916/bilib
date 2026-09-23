@@ -20,7 +20,7 @@ describe('Workspace skin foundation and theme toggle removal', () => {
       vi.resetModules();
     });
 
-    it('sets document.documentElement.dataset.skin to exlibris and does not force dark class before rendering', async () => {
+    it('does not force the dark class or a skin attribute before rendering', async () => {
       const renderMock = vi.fn();
       vi.doMock('react-dom/client', () => ({
         default: {
@@ -35,7 +35,7 @@ describe('Workspace skin foundation and theme toggle removal', () => {
 
       await import('./main');
 
-      expect(document.documentElement.dataset.skin).toBe('exlibris');
+      expect(document.documentElement.dataset.skin).toBeUndefined();
       expect(document.documentElement.classList.contains('dark')).toBe(false);
       expect(renderMock).toHaveBeenCalledTimes(1);
     });
@@ -49,32 +49,21 @@ describe('Workspace skin foundation and theme toggle removal', () => {
       expect(colors.danger).toBe('var(--vsub-danger)');
     });
 
-    it('defines status tokens in tailwind.css for :root, html.dark, prefers-color-scheme, and exlibris skin', () => {
+    it('defines status tokens in tailwind.css for :root, html.dark and the first-frame fallback', () => {
       const cssContent = readFileSync(resolve(__dirname, '../../assets/tailwind.css'), 'utf-8');
+      const darkStart = cssContent.indexOf('html.dark {');
+      const mediaStart = cssContent.indexOf('@media (prefers-color-scheme: dark)');
 
-      // :root contains standard status tokens
-      const rootBlock = cssContent.slice(cssContent.indexOf(':root {'), cssContent.indexOf('html.dark {'));
-      expect(rootBlock).toContain('--vsub-ok: #059669;');
-      expect(rootBlock).toContain('--vsub-warn: #d97706;');
-      expect(rootBlock).toContain('--vsub-danger: #dc2626;');
+      const rootBlock = cssContent.slice(cssContent.indexOf(':root {'), darkStart);
+      expect(rootBlock).toContain('--vsub-ok: #546d3d;');
+      expect(rootBlock).toContain('--vsub-warn: #7d5410;');
+      expect(rootBlock).toContain('--vsub-danger: #a8452f;');
 
-      // html.dark contains dark status tokens
-      const darkBlock = cssContent.slice(cssContent.indexOf('html.dark {'), cssContent.indexOf('@media (prefers-color-scheme: dark)'));
-      expect(darkBlock).toContain('--vsub-ok: #34d399;');
-      expect(darkBlock).toContain('--vsub-warn: #fbbf24;');
-      expect(darkBlock).toContain('--vsub-danger: #f87171;');
-
-      // prefers-color-scheme dark fallback contains dark status tokens
-      const mediaBlock = cssContent.slice(cssContent.indexOf('@media (prefers-color-scheme: dark)'), cssContent.indexOf(":root[data-palette='emerald']"));
-      expect(mediaBlock).toContain('--vsub-ok: #34d399;');
-      expect(mediaBlock).toContain('--vsub-warn: #fbbf24;');
-      expect(mediaBlock).toContain('--vsub-danger: #f87171;');
-
-      // exlibris skin contains exlibris status tokens
-      const exlibrisBlock = cssContent.slice(cssContent.indexOf("html[data-skin='exlibris']"));
-      expect(exlibrisBlock).toContain('--vsub-ok: #9aae84;');
-      expect(exlibrisBlock).toContain('--vsub-warn: #d0a45a;');
-      expect(exlibrisBlock).toContain('--vsub-danger: #cf8472;');
+      for (const block of [cssContent.slice(darkStart, mediaStart), cssContent.slice(mediaStart)]) {
+        expect(block).toContain('--vsub-ok: #9aae84;');
+        expect(block).toContain('--vsub-warn: #d0a45a;');
+        expect(block).toContain('--vsub-danger: #cf8472;');
+      }
     });
   });
 });

@@ -3,216 +3,24 @@
 @tailwind utilities;
 
 /*
- * Design tokens.
+ * Design tokens: 中古藏书票 (Ex Libris), the only skin.
  *
  * Dark mode swaps the *values* rather than the class names, so a component
- * written against these tokens carries no `dark:` variant at all. That is the
- * point: the sidepanel used to spell every colour twice, and every restyle had
- * to keep the two halves in sync by hand.
+ * written against these tokens carries no `dark:` variant at all.
  *
- * Only the accent family differs between palettes; the neutral ramp is shared.
- * `palette-emerald` and `palette-cyan` are inert until something sets
- * `data-palette` on the root. Nothing does yet — the switcher is deliberately a
- * later change, this is just the seam it will plug into.
+ * Three blocks, in this order:
+ * 1. :root — light (warm-white paper), the default.
+ * 2. html.dark — dark; `useTheme` toggles the class from the stored setting.
+ * 3. First frame. The stored theme comes from chrome.storage, which is async,
+ *    so for one frame the root carries no class at all. Follow the OS until
+ *    then — otherwise a dark-themed page opens as a white flash. `useTheme`
+ *    stamps data-theme-ready once it has decided, which retires this block.
+ *    It repeats the dark values because a media query cannot be folded into
+ *    the `html.dark` selector.
  */
 @layer base {
-  :root {
-    /* Accent — Electric Indigo */
-    --vsub-accent: #4f46e5;
-    --vsub-accent-hover: #4338ca;
-    --vsub-accent-fg: #ffffff;
-    --vsub-accent-soft: #eef2ff;
-    --vsub-accent-soft-hover: #e0e7ff;
-    --vsub-accent-border: rgba(79, 70, 229, 0.22);
-    --vsub-accent-text: #4338ca;
-
-    /* Neutral ramp — Slate */
-    --vsub-panel: #ffffff;
-    --vsub-surface: #f8fafc;
-    --vsub-surface-hover: #f1f5f9;
-    --vsub-surface-strong: #e2e8f0;
-    /* Sits on top of `surface` — the segmented-control slider and like. It is
-     * not a step on the ramp: it lightens in dark mode where `surface` darkens. */
-    --vsub-raised: #ffffff;
-    --vsub-border: rgba(15, 23, 42, 0.08);
-    --vsub-border-strong: rgba(15, 23, 42, 0.14);
-
-    --vsub-fg: #0f172a;
-    --vsub-fg-body: #475569;
-    --vsub-fg-muted: #64748b;
-    --vsub-fg-subtle: #94a3b8;
-
-    /* The playing cue is its own small system: a near-neutral bed under an
-     * accent rule, so the row reads as marked without shouting. */
-    --vsub-cue-bg: #f8fafc;
-    --vsub-cue-border: #6366f1;
-    --vsub-cue-text: #1e1b4b;
-
-    /* Status tokens */
-    --vsub-ok: #059669;
-    --vsub-warn: #d97706;
-    --vsub-danger: #dc2626;
-  }
-
-  /* Stored theme resolved to dark. */
-  html.dark {
-    --vsub-accent: #6366f1;
-    --vsub-accent-hover: #818cf8;
-    --vsub-accent-fg: #ffffff;
-    --vsub-accent-soft: rgba(99, 102, 241, 0.12);
-    --vsub-accent-soft-hover: rgba(99, 102, 241, 0.2);
-    --vsub-accent-border: rgba(129, 140, 248, 0.28);
-    --vsub-accent-text: #a5b4fc;
-
-    --vsub-panel: #0b0f19;
-    --vsub-surface: #131824;
-    --vsub-surface-hover: #1b2130;
-    --vsub-surface-strong: #27303f;
-    --vsub-raised: #2b3446;
-    --vsub-border: rgba(255, 255, 255, 0.07);
-    --vsub-border-strong: rgba(255, 255, 255, 0.12);
-
-    --vsub-fg: #f8fafc;
-    --vsub-fg-body: #cbd5e1;
-    --vsub-fg-muted: #94a3b8;
-    --vsub-fg-subtle: #64748b;
-
-    --vsub-cue-bg: rgba(99, 102, 241, 0.08);
-    --vsub-cue-border: #6366f1;
-    --vsub-cue-text: #e0e7ff;
-
-    /* Status tokens */
-    --vsub-ok: #34d399;
-    --vsub-warn: #fbbf24;
-    --vsub-danger: #f87171;
-  }
-
-  /*
-   * The stored theme comes from chrome.storage, which is async, so for one
-   * frame the root carries no class at all. Follow the OS until then —
-   * otherwise a dark-themed panel opens as a white flash. `useTheme` stamps
-   * data-theme-ready once it has decided, which retires this fallback.
-   *
-   * This repeats the dark values because a media query cannot be folded into
-   * the `html.dark` selector list.
-   */
-  @media (prefers-color-scheme: dark) {
-    html:not([data-theme-ready]) {
-      --vsub-accent: #6366f1;
-      --vsub-accent-hover: #818cf8;
-      --vsub-accent-soft: rgba(99, 102, 241, 0.12);
-      --vsub-accent-soft-hover: rgba(99, 102, 241, 0.2);
-      --vsub-accent-border: rgba(129, 140, 248, 0.28);
-      --vsub-accent-text: #a5b4fc;
-
-      --vsub-panel: #0b0f19;
-      --vsub-surface: #131824;
-      --vsub-surface-hover: #1b2130;
-      --vsub-surface-strong: #27303f;
-      --vsub-raised: #2b3446;
-      --vsub-border: rgba(255, 255, 255, 0.07);
-      --vsub-border-strong: rgba(255, 255, 255, 0.12);
-
-      --vsub-fg: #f8fafc;
-      --vsub-fg-body: #cbd5e1;
-      --vsub-fg-muted: #94a3b8;
-      --vsub-fg-subtle: #64748b;
-
-      --vsub-cue-bg: rgba(99, 102, 241, 0.08);
-      --vsub-cue-border: #6366f1;
-      --vsub-cue-text: #e0e7ff;
-
-      /* Status tokens */
-      --vsub-ok: #34d399;
-      --vsub-warn: #fbbf24;
-      --vsub-danger: #f87171;
-    }
-  }
-
-  /* --- Reserved palettes. Inert until `data-palette` is set. --- */
-
-  :root[data-palette='emerald'] {
-    --vsub-accent: #059669;
-    --vsub-accent-hover: #047857;
-    --vsub-accent-soft: #ecfdf5;
-    --vsub-accent-soft-hover: #d1fae5;
-    --vsub-accent-border: rgba(5, 150, 105, 0.22);
-    --vsub-accent-text: #047857;
-    --vsub-cue-border: #10b981;
-    --vsub-cue-text: #064e3b;
-  }
-
-  html.dark[data-palette='emerald'] {
-    --vsub-accent: #10b981;
-    --vsub-accent-hover: #34d399;
-    --vsub-accent-soft: rgba(16, 185, 129, 0.12);
-    --vsub-accent-soft-hover: rgba(16, 185, 129, 0.2);
-    --vsub-accent-border: rgba(52, 211, 153, 0.28);
-    --vsub-accent-text: #6ee7b7;
-    --vsub-cue-bg: rgba(16, 185, 129, 0.08);
-    --vsub-cue-border: #10b981;
-    --vsub-cue-text: #ecfdf5;
-  }
-
-  :root[data-palette='cyan'] {
-    --vsub-accent: #0891b2;
-    --vsub-accent-hover: #0e7490;
-    --vsub-accent-soft: #ecfeff;
-    --vsub-accent-soft-hover: #cffafe;
-    --vsub-accent-border: rgba(8, 145, 178, 0.22);
-    --vsub-accent-text: #0e7490;
-    --vsub-cue-border: #0891b2;
-    --vsub-cue-text: #083344;
-  }
-
-  html.dark[data-palette='cyan'] {
-    --vsub-accent: #22d3ee;
-    --vsub-accent-hover: #67e8f9;
-    --vsub-accent-fg: #062c33;
-    --vsub-accent-soft: rgba(34, 211, 238, 0.12);
-    --vsub-accent-soft-hover: rgba(34, 211, 238, 0.2);
-    --vsub-accent-border: rgba(103, 232, 249, 0.28);
-    --vsub-accent-text: #a5f3fc;
-    --vsub-cue-bg: rgba(34, 211, 238, 0.08);
-    --vsub-cue-border: #22d3ee;
-    --vsub-cue-text: #cffafe;
-  }
-
-  html {
-    background-color: var(--vsub-panel);
-    color-scheme: light;
-    /*
-     * Windows falls back to 宋体 for `sans-serif` when the stack has no CJK
-     * entry it recognises, which renders the panel with visible serifs at
-     * 13.5px. PingFang/YaHei ahead of the generic keeps that from happening.
-     */
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue',
-      'PingFang SC', 'Microsoft YaHei', 'Source Han Sans SC', 'Noto Sans CJK SC', sans-serif;
-    letter-spacing: -0.01em;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    text-rendering: optimizeLegibility;
-  }
-
-  html.dark {
-    color-scheme: dark;
-  }
-
-  @media (prefers-color-scheme: dark) {
-    html:not([data-theme-ready]) {
-      color-scheme: dark;
-    }
-  }
-
-  /*
-   * 侧边栏及工作区皮肤：中古藏书票（浅色 / 深色 / 第一帧防白闪回退）。
-   * 必须在 `html.dark` 之后，且三段顺序不能改变：
-   * 1. 浅色（默认）
-   * 2. 深色（特指度更高，压过浅色）
-   * 3. 首帧跟随系统（避免深色偏好闪白）
-   */
   /* 浅色（默认） */
-  html[data-skin='exlibris'] {
+  :root {
     --vsub-accent: #a0703f;
     --vsub-accent-hover: #8a5f33;
     --vsub-accent-fg: #ffffff;
@@ -265,8 +73,8 @@
     color-scheme: light;
   }
 
-  /* 深色：选择器更具体，所以压过浅色 */
-  html[data-skin='exlibris'].dark {
+  /* 深色 */
+  html.dark {
     --vsub-accent: #c49a6c;
     --vsub-accent-hover: #ddb98e;
     --vsub-accent-fg: #161514;
@@ -319,9 +127,8 @@
     color-scheme: dark;
   }
 
-  /* 主题还没读出来的第一帧：跟随系统，避免深色用户先闪一下白 */
   @media (prefers-color-scheme: dark) {
-    html[data-skin='exlibris']:not([data-theme-ready]) {
+    html:not([data-theme-ready]) {
       --vsub-accent: #c49a6c;
       --vsub-accent-hover: #ddb98e;
       --vsub-accent-fg: #161514;
@@ -373,6 +180,21 @@
 
       color-scheme: dark;
     }
+  }
+
+  html {
+    background-color: var(--vsub-panel);
+    /*
+     * Windows falls back to 宋体 for `sans-serif` when the stack has no CJK
+     * entry it recognises, which renders the panel with visible serifs at
+     * 13.5px. PingFang/YaHei ahead of the generic keeps that from happening.
+     */
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue',
+      'PingFang SC', 'Microsoft YaHei', 'Source Han Sans SC', 'Noto Sans CJK SC', sans-serif;
+    letter-spacing: -0.01em;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
 
   /* Timestamps and counters sit in columns; proportional digits make them jitter. */

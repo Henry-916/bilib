@@ -8,8 +8,8 @@ export default {
       /*
        * Semantic colours backed by the CSS variables in `src/assets/tailwind.css`.
        * They resolve per theme on their own, so `bg-surface` needs no
-       * `dark:bg-…` twin. The built-in `neutral`/`blue` scales are untouched —
-       * the workspace and options pages still use them.
+       * `dark:bg-…` twin. Every page uses these; the built-in `neutral`/`blue`
+       * scales are left in Tailwind but nothing should reach for them.
        *
        * These are plain `var()` values, not `<alpha-value>` channel triples, so
        * the `/opacity` modifier does not work on them. Reach for the `-soft`

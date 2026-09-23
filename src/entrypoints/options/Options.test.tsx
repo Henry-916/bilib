@@ -784,7 +784,7 @@ describe("Options component navigation and behaviors", () => {
     expect(saveButtons).toHaveLength(1);
   });
 
-  it("main.tsx sets document.documentElement.dataset.skin to exlibris before rendering", async () => {
+  it("main.tsx renders without setting a skin attribute", async () => {
     const renderMock = vi.fn();
     vi.doMock("react-dom/client", () => ({
       default: {
@@ -806,7 +806,7 @@ describe("Options component navigation and behaviors", () => {
 
     await import("./main");
 
-    expect(dataset.skin).toBe("exlibris");
+    expect(dataset.skin).toBeUndefined();
     expect(renderMock).toHaveBeenCalledTimes(1);
   });
 

@@ -20,7 +20,7 @@ describe('Group 1: Ex Libris Skin Foundation', () => {
       vi.resetModules();
     });
 
-    it('sets document.documentElement.dataset.skin to exlibris before rendering', async () => {
+    it('renders without needing a skin attribute on the root', async () => {
       const renderMock = vi.fn();
       vi.doMock('react-dom/client', () => ({
         default: {
@@ -35,7 +35,7 @@ describe('Group 1: Ex Libris Skin Foundation', () => {
 
       await import('./main');
 
-      expect(document.documentElement.dataset.skin).toBe('exlibris');
+      expect(document.documentElement.dataset.skin).toBeUndefined();
       expect(renderMock).toHaveBeenCalledTimes(1);
     });
   });
@@ -76,11 +76,11 @@ describe('Group 1: Ex Libris Skin Foundation', () => {
   describe('tailwind.css exlibris rules and animations', () => {
     const cssContent = readFileSync(resolve(__dirname, '../../assets/tailwind.css'), 'utf-8');
 
-    it('contains exlibris tokens scoped to html[data-skin="exlibris"] after html.dark', () => {
+    it('holds the dark exlibris tokens in html.dark', () => {
       const htmlDarkIndex = cssContent.indexOf('html.dark {');
-      const exlibrisIndex = cssContent.indexOf("html[data-skin='exlibris']");
       expect(htmlDarkIndex).toBeGreaterThan(-1);
-      expect(exlibrisIndex).toBeGreaterThan(htmlDarkIndex);
+      const darkBlock = cssContent.slice(htmlDarkIndex, cssContent.indexOf('}', htmlDarkIndex));
+      expect(darkBlock).toContain('--vsub-accent: #c49a6c;');
 
       expect(cssContent).toContain('--vsub-accent: #c49a6c;');
       expect(cssContent).toContain('--vsub-accent-hover: #ddb98e;');

@@ -8,19 +8,16 @@ describe('Step 1: Ex Libris Light & Dark CSS Tokens and Order', () => {
   const cssPath = resolve(__dirname, '../../assets/tailwind.css');
   const cssContent = readFileSync(cssPath, 'utf-8');
 
-  it('declares the three exlibris blocks after html.dark in the exact required order', () => {
-    const htmlDarkIndex = cssContent.indexOf('html.dark {');
-    expect(htmlDarkIndex).toBeGreaterThan(-1);
-
-    const lightSelector = "html[data-skin='exlibris'] {";
-    const darkSelector = "html[data-skin='exlibris'].dark {";
+  it('declares the light, dark and first-frame blocks in the exact required order', () => {
+    const lightSelector = ':root {';
+    const darkSelector = 'html.dark {';
     const fallbackMedia = '@media (prefers-color-scheme: dark)';
-    const fallbackSelector = "html[data-skin='exlibris']:not([data-theme-ready]) {";
+    const fallbackSelector = 'html:not([data-theme-ready]) {';
 
     const lightIndex = cssContent.indexOf(lightSelector);
     const darkIndex = cssContent.indexOf(darkSelector);
 
-    expect(lightIndex).toBeGreaterThan(htmlDarkIndex);
+    expect(lightIndex).toBeGreaterThan(-1);
     expect(darkIndex).toBeGreaterThan(lightIndex);
 
     // Locate the first-frame fallback media query that wraps exlibris fallback
@@ -33,9 +30,9 @@ describe('Step 1: Ex Libris Light & Dark CSS Tokens and Order', () => {
   });
 
   it('sets appropriate color-scheme for each block', () => {
-    const lightBlockStart = cssContent.indexOf("html[data-skin='exlibris'] {");
-    const darkBlockStart = cssContent.indexOf("html[data-skin='exlibris'].dark {");
-    const fallbackBlockStart = cssContent.indexOf("html[data-skin='exlibris']:not([data-theme-ready]) {");
+    const lightBlockStart = cssContent.indexOf(':root {');
+    const darkBlockStart = cssContent.indexOf('html.dark {');
+    const fallbackBlockStart = cssContent.indexOf('html:not([data-theme-ready]) {');
 
     const lightBlock = cssContent.slice(lightBlockStart, darkBlockStart);
     const darkBlock = cssContent.slice(darkBlockStart, fallbackBlockStart);
@@ -136,8 +133,8 @@ describe('Step 1: Ex Libris Light & Dark CSS Tokens and Order', () => {
   };
 
   it('contains all 41 tokens with correct values in the light mode block', () => {
-    const lightBlockStart = cssContent.indexOf("html[data-skin='exlibris'] {");
-    const darkBlockStart = cssContent.indexOf("html[data-skin='exlibris'].dark {");
+    const lightBlockStart = cssContent.indexOf(':root {');
+    const darkBlockStart = cssContent.indexOf('html.dark {');
     const lightBlock = cssContent.slice(lightBlockStart, darkBlockStart);
 
     expect(Object.keys(expectedLightTokens)).toHaveLength(41);
@@ -147,8 +144,8 @@ describe('Step 1: Ex Libris Light & Dark CSS Tokens and Order', () => {
   });
 
   it('contains all 41 tokens with correct values in the dark mode block', () => {
-    const darkBlockStart = cssContent.indexOf("html[data-skin='exlibris'].dark {");
-    const fallbackBlockStart = cssContent.indexOf("html[data-skin='exlibris']:not([data-theme-ready]) {");
+    const darkBlockStart = cssContent.indexOf('html.dark {');
+    const fallbackBlockStart = cssContent.indexOf('html:not([data-theme-ready]) {');
     const darkBlock = cssContent.slice(darkBlockStart, fallbackBlockStart);
 
     expect(Object.keys(expectedDarkTokens)).toHaveLength(41);
@@ -158,12 +155,19 @@ describe('Step 1: Ex Libris Light & Dark CSS Tokens and Order', () => {
   });
 
   it('contains all 41 tokens with correct dark values in the first-frame fallback block', () => {
-    const fallbackBlockStart = cssContent.indexOf("html[data-skin='exlibris']:not([data-theme-ready]) {");
+    const fallbackBlockStart = cssContent.indexOf('html:not([data-theme-ready]) {');
     const fallbackBlock = cssContent.slice(fallbackBlockStart);
 
     for (const [token, value] of Object.entries(expectedDarkTokens)) {
       expect(fallbackBlock).toContain(`${token}: ${value};`);
     }
+  });
+
+  it('is the only skin: no skin attribute, no reserved palettes', () => {
+    expect(cssContent).not.toContain('data-skin');
+    expect(cssContent).not.toContain('data-palette');
+    expect(cssContent.match(/^\s*:root\s*\{/gm)).toHaveLength(1);
+    expect(cssContent.match(/^\s*html\.dark\s*\{/gm)).toHaveLength(1);
   });
 
   it('maps the new tokens in tailwind.config.js correctly', () => {
