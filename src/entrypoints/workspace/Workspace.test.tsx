@@ -2245,5 +2245,51 @@ describe('Workspace Entrypoint Component', () => {
       });
       spy.mockRestore();
     });
+
+    it('applies serif typography with tracking-[0.02em] to named NavTree items per §4', async () => {
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      // 1. Wordmark "工作区"
+      const wordmark = renderer.root.findByProps({ 'data-testid': 'nav-wordmark-btn' });
+      const workspaceWord = wordmark.findAll((n) => n.children?.includes('工作区'))[0]!;
+      expect(workspaceWord.props.className).toContain('font-serif');
+      expect(workspaceWord.props.className).toContain('tracking-[0.02em]');
+
+      // 2. "项目" heading
+      const projectsSection = renderer.root.findByProps({ 'data-testid': 'nav-projects-section' });
+      const projectsHeading = projectsSection.findAll((n) => n.children?.includes('项目'))[0]!;
+      expect(projectsHeading.props.className).toContain('font-serif');
+      expect(projectsHeading.props.className).toContain('tracking-[0.02em]');
+
+      // 3. "最近" heading
+      const recentHeading = renderer.root.findAll((n) => n.type === 'span' && n.children?.includes('最近'))[0]!;
+      expect(recentHeading.props.className).toContain('font-serif');
+      expect(recentHeading.props.className).toContain('tracking-[0.02em]');
+
+      // 4. Project name
+      const p1Item = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' });
+      const p1NameSpan = p1Item.findAllByType('span')[0]!;
+      expect(p1NameSpan.props.className).toContain('font-serif');
+      expect(p1NameSpan.props.className).toContain('tracking-[0.02em]');
+
+      // 5. Conversation name under project
+      const c1Item = projectsSection.findByProps({ 'data-testid': 'conversation-nav-item-c-1' });
+      const c1NameSpan = c1Item.findAllByType('span')[0]!;
+      expect(c1NameSpan.props.className).toContain('font-serif');
+      expect(c1NameSpan.props.className).toContain('tracking-[0.02em]');
+
+      // 6. "新会话" button
+      const newConvBtn = projectsSection.findByProps({ 'data-testid': 'project-new-conversation-p-1' });
+      expect(newConvBtn.props.className).toContain('font-serif');
+      expect(newConvBtn.props.className).toContain('tracking-[0.02em]');
+
+      // 7. "设置" button
+      const optionsBtn = renderer.root.findByProps({ 'data-testid': 'nav-options-btn' });
+      expect(optionsBtn.props.className).toContain('font-serif');
+      expect(optionsBtn.props.className).toContain('tracking-[0.02em]');
+    });
   });
 });

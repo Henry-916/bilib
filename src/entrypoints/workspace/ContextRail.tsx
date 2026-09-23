@@ -821,14 +821,14 @@ export function ContextRail({
                         onClick={(e) => {
                           e.stopPropagation();
                         }}
-                        className="font-sans text-[13px] leading-[1.45] text-fg-body line-clamp-2 block hover:text-accent transition-colors"
+                        className="font-serif tracking-[0.02em] text-[13px] leading-[1.45] text-fg-body line-clamp-2 block hover:text-accent transition-colors"
                         title={source.title || source.url}
                       >
                         {source.title || source.url}
                       </a>
                     ) : (
                       <span
-                        className="font-sans text-[13px] leading-[1.45] text-fg-body line-clamp-2 block"
+                        className="font-serif tracking-[0.02em] text-[13px] leading-[1.45] text-fg-body line-clamp-2 block"
                         title={source.title || '未知来源'}
                       >
                         {source.title || '未知来源'}

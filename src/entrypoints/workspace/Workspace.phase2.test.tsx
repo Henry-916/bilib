@@ -349,8 +349,11 @@ describe('Phase 2 — Middle Column (Project Overview, Pure Scope Row, Top-Align
     expect(c1Item).toBeDefined();
     expect(c2Item).toBeDefined();
 
-    // Summary reflects first user message
-    expect(c1Item.findAll((n) => typeof n.children?.[0] === 'string' && n.children[0].includes('微服务架构有哪些核心设计原则')).length).toBeGreaterThan(0);
+    // Summary reflects first user message and uses serif typography per §4
+    const summaryNodes = c1Item.findAll((n) => typeof n.children?.[0] === 'string' && n.children[0].includes('微服务架构有哪些核心设计原则'));
+    expect(summaryNodes.length).toBeGreaterThan(0);
+    expect(summaryNodes[0]!.props.className).toContain('font-serif');
+    expect(summaryNodes[0]!.props.className).toContain('tracking-[0.02em]');
 
     // Clicking recent item routes to conversation
     await act(async () => {

@@ -268,7 +268,7 @@ export function WorkspaceSearchResults({
                   className="flex w-full items-center justify-between gap-3 px-3 py-2.5 -mx-3 rounded border-0 bg-transparent text-left transition-colors hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] cursor-pointer disabled:opacity-60 text-inherit"
                 >
                   <span className="min-w-0 flex-1 flex items-center justify-between gap-3">
-                    <span className="truncate font-sans text-[13.5px] text-fg">
+                    <span className="truncate font-serif tracking-[0.02em] text-[13.5px] text-fg">
                       {highlightText(source.title, state.query)}
                     </span>
                     <span data-testid={`ws-source-projects-${source.id}`} className="shrink-0">
@@ -330,7 +330,7 @@ export function WorkspaceSearchResults({
                         data-testid={`ws-knowledge-source-${hit.chunkId}`}
                         disabled={busy}
                         onClick={() => onOpenSource({ id: hit.sourceId, title: hit.sourceTitle })}
-                        className="truncate text-left font-sans text-[12.5px] text-fg-muted hover:text-fg transition-colors border-0 bg-transparent cursor-pointer p-0"
+                        className="truncate text-left font-serif tracking-[0.02em] text-[12.5px] text-fg-muted hover:text-fg transition-colors border-0 bg-transparent cursor-pointer p-0"
                         title="在项目中查看该来源"
                       >
                         {hit.sourceTitle}

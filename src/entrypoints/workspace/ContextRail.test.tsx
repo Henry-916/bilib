@@ -136,6 +136,11 @@ describe('ContextRail Component (Phase 2)', () => {
     expect(src1Item).toBeDefined();
     expect(src2Item).toBeDefined();
 
+    // Source titles in right rail use serif with tracking per §4
+    const src1TitleLink = src1Item.findByProps({ 'data-testid': 'source-url-link' });
+    expect(src1TitleLink.props.className).toContain('font-serif');
+    expect(src1TitleLink.props.className).toContain('tracking-[0.02em]');
+
     // Source rows must NOT contain checkbox controls
     const checkboxesInSrc1 = src1Item.findAll((node) => node.props.type === 'checkbox');
     expect(checkboxesInSrc1).toHaveLength(0);

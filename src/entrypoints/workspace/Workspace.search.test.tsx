@@ -239,6 +239,9 @@ describe('Workspace unified search (P9B)', () => {
     }
     expect(allByTestId(renderer.root, `ws-source-${srcShared.id}`)).toHaveLength(1);
     expect(text(byTestId(renderer.root, `ws-source-projects-${srcShared.id}`))).toBe('项目A项目B');
+    const sourceRow = byTestId(renderer.root, `ws-source-${srcShared.id}`);
+    const sourceTitle = sourceRow.findAll((n) => typeof n.props?.className === 'string' && n.props.className.includes('font-serif') && n.props.className.includes('tracking-[0.02em]'));
+    expect(sourceTitle.length).toBeGreaterThan(0);
   });
 
   it('opens Project and Conversation results after re-reading them, and closes the search', async () => {
@@ -460,6 +463,11 @@ describe('Workspace unified search (P9B)', () => {
     expect(highlights.length).toBeGreaterThan(0);
     expect(highlights[0]!.children).toContain('a.b(');
     expect(highlights[0]!.props.style?.color).toBe('var(--vsub-highlight)');
+
+    // Check knowledge-hit source name button uses serif typography per §4
+    const sourceNameBtn = knowledgeRow.findByProps({ 'data-testid': 'ws-knowledge-source-chunk-regex-1' });
+    expect(sourceNameBtn.props.className).toContain('font-serif');
+    expect(sourceNameBtn.props.className).toContain('tracking-[0.02em]');
   });
 
   it('renders explanatory text for empty sections per §3.9 without hiding the sections', async () => {

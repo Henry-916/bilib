@@ -139,7 +139,7 @@ export function NavTree({
           <span className="font-serif text-[11.5px] tracking-[0.22em] uppercase text-accent">
             Ex Libris
           </span>
-          <span className="font-sans text-xs text-fg-subtle tracking-normal">
+          <span className="font-serif text-xs text-fg-subtle tracking-[0.02em]">
             工作区
           </span>
         </button>
@@ -170,7 +170,7 @@ export function NavTree({
       {/* 2. 项目区 */}
       <section data-testid="nav-projects-section" className="mt-6 flex flex-col min-h-0 max-h-[55%]">
         <div className="flex items-center justify-between px-1.5 shrink-0">
-          <span className="font-sans text-xs text-fg-subtle">项目</span>
+          <span className="font-serif text-xs text-fg-subtle tracking-[0.02em]">项目</span>
           <div className="flex items-center">
             <button
               type="button"
@@ -306,7 +306,7 @@ export function NavTree({
                       onClick={() => onSelectProject(project.id)}
                       className="flex flex-1 min-w-0 items-center justify-between gap-1 text-left bg-transparent border-0 p-0 cursor-pointer text-inherit"
                     >
-                      <span className="font-sans text-[13.5px] truncate flex-1 min-w-0">
+                      <span className="font-serif text-[13.5px] tracking-[0.02em] truncate flex-1 min-w-0">
                         {project.name}
                       </span>
                       <span className="font-mono text-[10px] text-fg-subtle shrink-0">
@@ -345,7 +345,7 @@ export function NavTree({
                                   : 'border border-[var(--vsub-fg-faint)] bg-transparent'
                               }`}
                             />
-                            <span className="font-sans text-[12.5px] truncate flex-1 min-w-0">
+                            <span className="font-serif text-[12.5px] tracking-[0.02em] truncate flex-1 min-w-0">
                               {conv.title || '未命名会话'}
                             </span>
                           </button>
@@ -355,7 +355,7 @@ export function NavTree({
                         type="button"
                         data-testid={`project-new-conversation-${project.id}`}
                         onClick={() => onNewConversationForProject(project)}
-                        className="flex items-center gap-1.5 h-[26px] px-2 pl-[22px] rounded text-left font-sans text-xs text-fg-faint hover:text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] transition-colors cursor-pointer bg-transparent border-0"
+                        className="flex items-center gap-1.5 h-[26px] px-2 pl-[22px] rounded text-left font-serif tracking-[0.02em] text-xs text-fg-faint hover:text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] transition-colors cursor-pointer bg-transparent border-0"
                       >
                         <svg
                           width="10"
@@ -406,7 +406,7 @@ export function NavTree({
 
       {/* 3. 最近区 */}
       <div className="flex items-center justify-between mt-5 px-1.5 shrink-0">
-        <span className="font-sans text-xs text-fg-subtle">最近</span>
+        <span className="font-serif text-xs text-fg-subtle tracking-[0.02em]">最近</span>
         <button
           type="button"
           aria-label="刷新会话列表"
@@ -457,7 +457,7 @@ export function NavTree({
                     : 'text-fg-body hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] hover:text-fg'
                 }`}
               >
-                <span className="font-sans text-[13px] truncate flex-1 min-w-0">
+                <span className="font-serif text-[13px] tracking-[0.02em] truncate flex-1 min-w-0">
                   {conv.title || '未命名会话'}
                 </span>
               </button>
@@ -473,7 +473,7 @@ export function NavTree({
           data-testid="nav-options-btn"
           aria-label="设置"
           onClick={() => void chrome.runtime.openOptionsPage()}
-          className="mt-1 flex items-center gap-2 h-8 px-2 rounded font-sans text-[12.5px] text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0 text-left shrink-0"
+          className="mt-1 flex items-center gap-2 h-8 px-2 rounded font-serif tracking-[0.02em] text-[12.5px] text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0 text-left shrink-0"
         >
           <svg
             width="14"

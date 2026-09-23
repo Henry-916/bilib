@@ -1539,7 +1539,7 @@ export function Workspace() {
                           <span className="block font-serif text-[15px] text-fg truncate">
                             {conv.title || '未命名会话'}
                           </span>
-                          <span className="block font-sans text-[12.5px] text-fg-subtle truncate mt-1">
+                          <span className="block font-serif tracking-[0.02em] text-[12.5px] text-fg-subtle truncate mt-1">
                             {overviewSummaries[conv.id] || '无消息记录'}
                           </span>
                         </div>
