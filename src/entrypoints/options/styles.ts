@@ -1,10 +1,26 @@
 /** Shared Tailwind class strings for the options page controls. */
 export const inputClass =
-  'w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 transition focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100 dark:focus:border-blue-400';
-export const monoInputClass = `${inputClass} font-mono`;
+  'w-full rounded-[4px] border border-input bg-surface px-2.5 py-[7px] text-[13px] text-fg placeholder:text-fg-faint transition focus:outline-none focus:border-[rgb(var(--vsub-accent-rgb)/0.6)] focus:ring-[3px] focus:ring-[rgb(var(--vsub-accent-rgb)/0.12)]';
+
+export const monoInputClass = `${inputClass} font-mono text-[12.5px]`;
+
 export const buttonClass =
-  'rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium transition hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-700 dark:bg-neutral-800 dark:hover:bg-neutral-700';
+  'rounded-[4px] border border-accent-soft bg-transparent px-3 py-[6px] text-[12.5px] text-fg-body hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-40 transition';
+
 export const primaryButtonClass =
-  'rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white shadow-sm transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-40';
-export const panelCardClass =
-  'space-y-6 rounded-xl border border-neutral-200 bg-white p-6 shadow-sm dark:border-neutral-800 dark:bg-neutral-900';
+  'h-8 rounded-[4px] bg-accent px-4 text-[13px] font-medium text-accent-fg hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40 transition';
+
+export const dangerButtonClass =
+  'rounded-[4px] border border-[rgb(var(--vsub-danger-rgb)/0.4)] bg-transparent px-3 py-[6px] text-[12.5px] text-danger hover:bg-[rgb(var(--vsub-danger-rgb)/0.08)] disabled:cursor-not-allowed disabled:opacity-40 transition';
+
+export const dangerLinkClass = 'text-[12.5px] text-danger hover:underline';
+
+export const linkButtonClass = 'text-[12px] text-accent-text hover:underline';
+
+export const cardClass = 'rounded-[6px] border border-subtle p-4 sm:px-[18px]';
+
+/**
+ * @deprecated Replaced by cardClass; preserved during Phase 1 transition so
+ * untouched Options.tsx continues compiling until Phase 2 rewrite.
+ */
+export const panelCardClass = cardClass;
