@@ -1,0 +1,624 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vSub 侧边栏 · 中古藏书票 定稿原型</title>
+<!--
+  设计定稿的可运行原型。三个状态，410px 宽，和真实侧边栏同宽。
+
+  这份文件是 docs/exlibris.md 的附件：颜色、间距、字号以这里的实际取值为准，
+  文档里的表格只是索引。交互（时间锚点的 ×、译文 tab 触发翻译、跟随播放开关、
+  发送键亮起）都是真的，直接在浏览器里打开即可。
+
+  注意：这里用原生 CSS 手写，不引 Tailwind。实装时按 docs/exlibris-tech-plan.md
+  的 token 表映射到 tailwind.css，不要直接抄这份文件的 class 名。
+-->
+<style>
+  :root {
+    --panel: #161514;
+    --surface: #1b1a18;
+    --surface-hover: #1f1d1b;
+    --surface-strong: #252220;
+    --plate: rgba(25, 24, 22, 0.7);
+
+    --border: rgba(196, 154, 108, 0.12);
+    --border-strong: rgba(196, 154, 108, 0.2);
+    --corner: rgba(196, 154, 108, 0.4);
+
+    --accent: #c49a6c;
+    --accent-hover: #ddb98e;
+    --accent-fg: #161514;
+    --accent-soft: rgba(196, 154, 108, 0.08);
+    --accent-soft-hover: rgba(196, 154, 108, 0.12);
+    --accent-text: #d3a978;
+    --accent-label: #a08558;
+
+    --fg: #f0e9df;
+    --fg-body: #d6cec2;
+    --fg-muted: #a29889;
+    --fg-subtle: #8a8073;
+
+    --cue-bg: rgba(196, 154, 108, 0.07);
+    --cue-border: rgba(196, 154, 108, 0.35);
+
+    --serif: 'Newsreader', Georgia, 'Songti SC', 'Source Han Serif SC', 'Noto Serif SC', STSong, SimSun, serif;
+    --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #0b0a0a; color: var(--fg); font-family: var(--sans);
+    display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 28px 16px 48px;
+  }
+  .switcher { display: flex; gap: 6px; padding: 4px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); }
+  .switcher button {
+    border: 0; background: transparent; color: var(--fg-subtle); font-family: var(--serif);
+    font-size: 14px; padding: 6px 16px; border-radius: 999px; cursor: pointer;
+  }
+  .switcher button[aria-selected="true"] { background: var(--accent-soft-hover); color: var(--accent-text); }
+  .stage { display: flex; gap: 24px; flex-wrap: wrap; justify-content: center; }
+
+  .panel {
+    width: 410px; height: 800px; background: var(--panel); display: flex; flex-direction: column;
+    overflow: hidden; border-radius: 10px; box-shadow: 0 24px 70px rgba(0,0,0,.7);
+  }
+  .panel[hidden] { display: none; }
+
+  /* ---- 外壳 ---- */
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 14px 16px 0; flex-shrink: 0; }
+  .wordmark { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .diamond { width: 7px; height: 7px; border: 1px solid var(--accent); transform: rotate(45deg); flex-shrink: 0; }
+  .wordmark span { font-family: var(--serif); font-size: 11.5px; letter-spacing: .22em; text-transform: uppercase; color: var(--accent); }
+  .icons { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+  .icon-btn {
+    width: 30px; height: 30px; display: flex; align-items: center; justify-content: center;
+    border: 0; background: transparent; border-radius: 15px; color: var(--fg-muted); cursor: pointer;
+  }
+  .icon-btn:hover { background: var(--accent-soft); color: var(--fg); }
+  .icon-btn:disabled { color: #5a5249; cursor: not-allowed; }
+  .icon-btn:disabled:hover { background: transparent; }
+
+  .tabs-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 13px 16px 0; flex-shrink: 0; }
+  .tabs { display: flex; gap: 20px; }
+  .tab {
+    border: 0; background: transparent; padding: 0 0 7px; font-family: var(--serif); font-size: 14.5px;
+    color: var(--fg-muted); cursor: pointer; display: flex; align-items: baseline; gap: 6px;
+  }
+  .tab[aria-selected="true"] { color: #eee5d9; box-shadow: inset 0 -1px 0 0 var(--accent); }
+  .tab:disabled { color: #5a5249; cursor: not-allowed; }
+  .tab .count { font-family: var(--mono); font-size: 10px; color: var(--fg-subtle); }
+  .tab[aria-selected="true"] .count { color: #a3937c; }
+  .stamp { font-family: var(--mono); font-size: 9.5px; letter-spacing: .1em; color: var(--fg-subtle); flex-shrink: 0; }
+  .rule { margin: 0 16px; height: 1px; background: var(--border); flex-shrink: 0; }
+  .videoline { padding: 10px 16px 0; font-family: var(--mono); font-size: 10px; color: var(--fg-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0; }
+
+  /* ---- 印记卡 ---- */
+  .plate { position: relative; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--plate); box-shadow: 0 18px 40px rgba(0,0,0,.45); }
+  .plate .c { position: absolute; width: 8px; height: 8px; }
+  .plate .c.tl { top: 6px; left: 6px; border-top: 1px solid var(--corner); border-left: 1px solid var(--corner); }
+  .plate .c.tr { top: 6px; right: 6px; border-top: 1px solid var(--corner); border-right: 1px solid var(--corner); }
+  .plate .c.bl { bottom: 6px; left: 6px; border-bottom: 1px solid var(--corner); border-left: 1px solid var(--corner); }
+  .plate .c.br { bottom: 6px; right: 6px; border-bottom: 1px solid var(--corner); border-right: 1px solid var(--corner); }
+  .plate-label { text-align: center; font-family: var(--serif); font-size: 10px; letter-spacing: .22em; text-transform: uppercase; color: #b8905f; }
+  .plate-quote { margin: 18px 0 0; text-align: center; font-family: var(--serif); font-style: italic; font-size: 18px; line-height: 1.6; color: var(--fg); }
+  .plate-zh { margin: 13px 0 0; text-align: center; font-family: var(--serif); font-size: 13.5px; line-height: 1.75; color: var(--fg-muted); }
+  .plate-divider { margin: 18px auto 0; width: 46px; height: 1px; background: rgba(196,154,108,.3); }
+  .plate-foot { margin-top: 14px; text-align: center; font-family: var(--mono); font-size: 9.5px; letter-spacing: .1em; color: #8c8275; }
+  .plate-jump { margin: 11px auto 0; display: block; border: 0; background: transparent; padding: 2px 6px; color: var(--accent-text); font-family: var(--mono); font-size: 9.5px; letter-spacing: .1em; cursor: pointer; }
+
+  /* ---- 输入坞 ---- */
+  .dock { background: var(--surface); border: 1px solid var(--border-strong); border-radius: 7px; padding: 5px 6px 6px; }
+  .dock textarea {
+    width: 100%; resize: none; border: 0; outline: none; background: transparent; padding: 8px 9px 6px;
+    color: var(--fg); font-family: var(--serif); font-size: 14.5px; line-height: 1.6;
+  }
+  .dock textarea:disabled { color: #5a5249; cursor: not-allowed; }
+  .dock-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 1px; }
+  .dock-left { display: flex; align-items: center; gap: 4px; min-width: 0; }
+  .anchor {
+    display: inline-flex; align-items: center; gap: 4px; height: 23px; background: var(--accent-soft-hover);
+    border-radius: 4px; padding: 0 3px 0 8px; font-family: var(--mono); font-size: 10.5px; color: var(--accent-text);
+    animation: chip-in .16s cubic-bezier(.2,0,0,1) both;
+  }
+  .anchor button { width: 17px; height: 17px; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; border-radius: 3px; color: rgba(211,169,120,.6); cursor: pointer; }
+  .anchor button:hover { color: var(--accent-text); }
+  .anchor-off {
+    height: 23px; display: inline-flex; align-items: center; border: 1px solid rgba(196,154,108,.18);
+    background: transparent; border-radius: 4px; padding: 0 8px; color: var(--fg-muted);
+    font-family: var(--mono); font-size: 10.5px; cursor: pointer; animation: chip-in .16s cubic-bezier(.2,0,0,1) both;
+  }
+  .send { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 4px; cursor: pointer; background: var(--accent-soft-hover); color: var(--fg-muted); transition: background-color .2s, color .2s; }
+  .send.ready { background: var(--accent); color: var(--accent-fg); }
+  .send:disabled { background: var(--accent-soft); color: #5a5249; cursor: not-allowed; }
+  @keyframes chip-in { from { opacity: 0; transform: scale(.94); } to { opacity: 1; transform: none; } }
+
+  /* ---- 对话 ---- */
+  .flow { flex: 1; overflow: hidden; padding: 16px 16px 0; display: flex; flex-direction: column; gap: 18px; }
+  .u-row { display: flex; justify-content: flex-end; }
+  .u-bubble { max-width: 85%; background: var(--surface-hover); border: 1px solid rgba(196,154,108,.18); border-radius: 4px; padding: 10px 14px; font-family: var(--serif); font-size: 14px; line-height: 1.7; color: var(--fg); }
+  .a-label { font-family: var(--serif); font-size: 10px; letter-spacing: .2em; text-transform: uppercase; color: var(--accent-label); }
+  .a-body { font-family: var(--serif); font-size: 14px; line-height: 1.78; color: var(--fg-body); }
+  .a-body p { margin: 0 0 12px; }
+  .a-body p:last-child { margin: 0; }
+  .a-body em { color: #d9b184; font-style: normal; }
+  .cites { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; position: relative; }
+  .cites .also { font-family: var(--serif); font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--fg-subtle); }
+  .cite {
+    height: 22px; display: inline-flex; align-items: center; border: 1px solid rgba(196,154,108,.22);
+    background: var(--accent-soft); border-radius: 3px; padding: 0 8px; color: var(--accent-text);
+    font-family: var(--mono); font-size: 10.5px; cursor: pointer; transition: background-color .18s;
+  }
+  .cite:hover { background: var(--accent-soft-hover); }
+  .tip {
+    position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 9px;
+    background: rgba(28,26,24,.94); backdrop-filter: blur(14px); border: 1px solid rgba(196,154,108,.22);
+    border-radius: 6px; padding: 11px 13px; box-shadow: 0 14px 34px rgba(0,0,0,.55);
+    animation: tip-in .14s cubic-bezier(.2,0,0,1) both;
+  }
+  @keyframes tip-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  .tip .t { font-family: var(--mono); font-size: 9.5px; letter-spacing: .1em; color: #c9a577; }
+  .tip .en { margin-top: 6px; font-family: var(--serif); font-style: italic; font-size: 13.5px; line-height: 1.6; color: #efe6d9; }
+  .tip .zh { margin-top: 5px; font-family: var(--serif); font-size: 12.5px; line-height: 1.65; color: var(--fg-muted); }
+  .thinking { display: flex; align-items: center; gap: 7px; font-family: var(--serif); font-style: italic; font-size: 13px; color: var(--fg-muted); }
+  .thinking i { width: 4px; height: 4px; transform: rotate(45deg); display: inline-block; }
+
+  /* ---- 字幕 ---- */
+  .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 16px 0; flex-shrink: 0; }
+  .switch { display: inline-flex; align-items: center; gap: 7px; border: 0; background: transparent; padding: 0; cursor: pointer; }
+  .switch .track { position: relative; display: inline-block; width: 26px; height: 15px; border-radius: 3px; background: rgba(196,154,108,.14); transition: background-color .2s; }
+  .switch[aria-pressed="true"] .track { background: rgba(196,154,108,.5); }
+  .switch .knob { position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 2px; background: var(--fg-muted); transition: left .2s, background-color .2s; }
+  .switch[aria-pressed="true"] .knob { left: 13px; background: var(--panel); }
+  .switch .label { font-family: var(--serif); font-size: 13px; color: var(--fg-muted); }
+  .switch[aria-pressed="true"] .label { color: var(--fg-body); }
+
+  .views { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+  .view {
+    border: 0; background: transparent; padding: 0 0 4px; font-family: var(--serif); font-size: 13px;
+    color: var(--fg-subtle); cursor: pointer;
+  }
+  .view[aria-selected="true"] { color: #e3d8c8; box-shadow: inset 0 -1px 0 0 rgba(196,154,108,.6); }
+  /* 还没翻译：半透明铜线 = 「按了会先翻译」 */
+  .view.untranslated { color: #8c8275; box-shadow: inset 0 -1px 0 0 rgba(196,154,108,.22); }
+
+  .translating { display: inline-flex; align-items: center; gap: 6px; }
+  .translating .name { font-family: var(--serif); font-size: 13px; color: var(--accent-text); }
+  .translating .pct { font-family: var(--mono); font-size: 10px; color: var(--accent-label); }
+  .translating button { width: 16px; height: 16px; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; border-radius: 3px; color: #8c8275; cursor: pointer; }
+  .progress { padding: 8px 16px 0; flex-shrink: 0; }
+  .progress .bg { height: 2px; background: rgba(196,154,108,.14); overflow: hidden; }
+  .progress .fg { height: 2px; width: 0; background: var(--accent); transition: width .24s linear; }
+
+  .search { padding: 10px 16px 0; flex-shrink: 0; }
+  .search .box { display: flex; align-items: center; gap: 8px; border: 1px solid rgba(196,154,108,.18); border-radius: 4px; padding: 6px 10px; background: var(--surface); }
+  .search .box:focus-within { border-color: rgba(196,154,108,.4); }
+  .search .glyph { font-family: var(--mono); color: var(--accent-label); font-size: 11px; flex-shrink: 0; }
+  .search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--fg); font-family: var(--serif); font-size: 13.5px; }
+
+  .cues { flex: 1; overflow-y: auto; padding: 10px 14px 0; display: flex; flex-direction: column; gap: 5px; }
+  .cue {
+    width: 100%; display: flex; align-items: flex-start; gap: 10px; text-align: left;
+    border: 1px solid transparent; border-radius: 4px; padding: 9px 11px; cursor: pointer;
+    background: transparent; transition: background-color .15s, border-color .15s;
+  }
+  .cue:hover { background: rgba(196,154,108,.04); }
+  .cue.active { background: var(--cue-bg); border-color: var(--cue-border); }
+  .cue .ts { flex-shrink: 0; width: 52px; padding-top: 2px; font-family: var(--mono); font-size: 9.5px; color: #6e655a; }
+  .cue.active .ts { color: var(--accent-text); }
+  .cue .lines { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .cue .en { font-family: var(--serif); font-size: 14px; line-height: 1.6; color: #cdc4b8; }
+  .cue.active .en { color: var(--fg); }
+  .cue .zh { font-family: var(--serif); font-size: 13px; line-height: 1.65; color: #8f8578; animation: row-in .2s ease both; }
+  .cue.active .zh { color: #b5a893; }
+  @keyframes row-in { from { opacity: 0; } to { opacity: 1; } }
+
+  .foot { padding: 8px 16px 14px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .foot .note { font-family: var(--serif); font-size: 10px; letter-spacing: .2em; text-transform: uppercase; color: #6e655a; }
+  .foot button { border: 1px solid rgba(196,154,108,.18); background: transparent; border-radius: 4px; padding: 5px 13px; color: var(--fg-muted); font-family: var(--serif); font-size: 12.5px; cursor: pointer; }
+
+  /* ---- 待命（无视频）---- */
+  .idle { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 0 22px; }
+  .idle .kicker { font-family: var(--mono); font-size: 9.5px; letter-spacing: .18em; text-transform: uppercase; color: var(--fg-subtle); }
+  .idle h2 { margin: 13px 0 0; font-family: var(--serif); font-weight: 400; font-size: 20px; line-height: 1.55; color: var(--fg); }
+  .idle p { margin: 10px 0 0; font-family: var(--serif); font-size: 14px; line-height: 1.8; color: var(--fg-muted); }
+  .idle .actions { margin-top: 22px; display: flex; gap: 8px; }
+  .idle .actions button { border: 1px solid rgba(196,154,108,.22); background: var(--accent-soft); border-radius: 4px; padding: 8px 16px; color: #e3dbd0; font-family: var(--serif); font-size: 13.5px; cursor: pointer; }
+  .idle .actions button.ghost { border-color: var(--border); background: transparent; color: var(--fg-muted); }
+
+  .suggest { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .suggest button { border: 1px solid rgba(196,154,108,.16); background: var(--surface); border-radius: 6px; padding: 10px 0; color: var(--fg-body); font-family: var(--serif); font-size: 13.5px; cursor: pointer; transition: border-color .2s; }
+  .suggest button:hover { border-color: rgba(196,154,108,.4); }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+</style>
+</head>
+<body>
+
+<div class="switcher" role="tablist">
+  <button role="tab" aria-selected="true" data-show="idle">待命态</button>
+  <button role="tab" aria-selected="false" data-show="chat">对话态</button>
+  <button role="tab" aria-selected="false" data-show="transcript">字幕态</button>
+  <button role="tab" aria-selected="false" data-show="novideo">无视频</button>
+</div>
+
+<div class="stage">
+
+<!-- ===================== 待命态 ===================== -->
+<section class="panel" id="p-idle">
+  <div class="bar">
+    <div class="wordmark"><span class="diamond" aria-hidden="true"></span><span>Ex Libris</span></div>
+    <div class="icons">
+      <button class="icon-btn" aria-label="新对话" title="新对话"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button class="icon-btn" aria-label="更多" title="历史会话 · 加入项目 · 设置"><svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor"><circle cx="3" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="13" cy="8" r="1.3"/></svg></button>
+    </div>
+  </div>
+  <div class="tabs-row">
+    <div class="tabs">
+      <button class="tab" aria-selected="true">对话</button>
+      <button class="tab" aria-selected="false">字幕 <span class="count">248</span></button>
+    </div>
+    <span class="stamp">01:19:04 · STAMPED</span>
+  </div>
+  <div class="rule"></div>
+  <div class="videoline">Karpathy // Deep Dive into LLMs · 3:31:24</div>
+
+  <div style="flex:1; display:flex; flex-direction:column; justify-content:center; padding:0 16px;">
+    <div class="plate" style="padding:24px 20px;">
+      <span class="c tl"></span><span class="c tr"></span><span class="c bl"></span><span class="c br"></span>
+      <div class="plate-label">Quote of the Passage</div>
+      <blockquote lang="en" class="plate-quote">“Pre-training builds an internet document simulator; post-training gives it a personality.”</blockquote>
+      <p class="plate-zh">预训练造出的是互联网文档的模拟器，后训练才给了它一副人格。</p>
+      <div class="plate-divider"></div>
+      <div class="plate-foot">ANDREJ KARPATHY · 01:19:04</div>
+    </div>
+  </div>
+
+  <div style="padding:0 16px 16px; display:flex; flex-direction:column; gap:10px;">
+    <div class="suggest">
+      <button>剖析这个比方</button>
+      <button>提炼全片要点</button>
+    </div>
+    <div class="dock">
+      <label class="sr" for="i1">提问</label>
+      <textarea id="i1" rows="2" placeholder="就此印记展开探讨…"></textarea>
+      <div class="dock-row">
+        <div class="dock-left">
+          <button class="icon-btn" aria-label="截图提问" title="截取当前画面"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
+          <span class="anchor-host"></span>
+        </div>
+        <button class="send" aria-label="发送"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 5l7 7-7 7M21 12H3"/></svg></button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================== 对话态 ===================== -->
+<section class="panel" id="p-chat" hidden>
+  <div class="bar">
+    <div class="wordmark"><span class="diamond" aria-hidden="true"></span><span>Ex Libris</span></div>
+    <div class="icons">
+      <button class="icon-btn" aria-label="新对话" title="新对话"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button class="icon-btn" aria-label="更多" title="历史会话 · 加入项目 · 设置"><svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor"><circle cx="3" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="13" cy="8" r="1.3"/></svg></button>
+    </div>
+  </div>
+  <div class="tabs-row">
+    <div class="tabs">
+      <button class="tab" aria-selected="true">对话</button>
+      <button class="tab" aria-selected="false">字幕 <span class="count">248</span></button>
+    </div>
+    <span class="stamp">01:19:04 · STAMPED</span>
+  </div>
+  <div class="rule"></div>
+  <div class="videoline">Karpathy // Deep Dive into LLMs · 3:31:24</div>
+
+  <div class="flow">
+    <div class="u-row"><div class="u-bubble">预训练和后训练到底差异在哪？</div></div>
+
+    <div style="display:flex; flex-direction:column; gap:13px;">
+      <div class="a-label">Annotation · 41 Cues Read</div>
+      <div class="a-body">
+        <p>两个阶段的目标之间有一道分水岭。</p>
+        <p>预训练产出的只是一个「文档模拟器」；后训练（SFT 与强化学习）才<em>给它换上了一副人格</em>，把它塑造成一个懂得回答指令的对话者。</p>
+      </div>
+
+      <div class="plate" style="padding:16px 15px 14px;">
+        <span class="c tl"></span><span class="c tr"></span><span class="c bl"></span><span class="c br"></span>
+        <div class="plate-label" style="font-size:9.5px;">Cited Passage</div>
+        <blockquote lang="en" class="plate-quote" style="margin-top:11px; font-size:15px;">“Post-training is where it takes on a personality.”</blockquote>
+        <p class="plate-zh" style="margin-top:8px; font-size:12.5px;">后训练才是它长出人格的地方。</p>
+        <div class="plate-divider" style="margin-top:12px; width:36px;"></div>
+        <button class="plate-jump">✦ 01:26:41 — 跳到这里</button>
+      </div>
+
+      <div class="cites" id="cites">
+        <span class="also">Also</span>
+        <button class="cite" data-t="1:19:04"
+          data-en="“Pre-training builds an internet document simulator.”"
+          data-zh="预训练造出的是一个互联网文档的模拟器。">✦ 1:19:04</button>
+        <button class="cite" data-t="1:31:55"
+          data-en="“Far less data here, but it shapes everything you feel.”"
+          data-zh="这一步的数据少得多，却决定了你感觉到的一切。">✦ 1:31:55</button>
+      </div>
+    </div>
+
+    <div class="u-row"><div class="u-bubble">那 RLHF 是在哪一步？</div></div>
+
+    <div class="thinking">
+      <i style="background:#a08558"></i><i style="background:#6f6558"></i><i style="background:#4a4239"></i>
+      <span style="margin-left:2px;">正在翻检字幕…</span>
+    </div>
+  </div>
+
+  <div style="padding:12px 16px 16px;">
+    <div class="dock">
+      <label class="sr" for="i2">提问</label>
+      <textarea id="i2" rows="1" placeholder="就此印记继续探讨…"></textarea>
+      <div class="dock-row">
+        <div class="dock-left">
+          <button class="icon-btn" aria-label="截图提问" title="截取当前画面"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
+          <span class="anchor-host"></span>
+        </div>
+        <button class="send" aria-label="发送"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 5l7 7-7 7M21 12H3"/></svg></button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================== 字幕态 ===================== -->
+<section class="panel" id="p-transcript" hidden>
+  <div class="bar">
+    <div class="wordmark"><span class="diamond" aria-hidden="true"></span><span>Ex Libris</span></div>
+    <div class="icons">
+      <button class="icon-btn" aria-label="新对话" title="新对话"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button class="icon-btn" aria-label="更多" title="导出 · 字幕字号 · 历史会话 · 设置"><svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor"><circle cx="3" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="13" cy="8" r="1.3"/></svg></button>
+    </div>
+  </div>
+  <div class="tabs-row">
+    <div class="tabs">
+      <button class="tab" aria-selected="false">对话</button>
+      <button class="tab" aria-selected="true">字幕 <span class="count">248</span></button>
+    </div>
+    <span class="stamp">01:19:04 · STAMPED</span>
+  </div>
+  <div class="rule"></div>
+
+  <div class="toolbar">
+    <button class="switch" id="follow" aria-pressed="true">
+      <span class="track"><span class="knob"></span></span>
+      <span class="label">跟随播放</span>
+    </button>
+    <div class="views" id="views">
+      <button class="view" data-view="original" aria-selected="true">原文</button>
+      <button class="view untranslated" data-view="translated" aria-selected="false" title="还没翻译 —— 点一下会先用当前模型翻译全部 248 条">译文</button>
+      <button class="view untranslated" data-view="both" aria-selected="false" title="还没翻译 —— 点一下会先用当前模型翻译全部 248 条">双语</button>
+      <span class="translating" id="translating" hidden>
+        <span class="name"></span><span class="pct"></span>
+        <button aria-label="取消翻译" title="取消翻译"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg></button>
+      </span>
+    </div>
+  </div>
+
+  <div class="progress" id="progress" hidden><div class="bg"><div class="fg"></div></div></div>
+
+  <div class="search">
+    <div class="box">
+      <span class="glyph" aria-hidden="true">✦</span>
+      <label class="sr" for="q">在字幕中搜索</label>
+      <input id="q" type="search" placeholder="在 248 条字幕里找一句…">
+    </div>
+  </div>
+
+  <div class="cues" id="cues"></div>
+
+  <div class="foot">
+    <span class="note" id="footnote">Source · English</span>
+    <button>导出</button>
+  </div>
+</section>
+
+<!-- ===================== 无视频 ===================== -->
+<section class="panel" id="p-novideo" hidden>
+  <div class="bar">
+    <div class="wordmark"><span class="diamond" aria-hidden="true"></span><span>Ex Libris</span></div>
+    <div class="icons">
+      <button class="icon-btn" aria-label="新对话" title="新对话"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button class="icon-btn" aria-label="更多" title="历史会话 · 设置"><svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor"><circle cx="3" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="13" cy="8" r="1.3"/></svg></button>
+    </div>
+  </div>
+  <div class="tabs-row">
+    <div class="tabs">
+      <button class="tab" aria-selected="true">对话</button>
+      <button class="tab" disabled title="没有字幕可看">字幕</button>
+    </div>
+  </div>
+  <div class="rule"></div>
+
+  <div class="idle">
+    <div class="kicker">Awaiting a Folio</div>
+    <h2>这一页还没有视频。</h2>
+    <p>在这个标签页打开 YouTube 或哔哩哔哩的视频，我会自动翻到那一页；也可以先去工作区，翻已经读过的。</p>
+    <div class="actions">
+      <button>打开工作区</button>
+      <button class="ghost">支持的站点</button>
+    </div>
+  </div>
+
+  <div style="padding:0 16px 16px;">
+    <div class="dock">
+      <label class="sr" for="i4">提问</label>
+      <textarea id="i4" rows="2" disabled placeholder="先打开一个视频，再回来问我"></textarea>
+      <div class="dock-row">
+        <button class="icon-btn" aria-label="截图提问" disabled title="当前标签页没有视频"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
+        <button class="send" aria-label="发送" disabled><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 5l7 7-7 7M21 12H3"/></svg></button>
+      </div>
+    </div>
+  </div>
+</section>
+
+</div>
+
+<script>
+/* ---------- 面板切换 ---------- */
+const panels = { idle: 'p-idle', chat: 'p-chat', transcript: 'p-transcript', novideo: 'p-novideo' };
+document.querySelectorAll('.switcher button').forEach((b) => {
+  b.addEventListener('click', () => {
+    document.querySelectorAll('.switcher button').forEach((o) => o.setAttribute('aria-selected', String(o === b)));
+    Object.entries(panels).forEach(([k, id]) => { document.getElementById(id).hidden = k !== b.dataset.show; });
+  });
+});
+
+/* ---------- 时间锚点：× 摘掉 = 问整片，＋ 挂回 = 问这一段 ---------- */
+const ANCHOR = '1:19:04';
+document.querySelectorAll('.anchor-host').forEach((host) => {
+  let on = true;
+  const dock = host.closest('.dock');
+  const ta = dock.querySelector('textarea');
+  const render = () => {
+    host.innerHTML = '';
+    if (on) {
+      const s = document.createElement('span');
+      s.className = 'anchor';
+      s.innerHTML = '✦ ' + ANCHOR +
+        '<button aria-label="移除时间点，改为提问整片" title="移除时间点，改为提问整片">' +
+        '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg></button>';
+      s.querySelector('button').addEventListener('click', () => { on = false; render(); });
+      host.appendChild(s);
+    } else {
+      const b = document.createElement('button');
+      b.className = 'anchor-off';
+      b.title = '把当前播放时间点带上';
+      b.textContent = '＋ ' + ANCHOR;
+      b.addEventListener('click', () => { on = true; render(); });
+      host.appendChild(b);
+    }
+    ta.placeholder = on
+      ? (ta.rows > 1 ? '就此印记展开探讨…' : '就此印记继续探讨…')
+      : (ta.rows > 1 ? '就整片展开探讨…' : '就整片继续探讨…');
+  };
+  render();
+});
+
+/* ---------- 发送键：有输入才亮 ---------- */
+document.querySelectorAll('.dock').forEach((dock) => {
+  const ta = dock.querySelector('textarea');
+  const send = dock.querySelector('.send');
+  if (!ta || !send || ta.disabled) return;
+  ta.addEventListener('input', () => send.classList.toggle('ready', ta.value.trim().length > 0));
+});
+
+/* ---------- 引用悬停出原句 ---------- */
+const cites = document.getElementById('cites');
+if (cites) {
+  let tip = null;
+  const hide = () => { if (tip) { tip.remove(); tip = null; } };
+  cites.querySelectorAll('.cite').forEach((c) => {
+    const show = () => {
+      hide();
+      tip = document.createElement('div');
+      tip.className = 'tip';
+      tip.innerHTML = '<div class="t">' + c.dataset.t + '</div>' +
+        '<div class="en" lang="en">' + c.dataset.en + '</div>' +
+        '<div class="zh">' + c.dataset.zh + '</div>';
+      cites.appendChild(tip);
+    };
+    c.addEventListener('mouseenter', show);
+    c.addEventListener('focus', show);
+    c.addEventListener('mouseleave', hide);
+    c.addEventListener('blur', hide);
+  });
+}
+
+/* ---------- 字幕：跟随播放 ---------- */
+const follow = document.getElementById('follow');
+if (follow) {
+  follow.addEventListener('click', () => {
+    follow.setAttribute('aria-pressed', follow.getAttribute('aria-pressed') === 'true' ? 'false' : 'true');
+  });
+}
+
+/* ---------- 字幕：译文 / 双语 tab 即翻译入口 ---------- */
+const CUES = [
+  { t: '1:17:52', en: 'Let me now talk about what happens after pre-training.', zh: '现在来说说预训练之后发生了什么。' },
+  { t: '1:18:26', en: 'The base model is not yet an assistant.', zh: '基座模型还不是一个助手。' },
+  { t: '1:19:04', en: 'Pre-training builds an internet document simulator.', zh: '预训练造出的是一个互联网文档的模拟器。', active: true },
+  { t: '1:20:15', en: 'It knows an enormous amount, but not what it should be.', zh: '它知道得极多，却不知道自己该是什么。' },
+  { t: '1:21:40', en: 'So we collect conversations written by human labelers.', zh: '于是我们收集由人类标注员写的对话。' },
+  { t: '1:23:02', en: 'And we fine-tune the base model on those conversations.', zh: '然后用这些对话去微调基座模型。' },
+  { t: '1:26:41', en: 'Post-training is where it takes on a personality.', zh: '后训练才是它长出人格的地方。' },
+];
+const TOTAL = 248;
+let view = 'original', translated = false, translating = false, pending = null, done = 0, timer = null;
+
+const viewsEl = document.getElementById('views');
+const cuesEl = document.getElementById('cues');
+const progEl = document.getElementById('progress');
+const transEl = document.getElementById('translating');
+const footEl = document.getElementById('footnote');
+
+function renderCues() {
+  if (!cuesEl) return;
+  const showEn = view === 'original' || view === 'both';
+  const showZh = (view === 'translated' || view === 'both') && translated;
+  cuesEl.innerHTML = '';
+  CUES.forEach((c) => {
+    const b = document.createElement('button');
+    b.className = 'cue' + (c.active ? ' active' : '');
+    let lines = '';
+    if (showEn) lines += '<span class="en" lang="en">' + c.en + '</span>';
+    if (showZh) lines += '<span class="zh">' + c.zh + '</span>';
+    b.innerHTML = '<span class="ts">' + (c.active ? '✦ ' : '') + c.t + '</span><span class="lines">' + lines + '</span>';
+    cuesEl.appendChild(b);
+  });
+}
+
+function renderViews() {
+  if (!viewsEl) return;
+  viewsEl.querySelectorAll('.view').forEach((v) => {
+    const isPending = translating;
+    v.hidden = isPending && v.dataset.view !== 'original';
+    v.setAttribute('aria-selected', String(v.dataset.view === view));
+    v.classList.toggle('untranslated', v.dataset.view !== 'original' && !translated && v.dataset.view !== view);
+  });
+  transEl.hidden = !translating;
+  progEl.hidden = !translating;
+  if (translating) {
+    transEl.querySelector('.name').textContent = pending === 'both' ? '双语' : '译文';
+    transEl.querySelector('.pct').textContent = done + '/' + TOTAL;
+    progEl.querySelector('.fg').style.width = Math.round((done / TOTAL) * 100) + '%';
+  }
+  footEl.textContent = translating ? 'Rendering…'
+    : view === 'original' ? 'Source · English'
+    : view === 'translated' ? 'Rendered · 中文' : 'Bilingual Plate';
+}
+
+function step() {
+  timer = setTimeout(() => {
+    done += 34;
+    if (done >= TOTAL) {
+      done = TOTAL; translating = false; translated = true; view = pending; pending = null;
+      renderViews(); renderCues();
+    } else { renderViews(); step(); }
+  }, 240);
+}
+
+if (viewsEl) {
+  viewsEl.querySelectorAll('.view').forEach((v) => {
+    v.addEventListener('click', () => {
+      const want = v.dataset.view;
+      if (want === 'original') { view = 'original'; renderViews(); renderCues(); return; }
+      if (translated) { view = want; renderViews(); renderCues(); return; }
+      if (translating) return;
+      translating = true; pending = want; done = 0;
+      renderViews(); step();
+    });
+  });
+  transEl.querySelector('button').addEventListener('click', () => {
+    clearTimeout(timer); translating = false; pending = null; done = 0;
+    renderViews();
+  });
+  renderViews(); renderCues();
+}
+</script>
+</body>
+</html>
