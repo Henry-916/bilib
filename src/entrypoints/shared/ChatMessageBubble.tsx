@@ -193,7 +193,7 @@ export function ChatMessageBubble({
       {annotationCueCount !== null ? (
         <div
           data-testid="assistant-annotation-count"
-          className="font-serif text-[10px] uppercase tracking-[0.2em] text-[#a08558]"
+          className="font-serif text-[10px] uppercase tracking-[0.2em] text-accent-label"
         >
           ANNOTATION · {annotationCueCount} CUES READ
         </div>
@@ -492,7 +492,7 @@ function FootnotePill({
         aria-label={reference.title || stampLabel}
         aria-describedby={showTip && hasTip ? tipId : undefined}
         data-testid="reference-time-chip"
-        className="inline-flex h-[22px] cursor-pointer items-center rounded-[3px] border border-[rgba(196,154,108,0.22)] bg-accent-soft px-2 font-mono text-[10.5px] font-medium leading-none text-accent-text transition-colors hover:bg-accent-soft-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+        className="inline-flex h-[22px] cursor-pointer items-center rounded-[3px] border border-[rgb(var(--vsub-accent-rgb)/0.22)] bg-accent-soft px-2 font-mono text-[10.5px] font-medium leading-none text-accent-text transition-colors hover:bg-accent-soft-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
       >
         {stampLabel}
       </button>
@@ -529,12 +529,12 @@ function FootnotePill({
           id={tipId}
           role="tooltip"
           data-testid="cite-hover-card"
-          className="tip-in pointer-events-none absolute bottom-full left-0 z-50 mb-[9px] min-w-[200px] max-w-[280px] rounded-[6px] border border-[rgba(196,154,108,0.22)] bg-[rgba(28,26,24,0.94)] p-[11px_13px] shadow-[0_14px_34px_rgba(0,0,0,0.55)] backdrop-blur-[14px]"
+          className="tip-in pointer-events-none absolute bottom-full left-0 z-50 mb-[9px] min-w-[200px] max-w-[280px] rounded-[6px] border border-[rgb(var(--vsub-accent-rgb)/0.22)] bg-popover p-[11px_13px] shadow-pop backdrop-blur-[14px]"
         >
-          <div className="font-mono text-[9.5px] tracking-[0.1em] text-[#c9a577]">
+          <div className="font-mono text-[9.5px] tracking-[0.1em] text-accent-text">
             {timeRange}
           </div>
-          <div lang="en" className="mt-1.5 font-serif text-[13.5px] italic leading-[1.6] text-[#efe6d9]">
+          <div lang="en" className="mt-1.5 font-serif text-[13.5px] italic leading-[1.6] text-fg-strong">
             “{sourceQuote.en}”
           </div>
           {sourceQuote.zh ? (

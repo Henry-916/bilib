@@ -53,7 +53,7 @@ export function ProjectImportJobPanel({
     <div
       data-testid="project-import-job-panel"
       data-status={job.status}
-      className="space-y-2 rounded bg-[rgba(196,154,108,0.06)] p-3"
+      className="space-y-2 rounded bg-[rgb(var(--vsub-accent-rgb)/0.06)] p-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-semibold text-fg-body font-sans">
@@ -61,7 +61,7 @@ export function ProjectImportJobPanel({
           <span>字幕与知识导入任务</span>
           <span
             data-testid="project-import-job-status"
-            className="rounded-full bg-surface px-2 py-0.5 text-[10px] font-medium text-fg-muted ring-1 ring-[rgba(196,154,108,0.2)]"
+            className="rounded-full bg-surface px-2 py-0.5 text-[10px] font-medium text-fg-muted ring-1 ring-[rgb(var(--vsub-accent-rgb)/0.2)]"
           >
             {job.cancelRequested && active ? '正在取消' : JOB_STATUS_LABEL[job.status]}
           </span>
@@ -95,7 +95,7 @@ export function ProjectImportJobPanel({
         </div>
       </div>
 
-      <div className="h-[2px] overflow-hidden bg-[rgba(196,154,108,0.14)] w-full">
+      <div className="h-[2px] overflow-hidden bg-[rgb(var(--vsub-accent-rgb)/0.14)] w-full">
         <div className="h-full bg-accent transition-all duration-300" style={{ width: `${percent}%` }} />
       </div>
 

@@ -75,7 +75,7 @@ export function WorkspaceConversationChat({
           {chat.restorationError ? (
             <div
               role="alert"
-              className="flex items-center justify-between gap-3 rounded bg-[rgba(207,132,114,0.08)] p-3 text-xs text-danger"
+              className="flex items-center justify-between gap-3 rounded bg-[rgb(var(--vsub-danger-rgb)/0.08)] p-3 text-xs text-danger"
               data-testid="chat-restoration-error"
             >
               <div className="flex min-w-0 items-center gap-2">
@@ -87,7 +87,7 @@ export function WorkspaceConversationChat({
                   type="button"
                   data-testid="chat-reload-btn"
                   onClick={() => chat.reload?.()}
-                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[rgba(207,132,114,0.4)] bg-[rgba(207,132,114,0.1)] px-2.5 py-1 text-xs font-medium text-danger transition hover:bg-[rgba(207,132,114,0.2)] cursor-pointer"
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[rgb(var(--vsub-danger-rgb)/0.4)] bg-[rgb(var(--vsub-danger-rgb)/0.1)] px-2.5 py-1 text-xs font-medium text-danger transition hover:bg-[rgb(var(--vsub-danger-rgb)/0.2)] cursor-pointer"
                   aria-label="重试加载历史"
                   title="重新加载会话历史"
                 >
@@ -128,7 +128,7 @@ export function WorkspaceConversationChat({
           {chat.error && !chat.restorationError && (
             <div
               role="alert"
-              className="flex items-start gap-1.5 rounded bg-[rgba(207,132,114,0.08)] p-2.5 text-xs text-danger"
+              className="flex items-start gap-1.5 rounded bg-[rgb(var(--vsub-danger-rgb)/0.08)] p-2.5 text-xs text-danger"
               data-testid="chat-error-alert"
             >
               <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
@@ -143,7 +143,7 @@ export function WorkspaceConversationChat({
       {/* Input Area (Composer Dock) */}
       <div className="px-10 pb-6 pt-3 shrink-0">
         <div className="max-w-[760px] mx-auto w-full">
-          <div className="bg-surface border border-[rgba(196,154,108,0.2)] rounded-[7px] p-[5px_6px_6px_6px]">
+          <div className="bg-surface border border-input rounded-[7px] p-[5px_6px_6px_6px]">
             <label htmlFor="workspace-chat-textarea" className="sr-only">
               提问
             </label>
@@ -173,11 +173,11 @@ export function WorkspaceConversationChat({
                     type="button"
                     data-testid="chat-stop-btn"
                     onClick={chat.abort}
-                    className="w-[30px] h-[30px] shrink-0 flex items-center justify-center rounded border-0 bg-accent text-[#161514] hover:bg-accent-hover transition-colors cursor-pointer"
+                    className="w-[30px] h-[30px] shrink-0 flex items-center justify-center rounded border-0 bg-accent text-accent-fg hover:bg-accent-hover transition-colors cursor-pointer"
                     title="停止生成"
                     aria-label="停止"
                   >
-                    <span className="h-2 w-2 rounded-xs bg-[#161514]" />
+                    <span className="h-2 w-2 rounded-xs bg-accent-fg" />
                   </button>
                 ) : (
                   <button
@@ -187,8 +187,8 @@ export function WorkspaceConversationChat({
                     onClick={handleSend}
                     className={`w-[30px] h-[30px] shrink-0 flex items-center justify-center rounded border-0 cursor-pointer transition-colors ${
                       draft.trim() && !isSendDisabled
-                        ? 'bg-accent text-[#161514] hover:bg-accent-hover'
-                        : 'bg-[rgba(196,154,108,0.1)] text-[#948a7e] disabled:cursor-not-allowed disabled:opacity-50'
+                        ? 'bg-accent text-accent-fg hover:bg-accent-hover'
+                        : 'bg-[rgb(var(--vsub-accent-rgb)/0.1)] text-fg-muted disabled:cursor-not-allowed disabled:opacity-50'
                     }`}
                     title="发送（Enter）· 换行（Shift+Enter）"
                     aria-label="发送"

@@ -43,7 +43,7 @@ export function HitScaleRail({
       {/* Track */}
       <span
         aria-hidden="true"
-        className="absolute top-0 bottom-0 right-2 w-2 rounded-[4px] bg-[rgba(196,154,108,0.07)] pointer-events-none"
+        className="absolute top-0 bottom-0 right-2 w-2 rounded-[4px] bg-[rgb(var(--vsub-accent-rgb)/0.07)] pointer-events-none"
       />
 
       {/* Markers */}
@@ -64,7 +64,7 @@ export function HitScaleRail({
 
         const on = i === activeHitIndex;
         const hov = hoverIndex === i;
-        const fill = on || hov ? '#c49a6c' : 'rgba(196,154,108,0.4)';
+        const fill = on || hov ? 'var(--vsub-accent)' : 'rgb(var(--vsub-accent-rgb) / 0.4)';
 
         const ease = 'cubic-bezier(.34,1.56,.64,1)';
         const markerStyle: React.CSSProperties = {
@@ -115,11 +115,11 @@ export function HitScaleRail({
             whiteSpace: 'nowrap',
             padding: '3px 8px',
             borderRadius: '3px',
-            background: 'rgba(28,26,24,0.96)',
-            border: '1px solid rgba(196,154,108,0.22)',
+            background: 'var(--vsub-popover)',
+            border: '1px solid rgb(var(--vsub-accent-rgb) / 0.22)',
             fontSize: '10px',
-            color: '#d3a978',
-            boxShadow: '0 8px 20px rgba(0,0,0,0.5)',
+            color: 'var(--vsub-accent-text)',
+            boxShadow: 'var(--vsub-shadow-pop)',
             pointerEvents: 'none',
             zIndex: 10,
           }}

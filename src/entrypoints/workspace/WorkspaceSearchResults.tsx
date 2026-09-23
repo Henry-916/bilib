@@ -36,8 +36,8 @@ export function highlightText(text: string, query: string): React.ReactNode {
             key={index}
             data-testid="search-highlight"
             style={{
-              color: '#e8c79c',
-              boxShadow: 'inset 0 -1px 0 0 rgba(196,154,108,0.6)',
+              color: 'var(--vsub-highlight)',
+              boxShadow: 'inset 0 -1px 0 0 rgb(var(--vsub-accent-rgb) / 0.6)',
             }}
           >
             {part}
@@ -67,12 +67,12 @@ function Section({
   return (
     <section data-testid={testId} className="mt-7">
       <div className="flex items-baseline gap-2">
-        <h3 className="font-sans text-[13px] font-semibold text-[#d6cec2] m-0">{title}</h3>
-        <span className="font-mono text-[10px] text-[#8a8073]">{count}</span>
+        <h3 className="font-sans text-[13px] font-semibold text-fg-body m-0">{title}</h3>
+        <span className="font-mono text-[10px] text-fg-subtle">{count}</span>
       </div>
       {count === 0 ? (
         <div className="mt-2 flex flex-col gap-0.5">
-          <div className="font-sans py-1.5 text-[12.5px] text-[#6e655a]">{emptyText}</div>
+          <div className="font-sans py-1.5 text-[12.5px] text-fg-faint">{emptyText}</div>
         </div>
       ) : (
         <ul className="mt-2 flex flex-col gap-0.5 list-none p-0 m-0">{children}</ul>
@@ -88,7 +88,7 @@ function ProjectChips({ projects }: { projects: WorkspaceSearchProjectRef[] }) {
       {projects.map((project) => (
         <span
           key={project.id}
-          className="inline-flex items-center h-[19px] px-1.5 rounded-[3px] bg-[rgba(196,154,108,0.08)] text-[#d3a978] font-sans text-[11px]"
+          className="inline-flex items-center h-[19px] px-1.5 rounded-[3px] bg-[rgb(var(--vsub-accent-rgb)/0.08)] text-accent-text font-sans text-[11px]"
         >
           {project.name}
         </span>
@@ -132,14 +132,14 @@ export function WorkspaceSearchResults({
       {/* Search Header */}
       <div className="flex items-end justify-between gap-4">
         <div>
-          <span className="font-serif text-[10px] tracking-[0.22em] uppercase text-[#a08558]">Search</span>
-          <h2 className="font-serif font-normal text-[24px] text-[#f0e9df] m-0 mt-2.5">
+          <span className="font-serif text-[10px] tracking-[0.22em] uppercase text-accent-label">Search</span>
+          <h2 className="font-serif font-normal text-[24px] text-fg m-0 mt-2.5">
             {`搜索「${state.query}」`}
           </h2>
         </div>
         <div className="flex items-center gap-3">
           {state.status === 'results' && results && (
-            <span data-testid="workspace-search-total" className="font-mono text-[10px] text-[#8a8073]">
+            <span data-testid="workspace-search-total" className="font-mono text-[10px] text-fg-subtle">
               {totalCount} 条结果
             </span>
           )}
@@ -147,7 +147,7 @@ export function WorkspaceSearchResults({
             type="button"
             data-testid="workspace-search-close"
             onClick={onClose}
-            className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded border-0 bg-transparent text-[#a29889] hover:text-[#f0e9df] font-sans text-[12.5px] cursor-pointer hover:bg-[rgba(196,154,108,0.08)] transition-colors"
+            className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded border-0 bg-transparent text-fg-muted hover:text-fg font-sans text-[12.5px] cursor-pointer hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] transition-colors"
             title="关闭搜索"
           >
             <XIcon className="h-3 w-3" />
@@ -160,7 +160,7 @@ export function WorkspaceSearchResults({
         <p
           data-testid="workspace-search-notice"
           role="alert"
-          className="rounded bg-[rgba(208,164,90,0.1)] px-3 py-2 text-[11px] text-warn"
+          className="rounded bg-[rgb(var(--vsub-warn-rgb)/0.1)] px-3 py-2 text-[11px] text-warn"
         >
           {notice}
         </p>
@@ -169,7 +169,7 @@ export function WorkspaceSearchResults({
       {chooser && (
         <div
           data-testid="workspace-search-source-chooser"
-          className="space-y-2 rounded border border-[rgba(196,154,108,0.2)] bg-[rgba(196,154,108,0.06)] p-3"
+          className="space-y-2 rounded border border-[rgb(var(--vsub-accent-rgb)/0.2)] bg-[rgb(var(--vsub-accent-rgb)/0.06)] p-3"
         >
           <p className="text-xs text-fg-body font-sans">
             {`「${chooser.title}」属于多个项目，请选择在哪个项目中查看：`}
@@ -191,7 +191,7 @@ export function WorkspaceSearchResults({
               type="button"
               data-testid="workspace-search-choose-cancel"
               onClick={onCancelChooser}
-              className="rounded px-2.5 py-1 text-[11px] text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors border-0 bg-transparent cursor-pointer"
+              className="rounded px-2.5 py-1 text-[11px] text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors border-0 bg-transparent cursor-pointer"
             >
               取消
             </button>
@@ -200,13 +200,13 @@ export function WorkspaceSearchResults({
       )}
 
       {state.status === 'loading' && (
-        <p data-testid="workspace-search-loading" className="flex items-center gap-1.5 text-xs text-[#8a8073] font-sans">
+        <p data-testid="workspace-search-loading" className="flex items-center gap-1.5 text-xs text-fg-subtle font-sans">
           <RefreshIcon className="h-3.5 w-3.5 animate-spin text-accent" />
           <span>正在搜索…</span>
         </p>
       )}
       {state.status === 'empty' && (
-        <p data-testid="workspace-search-empty" className="text-xs text-[#8a8073] font-sans">
+        <p data-testid="workspace-search-empty" className="text-xs text-fg-subtle font-sans">
           没有找到匹配的项目、来源、会话或知识。
         </p>
       )}
@@ -214,7 +214,7 @@ export function WorkspaceSearchResults({
         <p
           data-testid="workspace-search-error"
           role="alert"
-          className="rounded bg-[rgba(207,132,114,0.08)] px-3 py-2 text-xs text-danger font-sans"
+          className="rounded bg-[rgb(var(--vsub-danger-rgb)/0.08)] px-3 py-2 text-xs text-danger font-sans"
         >
           {`搜索失败：${state.error ?? '未知错误'}`}
         </p>
@@ -235,14 +235,14 @@ export function WorkspaceSearchResults({
                   data-testid={`ws-project-${project.id}`}
                   disabled={busy}
                   onClick={() => onOpenProject(project.id)}
-                  className="flex w-full items-center justify-between gap-3 px-3 py-2.5 -mx-3 rounded border-0 bg-transparent text-left transition-colors hover:bg-[rgba(196,154,108,0.05)] cursor-pointer disabled:opacity-60 text-inherit"
+                  className="flex w-full items-center justify-between gap-3 px-3 py-2.5 -mx-3 rounded border-0 bg-transparent text-left transition-colors hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] cursor-pointer disabled:opacity-60 text-inherit"
                 >
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate font-sans text-[13.5px] text-[#f0e9df]">
+                    <span className="block truncate font-sans text-[13.5px] text-fg">
                       {highlightText(project.name, state.query)}
                     </span>
                     {project.description && (
-                      <span className="block truncate font-sans text-[11px] text-[#8a8073] mt-0.5">
+                      <span className="block truncate font-sans text-[11px] text-fg-subtle mt-0.5">
                         {highlightText(project.description, state.query)}
                       </span>
                     )}
@@ -265,10 +265,10 @@ export function WorkspaceSearchResults({
                   data-testid={`ws-source-${source.id}`}
                   disabled={busy}
                   onClick={() => onOpenSource(source)}
-                  className="flex w-full items-center justify-between gap-3 px-3 py-2.5 -mx-3 rounded border-0 bg-transparent text-left transition-colors hover:bg-[rgba(196,154,108,0.05)] cursor-pointer disabled:opacity-60 text-inherit"
+                  className="flex w-full items-center justify-between gap-3 px-3 py-2.5 -mx-3 rounded border-0 bg-transparent text-left transition-colors hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] cursor-pointer disabled:opacity-60 text-inherit"
                 >
                   <span className="min-w-0 flex-1 flex items-center justify-between gap-3">
-                    <span className="truncate font-sans text-[13.5px] text-[#f0e9df]">
+                    <span className="truncate font-sans text-[13.5px] text-fg">
                       {highlightText(source.title, state.query)}
                     </span>
                     <span data-testid={`ws-source-projects-${source.id}`} className="shrink-0">
@@ -293,10 +293,10 @@ export function WorkspaceSearchResults({
                   data-testid={`ws-conversation-${conversation.id}`}
                   disabled={busy}
                   onClick={() => onOpenConversation(conversation.id)}
-                  className="flex w-full items-center justify-between gap-3 px-3 py-2.5 -mx-3 rounded border-0 bg-transparent text-left transition-colors hover:bg-[rgba(196,154,108,0.05)] cursor-pointer disabled:opacity-60 text-inherit"
+                  className="flex w-full items-center justify-between gap-3 px-3 py-2.5 -mx-3 rounded border-0 bg-transparent text-left transition-colors hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] cursor-pointer disabled:opacity-60 text-inherit"
                 >
                   <span className="min-w-0 flex-1 flex items-center justify-between gap-3">
-                    <span className="truncate font-serif text-[14.5px] text-[#f0e9df]">
+                    <span className="truncate font-serif text-[14.5px] text-fg">
                       {highlightText(conversation.title, state.query)}
                     </span>
                     <span className="shrink-0">
@@ -321,7 +321,7 @@ export function WorkspaceSearchResults({
                 <li
                   key={hit.chunkId}
                   data-testid={`ws-knowledge-${hit.chunkId}`}
-                  className="px-3 py-3 -mx-3 rounded hover:bg-[rgba(196,154,108,0.05)] transition-colors list-none"
+                  className="px-3 py-3 -mx-3 rounded hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] transition-colors list-none"
                 >
                   <div className="flex items-center justify-between gap-3">
                     <span className="flex items-center gap-2 min-w-0">
@@ -330,7 +330,7 @@ export function WorkspaceSearchResults({
                         data-testid={`ws-knowledge-source-${hit.chunkId}`}
                         disabled={busy}
                         onClick={() => onOpenSource({ id: hit.sourceId, title: hit.sourceTitle })}
-                        className="truncate text-left font-sans text-[12.5px] text-[#a29889] hover:text-[#f0e9df] transition-colors border-0 bg-transparent cursor-pointer p-0"
+                        className="truncate text-left font-sans text-[12.5px] text-fg-muted hover:text-fg transition-colors border-0 bg-transparent cursor-pointer p-0"
                         title="在项目中查看该来源"
                       >
                         {hit.sourceTitle}
@@ -343,7 +343,7 @@ export function WorkspaceSearchResults({
                       disabled={busy || !canOpen}
                       onClick={() => onOpenKnowledge(hit)}
                       title="在视频里打开这一段"
-                      className="shrink-0 inline-flex items-center gap-1.5 h-[22px] px-2 rounded-[3px] border border-[rgba(196,154,108,0.22)] bg-[rgba(196,154,108,0.08)] font-mono text-[10.5px] text-[#d3a978] hover:bg-[rgba(196,154,108,0.14)] transition-colors cursor-pointer disabled:opacity-50"
+                      className="shrink-0 inline-flex items-center gap-1.5 h-[22px] px-2 rounded-[3px] border border-[rgb(var(--vsub-accent-rgb)/0.22)] bg-[rgb(var(--vsub-accent-rgb)/0.08)] font-mono text-[10.5px] text-accent-text hover:bg-[rgb(var(--vsub-accent-rgb)/0.14)] transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <span>✦ {range ?? '打开'}</span>
                       <ExternalLinkIcon className="h-2.5 w-2.5" />
@@ -351,7 +351,7 @@ export function WorkspaceSearchResults({
                   </div>
                   <p
                     lang="en"
-                    className="font-serif italic text-[14px] leading-[1.65] text-[#cdc4b8] m-0 mt-2 break-words"
+                    className="font-serif italic text-[14px] leading-[1.65] text-fg-quiet m-0 mt-2 break-words"
                   >
                     {highlightText(hit.content, state.query)}
                   </p>

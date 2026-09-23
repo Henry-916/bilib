@@ -62,7 +62,7 @@ export function NavTree({
   if (isCollapsed) {
     return (
       <aside
-        className="flex h-full w-12 shrink-0 flex-col items-center bg-[#121110] py-3.5 select-none"
+        className="flex h-full w-12 shrink-0 flex-col items-center bg-shelf py-3.5 select-none"
         data-testid="nav-rail-collapsed"
         data-collapsed="true"
       >
@@ -72,7 +72,7 @@ export function NavTree({
           aria-label="展开导航栏"
           title="展开导航栏"
           onClick={onToggleCollapse}
-          className="flex h-7 w-7 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors cursor-pointer"
+          className="flex h-7 w-7 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer"
         >
           <svg
             width="14"
@@ -93,7 +93,7 @@ export function NavTree({
             type="button"
             data-testid="nav-collapsed-projects-btn"
             onClick={onExpandToProjects}
-            className="relative flex h-8 w-8 items-center justify-center rounded text-fg-subtle hover:bg-[rgba(196,154,108,0.08)] hover:text-fg border-0 bg-transparent cursor-pointer"
+            className="relative flex h-8 w-8 items-center justify-center rounded text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg border-0 bg-transparent cursor-pointer"
             title={`项目列表 (${projects.length})`}
             aria-label={`项目列表 (${projects.length})`}
           >
@@ -106,7 +106,7 @@ export function NavTree({
             type="button"
             data-testid="nav-collapsed-conversations-btn"
             onClick={onExpandToConversations}
-            className="relative flex h-8 w-8 items-center justify-center rounded text-fg-subtle hover:bg-[rgba(196,154,108,0.08)] hover:text-fg border-0 bg-transparent cursor-pointer"
+            className="relative flex h-8 w-8 items-center justify-center rounded text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg border-0 bg-transparent cursor-pointer"
             title={`全部会话 (${conversations.length})`}
             aria-label={`全部会话 (${conversations.length})`}
           >
@@ -122,7 +122,7 @@ export function NavTree({
 
   return (
     <aside
-      className="flex h-full w-[248px] shrink-0 flex-col bg-[#121110] p-4 pt-4 pb-3.5 box-border select-none overflow-hidden"
+      className="flex h-full w-[248px] shrink-0 flex-col bg-shelf p-4 pt-4 pb-3.5 box-border select-none overflow-hidden"
     >
       {/* 1. 字标行 */}
       <div className="flex items-center justify-between px-1.5 py-0 shrink-0">
@@ -149,7 +149,7 @@ export function NavTree({
           aria-label="折叠导航栏"
           title="折叠导航栏"
           onClick={onToggleCollapse}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors cursor-pointer"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer"
         >
           <svg
             width="14"
@@ -178,7 +178,7 @@ export function NavTree({
               aria-label="新建项目"
               title="新建项目"
               onClick={onOpenCreateProject}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors cursor-pointer"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer"
             >
               <svg
                 width="13"
@@ -200,7 +200,7 @@ export function NavTree({
               title="刷新项目列表"
               onClick={onRefreshProjects}
               disabled={loadingProjects}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors cursor-pointer disabled:opacity-50"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer disabled:opacity-50"
             >
               <svg
                 width="12"
@@ -261,8 +261,8 @@ export function NavTree({
                   <div
                     className={`flex items-center gap-1.5 h-8 px-2 pl-1.5 rounded transition-colors ${
                       isProjectSelected
-                        ? 'bg-accent-soft text-fg shadow-[inset_1px_0_0_0_#c49a6c]'
-                        : 'text-fg-body hover:bg-[rgba(196,154,108,0.05)]'
+                        ? 'bg-accent-soft text-fg shadow-[inset_1px_0_0_0_var(--vsub-accent)]'
+                        : 'text-fg-body hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)]'
                     }`}
                   >
                     <button
@@ -278,7 +278,7 @@ export function NavTree({
                         e.stopPropagation();
                         onToggleProjectExpand(project.id);
                       }}
-                      className="flex h-5 w-5 shrink-0 items-center justify-center text-[#6e655a] hover:text-fg cursor-pointer bg-transparent border-0 p-0"
+                      className="flex h-5 w-5 shrink-0 items-center justify-center text-fg-faint hover:text-fg cursor-pointer bg-transparent border-0 p-0"
                     >
                       <svg
                         width="10"
@@ -334,7 +334,7 @@ export function NavTree({
                             className={`flex items-center gap-2 h-7 px-2 pl-6 rounded text-left transition-colors cursor-pointer bg-transparent border-0 font-sans text-[12.5px] ${
                               isConvSelected
                                 ? 'bg-accent-soft text-fg'
-                                : 'text-fg-muted hover:bg-[rgba(196,154,108,0.05)] hover:text-fg'
+                                : 'text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] hover:text-fg'
                             }`}
                           >
                             <i
@@ -342,7 +342,7 @@ export function NavTree({
                               className={`inline-block h-1 w-1 shrink-0 rotate-45 not-italic box-border ${
                                 isConvSelected
                                   ? 'bg-accent border-0'
-                                  : 'border border-[#6e655a] bg-transparent'
+                                  : 'border border-[var(--vsub-fg-faint)] bg-transparent'
                               }`}
                             />
                             <span className="font-sans text-[12.5px] truncate flex-1 min-w-0">
@@ -355,7 +355,7 @@ export function NavTree({
                         type="button"
                         data-testid={`project-new-conversation-${project.id}`}
                         onClick={() => onNewConversationForProject(project)}
-                        className="flex items-center gap-1.5 h-[26px] px-2 pl-[22px] rounded text-left font-sans text-xs text-[#6e655a] hover:text-fg-muted hover:bg-[rgba(196,154,108,0.05)] transition-colors cursor-pointer bg-transparent border-0"
+                        className="flex items-center gap-1.5 h-[26px] px-2 pl-[22px] rounded text-left font-sans text-xs text-fg-faint hover:text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] transition-colors cursor-pointer bg-transparent border-0"
                       >
                         <svg
                           width="10"
@@ -383,7 +383,7 @@ export function NavTree({
               type="button"
               data-testid="nav-create-project-row"
               onClick={onOpenCreateProject}
-              className="flex items-center gap-1.5 h-8 px-2 pl-1.5 rounded font-sans text-[12.5px] text-[#6e655a] hover:text-fg-muted hover:bg-[rgba(196,154,108,0.05)] transition-colors cursor-pointer bg-transparent border-0 text-left shrink-0"
+              className="flex items-center gap-1.5 h-8 px-2 pl-1.5 rounded font-sans text-[12.5px] text-fg-faint hover:text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] transition-colors cursor-pointer bg-transparent border-0 text-left shrink-0"
             >
               <svg
                 width="10"
@@ -413,7 +413,7 @@ export function NavTree({
           title="刷新会话列表"
           onClick={onRefreshConversations}
           disabled={loadingConversations}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors cursor-pointer disabled:opacity-50"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer disabled:opacity-50"
         >
           <svg
             width="12"
@@ -454,7 +454,7 @@ export function NavTree({
                 className={`flex items-center h-[30px] px-2 pl-1.5 rounded text-left transition-colors cursor-pointer bg-transparent border-0 ${
                   isConvSelected
                     ? 'bg-accent-soft text-fg'
-                    : 'text-fg-body hover:bg-[rgba(196,154,108,0.05)] hover:text-fg'
+                    : 'text-fg-body hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] hover:text-fg'
                 }`}
               >
                 <span className="font-sans text-[13px] truncate flex-1 min-w-0">
@@ -473,7 +473,7 @@ export function NavTree({
           data-testid="nav-options-btn"
           aria-label="设置"
           onClick={() => void chrome.runtime.openOptionsPage()}
-          className="mt-1 flex items-center gap-2 h-8 px-2 rounded font-sans text-[12.5px] text-fg-muted hover:bg-[rgba(196,154,108,0.05)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0 text-left shrink-0"
+          className="mt-1 flex items-center gap-2 h-8 px-2 rounded font-sans text-[12.5px] text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0 text-left shrink-0"
         >
           <svg
             width="14"

@@ -33,7 +33,7 @@ function renderAction(
   const testId = action['data-testid'] || action.testId || defaultTestId;
   const baseClasses =
     variant === 'primary'
-      ? 'inline-flex items-center justify-center rounded-[4px] border border-accent-border bg-accent-soft px-4 py-2 font-serif text-[13.5px] text-[#e3dbd0] shadow-sm transition hover:bg-accent-soft-hover disabled:cursor-not-allowed disabled:opacity-50'
+      ? 'inline-flex items-center justify-center rounded-[4px] border border-accent-border bg-accent-soft px-4 py-2 font-serif text-[13.5px] text-fg-strong shadow-sm transition hover:bg-accent-soft-hover disabled:cursor-not-allowed disabled:opacity-50'
       : 'inline-flex items-center justify-center rounded-[4px] border border-border bg-transparent px-4 py-2 font-serif text-[13.5px] text-fg-muted shadow-sm transition hover:bg-surface-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-50';
 
   const content = (

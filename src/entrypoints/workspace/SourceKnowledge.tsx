@@ -7,11 +7,11 @@ import {
 import { RefreshIcon } from './icons';
 
 export const BADGE_CLASS: Record<KnowledgeReadiness, string> = {
-  ready: 'bg-accent-soft text-ok ring-[rgba(196,154,108,0.2)]',
-  pending: 'bg-surface-hover text-fg-muted ring-[rgba(196,154,108,0.2)]',
-  indexing: 'bg-accent-soft text-accent-text ring-[rgba(196,154,108,0.2)]',
-  failed: 'bg-[rgba(207,132,114,0.08)] text-danger ring-[rgba(207,132,114,0.2)]',
-  'needs-source-content': 'bg-surface-hover text-warn ring-[rgba(208,164,90,0.2)]',
+  ready: 'bg-accent-soft text-ok ring-[rgb(var(--vsub-accent-rgb)/0.2)]',
+  pending: 'bg-surface-hover text-fg-muted ring-[rgb(var(--vsub-accent-rgb)/0.2)]',
+  indexing: 'bg-accent-soft text-accent-text ring-[rgb(var(--vsub-accent-rgb)/0.2)]',
+  failed: 'bg-[rgb(var(--vsub-danger-rgb)/0.08)] text-danger ring-[rgb(var(--vsub-danger-rgb)/0.2)]',
+  'needs-source-content': 'bg-surface-hover text-warn ring-[rgb(var(--vsub-warn-rgb)/0.2)]',
 };
 
 export function ProjectKnowledgeSummaryLine({

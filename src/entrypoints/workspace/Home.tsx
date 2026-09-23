@@ -16,7 +16,7 @@ export const BADGE_CLASS: Record<KnowledgeReadiness, string> = {
   ready: 'bg-accent-soft text-ok',
   pending: 'bg-surface-hover text-fg-muted',
   indexing: 'bg-accent-soft text-accent-text',
-  failed: 'bg-[rgba(207,132,114,0.08)] text-danger',
+  failed: 'bg-[rgb(var(--vsub-danger-rgb)/0.08)] text-danger',
   'needs-source-content': 'bg-surface-hover text-warn',
 };
 
@@ -186,7 +186,7 @@ export function Home({
       {/* Header: THE LIBRARY + title + description + create button */}
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-6">
         <div>
-          <span className="font-serif text-[10px] tracking-[0.22em] uppercase text-[#a08558]">
+          <span className="font-serif text-[10px] tracking-[0.22em] uppercase text-accent-label">
             The Library
           </span>
           <h1 className="mt-3 font-serif text-[30px] font-normal leading-[1.3] text-fg">
@@ -201,7 +201,7 @@ export function Home({
             type="button"
             data-testid="home-create-project-btn"
             onClick={onCreateProject}
-            className="inline-flex items-center gap-1.5 h-[34px] px-4 rounded border border-[rgba(196,154,108,0.22)] bg-accent-soft text-[#e3dbd0] text-[13px] hover:text-fg hover:border-[rgba(196,154,108,0.34)] transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-[34px] px-4 rounded border border-[rgb(var(--vsub-accent-rgb)/0.22)] bg-accent-soft text-fg-strong text-[13px] hover:text-fg hover:border-[rgb(var(--vsub-accent-rgb)/0.34)] transition-colors cursor-pointer"
           >
             <PlusIcon className="h-3.5 w-3.5" />
             <span>新建项目</span>
@@ -212,7 +212,7 @@ export function Home({
       {/* MY VOLUMES Section */}
       <section data-testid="home-my-projects-section" className="mt-10">
         <div className="flex items-baseline justify-between">
-          <span className="font-serif text-[10px] tracking-[0.22em] uppercase text-[#a08558]">
+          <span className="font-serif text-[10px] tracking-[0.22em] uppercase text-accent-label">
             My Volumes
           </span>
           <span className="font-sans text-xs text-fg-subtle">共 {projects.length} 个知识库</span>
@@ -252,7 +252,7 @@ export function Home({
                 type="button"
                 data-testid={`home-project-card-${project.id}`}
                 onClick={() => onNavigate({ type: 'project', id: project.id })}
-                className="flex flex-col min-h-[210px] box-border p-[18px_18px_16px_18px] bg-surface rounded-[6px] border border-[rgba(196,154,108,0.12)] hover:border-[rgba(196,154,108,0.34)] transition-colors text-left text-inherit cursor-pointer"
+                className="flex flex-col min-h-[210px] box-border p-[18px_18px_16px_18px] bg-surface rounded-[6px] border border-[rgb(var(--vsub-accent-rgb)/0.12)] hover:border-[rgb(var(--vsub-accent-rgb)/0.34)] transition-colors text-left text-inherit cursor-pointer"
               >
                 <div className="flex items-baseline justify-between w-full">
                   <span className="font-mono text-[9.5px] tracking-[0.12em] text-fg-subtle">
@@ -296,7 +296,7 @@ export function Home({
 
                   <div
                     data-testid={`home-project-readiness-progress-${project.id}`}
-                    className="mt-[7px] h-[2px] bg-[rgba(196,154,108,0.14)] w-full overflow-hidden"
+                    className="mt-[7px] h-[2px] bg-[rgb(var(--vsub-accent-rgb)/0.14)] w-full overflow-hidden"
                   >
                     <div
                       data-testid={`home-project-readiness-progress-bar-${project.id}`}
@@ -307,7 +307,7 @@ export function Home({
 
                   <div
                     data-testid={`home-project-recent-activity-${project.id}`}
-                    className="mt-2.5 flex items-center justify-between text-[11px] text-[#6e655a]"
+                    className="mt-2.5 flex items-center justify-between text-[11px] text-fg-faint"
                   >
                     <span>最近活动</span>
                     <span className="font-mono text-[10px] text-fg-subtle">
@@ -324,7 +324,7 @@ export function Home({
             type="button"
             data-testid="home-create-project-card"
             onClick={onCreateProject}
-            className="flex min-h-[210px] flex-col items-center justify-center gap-1.5 rounded-[6px] border border-dashed border-[rgba(196,154,108,0.24)] bg-transparent hover:border-[rgba(196,154,108,0.4)] transition-colors cursor-pointer text-center p-4"
+            className="flex min-h-[210px] flex-col items-center justify-center gap-1.5 rounded-[6px] border border-dashed border-[rgb(var(--vsub-accent-rgb)/0.24)] bg-transparent hover:border-[rgb(var(--vsub-accent-rgb)/0.4)] transition-colors cursor-pointer text-center p-4"
           >
             <span className="font-serif text-[15px] text-accent-text">
               ＋ 新建项目

@@ -459,7 +459,7 @@ describe('Workspace unified search (P9B)', () => {
     const highlights = knowledgeRow.findAll((node) => node.props['data-testid'] === 'search-highlight');
     expect(highlights.length).toBeGreaterThan(0);
     expect(highlights[0]!.children).toContain('a.b(');
-    expect(highlights[0]!.props.style?.color).toBe('#e8c79c');
+    expect(highlights[0]!.props.style?.color).toBe('var(--vsub-highlight)');
   });
 
   it('renders explanatory text for empty sections per §3.9 without hiding the sections', async () => {

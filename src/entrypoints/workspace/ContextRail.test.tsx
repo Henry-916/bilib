@@ -308,7 +308,7 @@ describe('ContextRail Component (Phase 2)', () => {
       // Cues rendered with exlibris styling
       const cue0 = renderer.root.findByProps({ 'data-testid': 'reading-transcript-cue-0' });
       expect(cue0.props.href).toContain('BV1test1');
-      expect(cue0.props.style?.background).toContain('rgba(196,154,108');
+      expect(cue0.props.style?.background).toContain('var(--vsub-accent-rgb)');
       expect(cue0.children.some((c) => typeof c === 'object' && c !== null)).toBe(true);
 
       // Cue 1 is not cited
@@ -669,14 +669,14 @@ describe('ContextRail Component (Phase 2)', () => {
       expect(cue0.findByProps({ lang: 'en' }).children).toContain('第一段逐字稿内容');
       const zhLines = cue0.findAll((n) => n.children && n.children.includes('第一段中文翻译'));
       expect(zhLines.length).toBeGreaterThan(0);
-      // Cited line has #c9bba6 color
-      expect(zhLines[0]!.props.style?.color).toBe('#c9bba6');
+      // Cited line has var(--vsub-fg-quiet) color
+      expect(zhLines[0]!.props.style?.color).toBe('var(--vsub-fg-quiet)');
 
       const cue1 = renderer.root.findByProps({ 'data-testid': 'reading-transcript-cue-1' });
       const zhLines1 = cue1.findAll((n) => n.children && n.children.includes('第二段中文翻译'));
       expect(zhLines1.length).toBeGreaterThan(0);
-      // Uncited line has #8f8578 color
-      expect(zhLines1[0]!.props.style?.color).toBe('#8f8578');
+      // Uncited line has var(--vsub-fg-subtle) color
+      expect(zhLines1[0]!.props.style?.color).toBe('var(--vsub-fg-subtle)');
     });
 
     it('supports transcript search filtering', () => {

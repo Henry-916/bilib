@@ -40,18 +40,18 @@ export function TranscriptViewTabs({
     const base = 'border-0 bg-transparent p-0 pb-1 font-serif text-[13px] cursor-pointer transition-colors ';
     if (isCurrent) {
       return {
-        className: base + 'text-[#e3d8c8]',
-        style: { boxShadow: 'inset 0 -1px 0 0 rgba(196,154,108,0.6)' },
+        className: base + 'text-fg-strong',
+        style: { boxShadow: 'inset 0 -1px 0 0 rgb(var(--vsub-accent-rgb) / 0.6)' },
       };
     }
     if (mode !== 'original' && !isTranslated) {
       return {
-        className: base + 'text-[#8c8275] hover:text-[#c49a6c]',
-        style: { boxShadow: 'inset 0 -1px 0 0 rgba(196,154,108,0.22)' },
+        className: base + 'text-fg-subtle hover:text-accent',
+        style: { boxShadow: 'inset 0 -1px 0 0 rgb(var(--vsub-accent-rgb) / 0.22)' },
       };
     }
     return {
-      className: base + 'text-[#8a8073] hover:text-[#d6cec2]',
+      className: base + 'text-fg-subtle hover:text-fg-body',
       style: undefined,
     };
   };
@@ -106,15 +106,15 @@ export function TranscriptViewTabs({
               data-testid="transcript-translating"
               className="inline-flex items-center gap-1.5 font-serif text-[13px]"
             >
-              <span className="text-[#d3a978]">{pendingLabel}</span>
-              <span className="font-mono text-[10px] tabular-nums text-[#a08558]">
+              <span className="text-accent-text">{pendingLabel}</span>
+              <span className="font-mono text-[10px] tabular-nums text-accent-label">
                 {doneCues}/{totalCues}
               </span>
               <button
                 type="button"
                 data-testid="transcript-translate-cancel"
                 onClick={handleCancelTranslation}
-                className="flex h-4 w-4 items-center justify-center rounded border-0 bg-transparent text-[#8c8275] hover:text-[#f0e9df] cursor-pointer"
+                className="flex h-4 w-4 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:text-fg cursor-pointer"
                 title="取消翻译"
                 aria-label="取消翻译"
               >
@@ -162,7 +162,7 @@ export function TranscriptViewTabs({
             </>
           )}
         </div>
-        <span className="font-serif text-[10px] tracking-[0.2em] uppercase text-[#6e655a] shrink-0">
+        <span className="font-serif text-[10px] tracking-[0.2em] uppercase text-fg-faint shrink-0">
           {footNote}
         </span>
       </div>
@@ -170,13 +170,13 @@ export function TranscriptViewTabs({
         <div
           data-testid="transcript-translate-progress"
           className="mt-2 h-[2px] w-full overflow-hidden"
-          style={{ background: 'rgba(196,154,108,0.14)' }}
+          style={{ background: 'rgb(var(--vsub-accent-rgb) / 0.14)' }}
         >
           <div
             style={{
               height: '2px',
               width: `${pct}%`,
-              background: '#c49a6c',
+              background: 'var(--vsub-accent)',
               transition: 'width .24s linear',
             }}
           />
@@ -185,7 +185,7 @@ export function TranscriptViewTabs({
       {translation.error && (
         <div
           data-testid="transcript-translate-error"
-          className="mt-1.5 rounded bg-[rgba(220,38,38,0.1)] px-2 py-0.5 font-sans text-[11px] text-[#f87171]"
+          className="mt-1.5 rounded bg-[rgb(var(--vsub-danger-rgb)/0.08)] px-2 py-0.5 font-sans text-[11px] text-danger"
         >
           {translation.error}
         </div>

@@ -274,7 +274,7 @@ export function ContextRail({
   if (collapsed) {
     return (
       <aside
-        className="flex w-12 shrink-0 flex-col items-center bg-[#121110] py-3 select-none"
+        className="flex w-12 shrink-0 flex-col items-center bg-shelf py-3 select-none"
         data-testid="context-rail"
         data-collapsed="true"
       >
@@ -284,7 +284,7 @@ export function ContextRail({
             type="button"
             data-testid="expand-context-rail-btn"
             onClick={() => onToggleCollapse?.(false)}
-            className="flex h-8 w-8 items-center justify-center rounded text-fg-subtle hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors border-0 bg-transparent cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center rounded text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors border-0 bg-transparent cursor-pointer"
             title="展开右栏"
             aria-label="展开右栏"
           >
@@ -296,12 +296,12 @@ export function ContextRail({
             type="button"
             data-testid="rail-collapsed-sources-btn"
             onClick={() => onToggleCollapse?.(false)}
-            className="relative flex h-8 w-8 items-center justify-center rounded text-fg-subtle hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors border-0 bg-transparent cursor-pointer"
+            className="relative flex h-8 w-8 items-center justify-center rounded text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors border-0 bg-transparent cursor-pointer"
             title={`来源列表 (${safeSources.length})`}
             aria-label={`来源列表 (${safeSources.length})`}
           >
             <VideoIcon className="h-4 w-4" />
-            <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[rgba(196,154,108,0.14)] px-1 font-mono text-[9px] font-bold text-accent-text">
+            <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[rgb(var(--vsub-accent-rgb)/0.14)] px-1 font-mono text-[9px] font-bold text-accent-text">
               {safeSources.length}
             </span>
           </button>
@@ -312,7 +312,7 @@ export function ContextRail({
               type="button"
               data-testid="rail-collapsed-import-btn"
               onClick={() => onToggleCollapse?.(false)}
-              className="flex h-8 w-8 items-center justify-center rounded text-accent hover:bg-[rgba(196,154,108,0.08)] transition-colors border-0 bg-transparent cursor-pointer"
+              className="flex h-8 w-8 items-center justify-center rounded text-accent hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] transition-colors border-0 bg-transparent cursor-pointer"
               title={importJob.active ? '导入任务进行中' : '导入任务详情'}
               aria-label={importJob.active ? '导入任务进行中' : '导入任务详情'}
             >
@@ -325,7 +325,7 @@ export function ContextRail({
             type="button"
             data-testid="rail-collapsed-settings-btn"
             onClick={() => onToggleCollapse?.(false)}
-            className="flex h-8 w-8 items-center justify-center rounded text-fg-subtle hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors border-0 bg-transparent cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center rounded text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors border-0 bg-transparent cursor-pointer"
             title="项目设置"
             aria-label="项目设置"
           >
@@ -347,7 +347,7 @@ export function ContextRail({
 
     return (
       <aside
-        className="relative flex w-[360px] w-80 shrink-0 flex-col overflow-hidden bg-[#1a1917] select-none"
+        className="relative flex w-[360px] w-80 shrink-0 flex-col overflow-hidden bg-rail select-none"
         data-testid="context-rail"
       >
         {/* View B Header */}
@@ -357,7 +357,7 @@ export function ContextRail({
               type="button"
               data-testid="return-to-sources-btn"
               onClick={onBackToSources}
-              className="inline-flex items-center gap-1 font-sans text-xs text-[#a29889] hover:text-[#f0e9df] transition-colors border-0 bg-transparent cursor-pointer p-0"
+              className="inline-flex items-center gap-1 font-sans text-xs text-fg-muted hover:text-fg transition-colors border-0 bg-transparent cursor-pointer p-0"
             >
               <ChevronLeftIcon className="h-3.5 w-3.5" />
               <span>来源列表</span>
@@ -367,7 +367,7 @@ export function ContextRail({
                 type="button"
                 data-testid="collapse-context-rail-btn"
                 onClick={() => onToggleCollapse(true)}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-[#8a8073] hover:bg-[rgba(196,154,108,0.08)] hover:text-[#f0e9df] transition-colors cursor-pointer"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer"
                 title="折叠右栏"
                 aria-label="折叠右栏"
               >
@@ -378,7 +378,7 @@ export function ContextRail({
 
           <div className="flex items-start justify-between gap-2 mt-3">
             <h2
-              className="font-serif font-normal text-[16.5px] leading-[1.4] text-[#f0e9df] truncate m-0"
+              className="font-serif font-normal text-[16.5px] leading-[1.4] text-fg truncate m-0"
               lang="en"
               title={activeSource.title}
             >
@@ -391,7 +391,7 @@ export function ContextRail({
                   target="_blank"
                   rel="noopener noreferrer"
                   data-testid="detail-open-in-site"
-                  className="flex h-7 w-7 items-center justify-center rounded text-[#8a8073] hover:bg-[rgba(196,154,108,0.08)] hover:text-[#f0e9df] transition-colors"
+                  className="flex h-7 w-7 items-center justify-center rounded text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors"
                   title="在原站打开"
                   aria-label="在原站打开"
                 >
@@ -422,9 +422,9 @@ export function ContextRail({
               }
             })();
             return (
-              <div className="flex items-center gap-1.5 mt-1.5 font-sans text-[11.5px] text-[#8a8073]" data-testid="source-detail-meta">
+              <div className="flex items-center gap-1.5 mt-1.5 font-sans text-[11.5px] text-fg-subtle" data-testid="source-detail-meta">
                 <StatusDot status={detailStatusValue} size="sm" showLabel testId="source-detail-status-dot" />
-                <span className="font-mono text-[10px] text-[#6e655a]">
+                <span className="font-mono text-[10px] text-fg-faint">
                   · {formatTimestamp(totalDurationMs)} · {totalLines} 行
                 </span>
               </div>
@@ -439,8 +439,8 @@ export function ContextRail({
           />
 
           {/* Search Transcript Input Box */}
-          <div className="relative mt-3 flex items-center gap-2 rounded border border-[rgba(196,154,108,0.18)] bg-[#1b1a18] px-2.5 py-1.5">
-            <span className="font-mono text-[11px] text-[#a08558]" aria-hidden="true">✦</span>
+          <div className="relative mt-3 flex items-center gap-2 rounded border border-input bg-surface px-2.5 py-1.5">
+            <span className="font-mono text-[11px] text-accent-label" aria-hidden="true">✦</span>
             <input
               type="search"
               data-testid="transcript-search-input"
@@ -450,14 +450,14 @@ export function ContextRail({
                 setActiveHitIndex(0);
               }}
               placeholder={cues.length > 0 ? `在 ${cues.length.toLocaleString('en-US')} 行里找一句…` : '在逐字稿中搜索'}
-              className="flex-1 min-w-0 border-0 bg-transparent p-0 font-sans text-[12.5px] text-[#f0e9df] placeholder-[#8a8073] outline-none"
+              className="flex-1 min-w-0 border-0 bg-transparent p-0 font-sans text-[12.5px] text-fg placeholder:text-fg-subtle outline-none"
             />
             {transcriptSearchQuery && (
               <button
                 type="button"
                 data-testid="transcript-search-clear-btn"
                 onClick={() => setTranscriptSearchQuery('')}
-                className="text-[#8a8073] hover:text-[#f0e9df] cursor-pointer border-0 bg-transparent p-0"
+                className="text-fg-subtle hover:text-fg cursor-pointer border-0 bg-transparent p-0"
                 title="清除搜索"
                 aria-label="清除搜索"
               >
@@ -469,10 +469,10 @@ export function ContextRail({
           {/* Hit Navigation Bar */}
           {hitCount > 0 && (
             <div
-              className="mt-2.5 flex items-center justify-between rounded bg-[rgba(196,154,108,0.08)] px-2.5 py-1.5"
+              className="mt-2.5 flex items-center justify-between rounded bg-[rgb(var(--vsub-accent-rgb)/0.08)] px-2.5 py-1.5"
               data-testid="hit-navigation-bar"
             >
-              <span className="font-sans text-xs text-[#d3a978]">
+              <span className="font-sans text-xs text-accent-text">
                 最近一次回答引用了这里 {hitCount} 段
               </span>
               <div className="flex items-center gap-0.5 font-mono">
@@ -480,19 +480,19 @@ export function ContextRail({
                   type="button"
                   data-testid="hit-nav-prev-btn"
                   onClick={() => handleHitNav(activeHitIndex > 0 ? activeHitIndex - 1 : hitCount - 1)}
-                  className="flex h-[22px] w-[22px] items-center justify-center rounded border-0 bg-transparent text-[#d3a978] hover:bg-[rgba(196,154,108,0.12)] cursor-pointer"
+                  className="flex h-[22px] w-[22px] items-center justify-center rounded border-0 bg-transparent text-accent-text hover:bg-[rgb(var(--vsub-accent-rgb)/0.12)] cursor-pointer"
                   aria-label="上一处引用"
                 >
                   ‹
                 </button>
-                <span data-testid="hit-nav-count" className="min-w-[34px] text-center text-[10.5px] text-[#d3a978]">
+                <span data-testid="hit-nav-count" className="min-w-[34px] text-center text-[10.5px] text-accent-text">
                   {activeHitIndex + 1} / {hitCount}
                 </span>
                 <button
                   type="button"
                   data-testid="hit-nav-next-btn"
                   onClick={() => handleHitNav(activeHitIndex < hitCount - 1 ? activeHitIndex + 1 : 0)}
-                  className="flex h-[22px] w-[22px] items-center justify-center rounded border-0 bg-transparent text-[#d3a978] hover:bg-[rgba(196,154,108,0.12)] cursor-pointer"
+                  className="flex h-[22px] w-[22px] items-center justify-center rounded border-0 bg-transparent text-accent-text hover:bg-[rgb(var(--vsub-accent-rgb)/0.12)] cursor-pointer"
                   aria-label="下一处引用"
                 >
                   ›
@@ -511,16 +511,16 @@ export function ContextRail({
             {transcriptLoading ? (
               <div
                 data-testid="reading-transcript-loading"
-                className="flex items-center justify-center gap-2 py-12 font-sans text-xs text-[#8a8073]"
+                className="flex items-center justify-center gap-2 py-12 font-sans text-xs text-fg-subtle"
               >
-                <RefreshIcon className="h-4 w-4 animate-spin text-[#a08558]" />
+                <RefreshIcon className="h-4 w-4 animate-spin text-accent-label" />
                 <span>正在加载逐字稿…</span>
               </div>
             ) : transcriptError ? (
               <div
                 role="alert"
                 data-testid="reading-transcript-error"
-                className="rounded border border-[rgba(220,38,38,0.3)] bg-[rgba(220,38,38,0.08)] p-3 font-sans text-xs text-[#f87171]"
+                className="rounded bg-[rgb(var(--vsub-danger-rgb)/0.08)] p-3 font-sans text-xs text-danger"
               >
                 <p className="font-medium">加载逐字稿失败</p>
                 <p className="mt-1 break-words">{transcriptError}</p>
@@ -528,14 +528,14 @@ export function ContextRail({
             ) : !activeSource.video ? (
               <div
                 data-testid="reading-transcript-empty"
-                className="rounded border border-dashed border-[rgba(196,154,108,0.18)] p-8 text-center font-sans text-xs text-[#8a8073]"
+                className="rounded border border-dashed border-[rgb(var(--vsub-accent-rgb)/0.18)] p-8 text-center font-sans text-xs text-fg-subtle"
               >
                 该来源未关联视频信息，暂无逐字稿。
               </div>
             ) : cues.length === 0 ? (
               <div
                 data-testid="reading-transcript-empty"
-                className="rounded border border-dashed border-[rgba(196,154,108,0.18)] p-8 text-center font-sans text-xs text-[#8a8073]"
+                className="rounded border border-dashed border-[rgb(var(--vsub-accent-rgb)/0.18)] p-8 text-center font-sans text-xs text-fg-subtle"
               >
                 暂无逐字稿内容。可在侧边栏获取字幕或建立语音识别。
               </div>
@@ -559,13 +559,14 @@ export function ContextRail({
 
                     const rowStyle: React.CSSProperties = isCurrentHit
                       ? {
-                          background: 'rgba(196,154,108,0.14)',
-                          borderColor: 'rgba(196,154,108,0.65)',
+                          background: 'rgb(var(--vsub-accent-rgb) / 0.14)',
+                          borderColor: 'rgb(var(--vsub-accent-rgb) / 0.65)',
+                          boxShadow: 'inset 2px 0 0 0 var(--vsub-cue-bar)',
                         }
                       : cited
                         ? {
-                            background: 'rgba(196,154,108,0.08)',
-                            borderColor: 'rgba(196,154,108,0.35)',
+                            background: 'rgb(var(--vsub-accent-rgb) / 0.08)',
+                            borderColor: 'rgb(var(--vsub-accent-rgb) / 0.35)',
                           }
                         : {
                             background: 'transparent',
@@ -588,13 +589,13 @@ export function ContextRail({
                         tabIndex={0}
                         data-testid={`reading-transcript-cue-${cue.idx ?? idx}`}
                         style={rowStyle}
-                        className={`group flex items-start gap-2.5 rounded p-[8px_10px] border border-solid text-left transition-colors cursor-pointer outline-none focus:ring-1 focus:ring-[#c49a6c] ${
-                          !cited ? 'hover:bg-[rgba(196,154,108,0.05)]' : ''
+                        className={`group flex items-start gap-2.5 rounded p-[8px_10px] border border-solid text-left transition-colors cursor-pointer outline-none focus:ring-1 focus:ring-accent ${
+                          !cited ? 'hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)]' : ''
                         }`}
                       >
                         <span
                           className="shrink-0 w-[52px] font-mono text-[9.5px] pt-[2px]"
-                          style={{ color: cited ? '#d3a978' : '#6e655a' }}
+                          style={{ color: cited ? 'var(--vsub-accent-text)' : 'var(--vsub-fg-faint)' }}
                         >
                           {cited ? '✦ ' : ''}{formatTimestamp(cue.fromMs)}
                         </span>
@@ -603,7 +604,7 @@ export function ContextRail({
                             <span
                               lang="en"
                               className="font-serif text-[13.5px] leading-[1.6]"
-                              style={{ color: cited ? '#f0e9df' : '#b9b0a4' }}
+                              style={{ color: cited ? 'var(--vsub-fg)' : 'var(--vsub-fg-quiet)' }}
                             >
                               {cue.content}
                             </span>
@@ -611,7 +612,7 @@ export function ContextRail({
                           {showZh && translatedText && (
                             <span
                               className="font-serif text-[13px] leading-[1.65]"
-                              style={{ color: cited ? '#c9bba6' : '#8f8578' }}
+                              style={{ color: cited ? 'var(--vsub-fg-quiet)' : 'var(--vsub-fg-subtle)' }}
                             >
                               {translatedText}
                             </span>
@@ -640,7 +641,7 @@ export function ContextRail({
   // View A: Sources List (Default)
   return (
     <aside
-      className="flex w-[360px] shrink-0 flex-col overflow-hidden bg-[#1a1917] select-none"
+      className="flex w-[360px] shrink-0 flex-col overflow-hidden bg-rail select-none"
       data-testid="context-rail"
     >
         {/* Rail Header: SOURCES + 计数 + 项目名 + 刷新 + 折叠按钮 */}
@@ -648,7 +649,7 @@ export function ContextRail({
         <div className="flex items-center justify-between">
           <div className="flex items-baseline gap-2">
             <span
-              className="font-serif text-[10px] tracking-[0.22em] uppercase text-[#a08558]"
+              className="font-serif text-[10px] tracking-[0.22em] uppercase text-accent-label"
               data-testid="context-rail-title"
             >
               Sources
@@ -665,7 +666,7 @@ export function ContextRail({
               type="button"
               data-testid="collapse-context-rail-btn"
               onClick={() => onToggleCollapse(true)}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors cursor-pointer"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer"
               title="折叠右栏"
               aria-label="折叠右栏"
             >
@@ -682,7 +683,7 @@ export function ContextRail({
             type="button"
             onClick={onRefreshSources}
             disabled={loadingSources}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors cursor-pointer disabled:opacity-50"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer disabled:opacity-50"
             title="刷新来源列表"
             aria-label="刷新来源列表"
           >
@@ -712,7 +713,7 @@ export function ContextRail({
         {sourcesError && (
           <div
             role="alert"
-            className="mb-2 flex items-start gap-1.5 rounded bg-[rgba(207,132,114,0.08)] p-2 text-xs text-danger"
+            className="mb-2 flex items-start gap-1.5 rounded bg-[rgb(var(--vsub-danger-rgb)/0.08)] p-2 text-xs text-danger"
           >
             <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
             <span className="break-words">{sourcesError}</span>
@@ -724,7 +725,7 @@ export function ContextRail({
             正在读取该项目的知识来源…
           </div>
         ) : safeSources.length === 0 ? (
-          <div className="rounded border border-dashed border-[rgba(196,154,108,0.2)] p-3 text-center text-[11px] text-fg-subtle">
+          <div className="rounded border border-dashed border-[rgb(var(--vsub-accent-rgb)/0.2)] p-3 text-center text-[11px] text-fg-subtle">
             暂无关联来源视频
           </div>
         ) : (
@@ -746,7 +747,7 @@ export function ContextRail({
                     };
                   case 'indexing':
                     return {
-                      className: 'border border-accent bg-[linear-gradient(90deg,#c49a6c_50%,transparent_50%)]',
+                      className: 'border border-accent bg-[linear-gradient(90deg,var(--vsub-accent)_50%,transparent_50%)]',
                       title: '索引中',
                       text: '建立中…',
                       textClass: 'text-accent-text',
@@ -770,7 +771,7 @@ export function ContextRail({
                     };
                   case 'pending':
                     return {
-                      className: 'border border-[#6e655a] bg-transparent',
+                      className: 'border border-[var(--vsub-fg-faint)] bg-transparent',
                       title: '未就绪',
                       text: '未建立',
                       textClass: 'text-fg-subtle',
@@ -778,7 +779,7 @@ export function ContextRail({
                     };
                   default:
                     return {
-                      className: 'border border-[#6e655a] bg-transparent',
+                      className: 'border border-[var(--vsub-fg-faint)] bg-transparent',
                       title: '未就绪',
                       text: '未建立',
                       textClass: 'text-fg-subtle',
@@ -798,7 +799,7 @@ export function ContextRail({
                   className={`group relative flex items-start gap-2.5 p-[9px_10px] rounded transition-colors cursor-pointer border ${
                     isSourceActive
                       ? 'bg-cue border-cue text-fg'
-                      : 'border-transparent hover:bg-[rgba(196,154,108,0.05)] text-fg-body'
+                      : 'border-transparent hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] text-fg-body'
                   }`}
                 >
                   {/* Status dot */}
@@ -840,7 +841,7 @@ export function ContextRail({
                           <span className="font-mono text-[10px] text-fg-subtle">
                             {formatTimestamp(sourceDurationMs)}
                           </span>
-                          <span className="font-mono text-[10px] text-[#6e655a]">·</span>
+                          <span className="font-mono text-[10px] text-fg-faint">·</span>
                         </>
                       )}
                       <span className={`font-sans text-[11.5px] ${dotInfo.textClass}`}>
@@ -906,22 +907,22 @@ export function ContextRail({
         <button
           type="button"
           data-testid="rail-import-source-btn"
-          className="w-full h-[34px] flex items-center justify-center gap-1.5 border border-dashed border-[rgba(196,154,108,0.26)] bg-transparent rounded text-fg-muted hover:text-fg hover:border-[rgba(196,154,108,0.4)] text-[12.5px] font-sans transition-colors cursor-pointer"
+          className="w-full h-[34px] flex items-center justify-center gap-1.5 border border-dashed border-[rgb(var(--vsub-accent-rgb)/0.26)] bg-transparent rounded text-fg-muted hover:text-fg hover:border-[rgb(var(--vsub-accent-rgb)/0.4)] text-[12.5px] font-sans transition-colors cursor-pointer"
         >
           <PlusIcon className="h-3.5 w-3.5" />
           <span>＋ 导入来源</span>
         </button>
-        <div className="flex items-center gap-3 mt-2.5 text-[11px] text-[#6e655a] font-sans">
+        <div className="flex items-center gap-3 mt-2.5 text-[11px] text-fg-faint font-sans">
           <span className="flex items-center gap-1.5">
             <span className="h-1.5 w-1.5 rounded-full bg-ok shrink-0" />
             可检索
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full border border-accent bg-[linear-gradient(90deg,#c49a6c_50%,transparent_50%)] shrink-0" />
+            <span className="h-1.5 w-1.5 rounded-full border border-accent bg-[linear-gradient(90deg,var(--vsub-accent)_50%,transparent_50%)] shrink-0" />
             建立中
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full border border-[#6e655a] bg-transparent shrink-0" />
+            <span className="h-1.5 w-1.5 rounded-full border border-[var(--vsub-fg-faint)] bg-transparent shrink-0" />
             未建立
           </span>
           <span className="flex items-center gap-1.5">

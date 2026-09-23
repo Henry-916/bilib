@@ -1081,11 +1081,11 @@ export function Workspace() {
             }}
             className={`flex h-9 w-full max-w-[520px] items-center gap-2 rounded-md bg-surface px-2 pl-3 border transition-colors ${
               searchActive || searchDraft.trim()
-                ? 'border-[rgba(196,154,108,0.4)]'
-                : 'border-[rgba(196,154,108,0.16)]'
+                ? 'border-[rgb(var(--vsub-accent-rgb)/0.4)]'
+                : 'border-input'
             }`}
           >
-            <span className="font-mono text-[11px] text-[#a08558]" aria-hidden="true">
+            <span className="font-mono text-[11px] text-accent-label" aria-hidden="true">
               ✦
             </span>
             <label htmlFor="workspace-search-input" className="sr-only">
@@ -1121,12 +1121,12 @@ export function Workspace() {
               type="submit"
               data-testid="workspace-search-submit"
               disabled={!searchDraft.trim()}
-              className="shrink-0 rounded border border-[rgba(196,154,108,0.16)] bg-transparent px-1.5 py-0.5 font-mono text-[9.5px] text-[#6e655a] transition hover:border-[rgba(196,154,108,0.3)] hover:text-fg-muted disabled:opacity-40 cursor-pointer"
+              className="shrink-0 rounded border border-[rgb(var(--vsub-accent-rgb)/0.16)] bg-transparent px-1.5 py-0.5 font-mono text-[9.5px] text-fg-faint transition hover:border-[rgb(var(--vsub-accent-rgb)/0.3)] hover:text-fg-muted disabled:opacity-40 cursor-pointer"
             >
               Enter
             </button>
           </form>
-          <span className="font-mono text-[9.5px] tracking-[0.1em] text-[#6e655a]">
+          <span className="font-mono text-[9.5px] tracking-[0.1em] text-fg-faint">
             {`${projects.projects.length} VOLUMES · ${conversations.conversations.length} CONVERSATIONS`}
           </span>
         </div>
@@ -1194,14 +1194,14 @@ export function Workspace() {
                                 value={conversationTitleDraft}
                                 disabled={savingConversationTitle}
                                 onChange={(e) => setConversationTitleDraft(e.target.value)}
-                                className="min-w-0 flex-1 rounded border border-[rgba(196,154,108,0.3)] bg-surface px-2.5 py-1 font-serif text-[18px] text-fg outline-none focus:border-accent"
+                                className="min-w-0 flex-1 rounded border border-[rgb(var(--vsub-accent-rgb)/0.3)] bg-surface px-2.5 py-1 font-serif text-[18px] text-fg outline-none focus:border-accent"
                                 autoFocus
                               />
                               <button
                                 type="submit"
                                 data-testid="rename-conversation-submit"
                                 disabled={savingConversationTitle || !conversationTitleDraft.trim()}
-                                className="rounded bg-accent px-3 py-1 text-xs font-medium text-[#161514] hover:bg-accent-hover transition-colors disabled:opacity-50 cursor-pointer border-0"
+                                className="rounded bg-accent px-3 py-1 text-xs font-medium text-accent-fg hover:bg-accent-hover transition-colors disabled:opacity-50 cursor-pointer border-0"
                               >
                                 保存
                               </button>
@@ -1209,7 +1209,7 @@ export function Workspace() {
                                 type="button"
                                 disabled={savingConversationTitle}
                                 onClick={() => setRenamingConversation(false)}
-                                className="rounded px-2 py-1 text-xs text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0"
+                                className="rounded px-2 py-1 text-xs text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0"
                               >
                                 取消
                               </button>
@@ -1233,7 +1233,7 @@ export function Workspace() {
                                 setConversationTitleDraft(activeChatConversation.title || '');
                                 setRenamingConversation(true);
                               }}
-                              className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
+                              className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
                             >
                               <EditIcon className="h-3.5 w-3.5" />
                               <span>重命名</span>
@@ -1243,7 +1243,7 @@ export function Workspace() {
                             type="button"
                             data-testid="export-conversation-btn"
                             onClick={() => void handleExportConversation(activeChatConversation)}
-                            className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
+                            className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
                           >
                             <DownloadIcon className="h-3.5 w-3.5" />
                             <span>导出 Markdown</span>
@@ -1255,7 +1255,7 @@ export function Workspace() {
                             message="连同全部消息删除？"
                             confirmLabel="确认删除"
                             onConfirm={() => handleDeleteConversation(activeChatConversation.id)}
-                            className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgba(207,132,114,0.08)] hover:text-danger transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
+                            className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgb(var(--vsub-danger-rgb)/0.08)] hover:text-danger transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
                           />
                         </div>
                       </div>
@@ -1309,7 +1309,7 @@ export function Workspace() {
                       data-testid="reading-start-chat-btn"
                       disabled={isCreatingConv}
                       onClick={() => void handleCreateProjectConversation(selectedProject)}
-                      className="inline-flex items-center gap-1.5 h-[34px] px-4 rounded border border-[rgba(196,154,108,0.22)] bg-accent-soft text-[#e3dbd0] text-[13px] hover:text-fg hover:border-[rgba(196,154,108,0.34)] transition-colors cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 h-[34px] px-4 rounded border border-[rgb(var(--vsub-accent-rgb)/0.22)] bg-accent-soft text-fg-strong text-[13px] hover:text-fg hover:border-[rgb(var(--vsub-accent-rgb)/0.34)] transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <PlusIcon className="h-3.5 w-3.5" />
                       <span>{isCreatingConv ? '正在创建…' : '开始对话'}</span>
@@ -1337,7 +1337,7 @@ export function Workspace() {
                 {/* Header with Project Title, Description, and Actions */}
                 <div className="flex items-end justify-between gap-6">
                   <div className="min-w-0">
-                    <span className="font-serif text-[10px] tracking-[0.22em] uppercase text-[#a08558]">
+                    <span className="font-serif text-[10px] tracking-[0.22em] uppercase text-accent-label">
                       Volume Nº {(() => {
                         const idx = projects.projects.findIndex((p) => p.id === selectedProject.id);
                         return idx >= 0 ? String(idx + 1).padStart(2, '0') : '01';
@@ -1362,7 +1362,7 @@ export function Workspace() {
                       data-testid="create-project-conversation-btn"
                       disabled={isCreatingConv}
                       onClick={() => void handleCreateProjectConversation(selectedProject)}
-                      className="inline-flex items-center gap-1.5 h-[34px] px-4 rounded border border-[rgba(196,154,108,0.22)] bg-accent-soft text-[#e3dbd0] text-[13px] hover:text-fg hover:border-[rgba(196,154,108,0.34)] transition-colors cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 h-[34px] px-4 rounded border border-[rgb(var(--vsub-accent-rgb)/0.22)] bg-accent-soft text-fg-strong text-[13px] hover:text-fg hover:border-[rgb(var(--vsub-accent-rgb)/0.34)] transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <PlusIcon className="h-3.5 w-3.5" />
                       <span>{isCreatingConv ? '创建中…' : '新会话'}</span>
@@ -1387,7 +1387,7 @@ export function Workspace() {
                 {isEditingProject && (
                   <form
                     data-testid="edit-project-form"
-                    className="mt-4 mb-2 space-y-2 rounded-lg border border-[rgba(196,154,108,0.2)] bg-surface p-2.5"
+                    className="mt-4 mb-2 space-y-2 rounded-lg border border-[rgb(var(--vsub-accent-rgb)/0.2)] bg-surface p-2.5"
                     onSubmit={async (e) => {
                       e.preventDefault();
                       const trimmed = editProjectName.trim();
@@ -1417,7 +1417,7 @@ export function Workspace() {
                       value={editProjectName}
                       disabled={editProjectPending}
                       onChange={(e) => setEditProjectName(e.target.value)}
-                      className="w-full rounded-md border border-[rgba(196,154,108,0.2)] bg-surface px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-subtle outline-none focus:border-accent focus:ring-1 focus:ring-accent"
+                      className="w-full rounded-md border border-[rgb(var(--vsub-accent-rgb)/0.2)] bg-surface px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-subtle outline-none focus:border-accent focus:ring-1 focus:ring-accent"
                     />
                     <input
                       type="text"
@@ -1429,14 +1429,14 @@ export function Workspace() {
                       value={editProjectDesc}
                       disabled={editProjectPending}
                       onChange={(e) => setEditProjectDesc(e.target.value)}
-                      className="w-full rounded-md border border-[rgba(196,154,108,0.2)] bg-surface px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-subtle outline-none focus:border-accent focus:ring-1 focus:ring-accent"
+                      className="w-full rounded-md border border-[rgb(var(--vsub-accent-rgb)/0.2)] bg-surface px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-subtle outline-none focus:border-accent focus:ring-1 focus:ring-accent"
                     />
                     <div className="flex items-center justify-end gap-2 pt-1">
                       <button
                         type="button"
                         onClick={() => setIsEditingProject(false)}
                         disabled={editProjectPending}
-                        className="rounded px-2.5 py-1 text-xs text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0"
+                        className="rounded px-2.5 py-1 text-xs text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0"
                       >
                         取消
                       </button>
@@ -1444,7 +1444,7 @@ export function Workspace() {
                         type="submit"
                         data-testid="edit-project-form-submit"
                         disabled={editProjectPending || !editProjectName.trim()}
-                        className="rounded bg-accent px-3 py-1 text-xs font-medium text-[#161514] transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer border-0"
+                        className="rounded bg-accent px-3 py-1 text-xs font-medium text-accent-fg transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer border-0"
                       >
                         {editProjectPending ? '保存中…' : '保存'}
                       </button>
@@ -1473,11 +1473,11 @@ export function Workspace() {
                   <span data-testid="project-overview-stat-sources">
                     <span className="font-mono text-[15px] text-fg">{overviewTotalSources}</span> 个来源
                   </span>
-                  <span className="text-[#6e655a]">·</span>
+                  <span className="text-fg-faint">·</span>
                   <span data-testid="project-overview-stat-indexed">
                     <span className="font-mono text-[15px] text-ok">{overviewIndexedSources}</span> 个可检索
                   </span>
-                  <span className="text-[#6e655a]">·</span>
+                  <span className="text-fg-faint">·</span>
                   <span data-testid="project-overview-stat-pending">
                     <span className="font-mono text-[15px] text-warn">{overviewPendingCount}</span> 个未就绪
                   </span>
@@ -1507,7 +1507,7 @@ export function Workspace() {
 
                 {/* Recent Conversations */}
                 <div className="flex items-baseline justify-between mt-10">
-                  <span className="font-serif text-[10px] tracking-[0.22em] uppercase text-[#a08558]">
+                  <span className="font-serif text-[10px] tracking-[0.22em] uppercase text-accent-label">
                     Recent Conversations
                   </span>
                   <span className="font-sans text-xs text-fg-subtle">
@@ -1516,7 +1516,7 @@ export function Workspace() {
                 </div>
 
                 {recentProjectConvs.length === 0 ? (
-                  <div className="mt-2.5 rounded-[6px] border border-dashed border-[rgba(196,154,108,0.2)] p-6 text-center text-xs text-fg-subtle">
+                  <div className="mt-2.5 rounded-[6px] border border-dashed border-[rgb(var(--vsub-accent-rgb)/0.2)] p-6 text-center text-xs text-fg-subtle">
                     该项目暂无对话，在下方输入框开始第一段对话
                   </div>
                 ) : (
@@ -1531,7 +1531,7 @@ export function Workspace() {
                           conversations.select(conv.id);
                           navigate({ type: 'conversation', id: conv.id });
                         }}
-                        className="flex items-start justify-between gap-4 p-3 -mx-3.5 rounded hover:bg-[rgba(196,154,108,0.05)] transition-colors text-left border-0 bg-transparent cursor-pointer w-full text-inherit"
+                        className="flex items-start justify-between gap-4 p-3 -mx-3.5 rounded hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] transition-colors text-left border-0 bg-transparent cursor-pointer w-full text-inherit"
                       >
                         <div className="min-w-0 flex-1">
                           <span className="block font-serif text-[15px] text-fg truncate">
@@ -1553,7 +1553,7 @@ export function Workspace() {
 
                 {/* Bottom Composer Dock */}
                 <div className="pb-6">
-                  <div className="bg-surface border border-[rgba(196,154,108,0.2)] rounded-[7px] p-[5px_6px_6px_6px]">
+                  <div className="bg-surface border border-input rounded-[7px] p-[5px_6px_6px_6px]">
                     <label htmlFor="project-overview-composer" className="sr-only">
                       提问
                     </label>
@@ -1588,8 +1588,8 @@ export function Workspace() {
                         onClick={() => void handleOverviewComposerSend()}
                         className={`w-[30px] h-[30px] shrink-0 flex items-center justify-center rounded border-0 cursor-pointer transition-colors ${
                           overviewDraft.trim() && !isCreatingOverviewConv
-                            ? 'bg-accent text-[#161514] hover:bg-accent-hover'
-                            : 'bg-[rgba(196,154,108,0.1)] text-[#948a7e] disabled:cursor-not-allowed disabled:opacity-60'
+                            ? 'bg-accent text-accent-fg hover:bg-accent-hover'
+                            : 'bg-[rgb(var(--vsub-accent-rgb)/0.1)] text-fg-muted disabled:cursor-not-allowed disabled:opacity-60'
                         }`}
                       >
                         <svg
@@ -1647,14 +1647,14 @@ export function Workspace() {
                             value={conversationTitleDraft}
                             disabled={savingConversationTitle}
                             onChange={(e) => setConversationTitleDraft(e.target.value)}
-                            className="min-w-0 flex-1 rounded border border-[rgba(196,154,108,0.3)] bg-surface px-2.5 py-1 font-serif text-[18px] text-fg outline-none focus:border-accent"
+                            className="min-w-0 flex-1 rounded border border-[rgb(var(--vsub-accent-rgb)/0.3)] bg-surface px-2.5 py-1 font-serif text-[18px] text-fg outline-none focus:border-accent"
                             autoFocus
                           />
                           <button
                             type="submit"
                             data-testid="rename-conversation-submit"
                             disabled={savingConversationTitle || !conversationTitleDraft.trim()}
-                            className="rounded bg-accent px-3 py-1 text-xs font-medium text-[#161514] hover:bg-accent-hover transition-colors disabled:opacity-50 cursor-pointer border-0"
+                            className="rounded bg-accent px-3 py-1 text-xs font-medium text-accent-fg hover:bg-accent-hover transition-colors disabled:opacity-50 cursor-pointer border-0"
                           >
                             保存
                           </button>
@@ -1662,7 +1662,7 @@ export function Workspace() {
                             type="button"
                             disabled={savingConversationTitle}
                             onClick={() => setRenamingConversation(false)}
-                            className="rounded px-2 py-1 text-xs text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0"
+                            className="rounded px-2 py-1 text-xs text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0"
                           >
                             取消
                           </button>
@@ -1686,7 +1686,7 @@ export function Workspace() {
                             setConversationTitleDraft(selectedConversation.title || '');
                             setRenamingConversation(true);
                           }}
-                          className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
+                          className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
                         >
                           <EditIcon className="h-3.5 w-3.5" />
                           <span>重命名</span>
@@ -1696,7 +1696,7 @@ export function Workspace() {
                         type="button"
                         data-testid="export-conversation-btn"
                         onClick={() => void handleExportConversation(selectedConversation)}
-                        className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
+                        className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
                       >
                         <DownloadIcon className="h-3.5 w-3.5" />
                         <span>导出 Markdown</span>
@@ -1708,7 +1708,7 @@ export function Workspace() {
                         message="连同全部消息删除？"
                         confirmLabel="确认删除"
                         onConfirm={() => handleDeleteConversation(selectedConversation.id)}
-                        className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgba(207,132,114,0.08)] hover:text-danger transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
+                        className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgb(var(--vsub-danger-rgb)/0.08)] hover:text-danger transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
                       />
                     </div>
                   </div>
@@ -1849,12 +1849,12 @@ function ProjectForm({
   const [name, setName] = useState(initialName);
   const [description, setDescription] = useState(initialDescription);
   const inputClass =
-    'w-full rounded-md border border-[rgba(196,154,108,0.2)] bg-surface px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-subtle outline-none focus:border-accent focus:ring-1 focus:ring-accent';
+    'w-full rounded-md border border-[rgb(var(--vsub-accent-rgb)/0.2)] bg-surface px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-subtle outline-none focus:border-accent focus:ring-1 focus:ring-accent';
 
   return (
     <form
       data-testid={testId}
-      className="mb-2 space-y-2 rounded-lg border border-[rgba(196,154,108,0.2)] bg-surface p-2.5"
+      className="mb-2 space-y-2 rounded-lg border border-[rgb(var(--vsub-accent-rgb)/0.2)] bg-surface p-2.5"
       onSubmit={(e) => {
         e.preventDefault();
         if (pending) return;
@@ -1893,7 +1893,7 @@ function ProjectForm({
           type="button"
           onClick={onCancel}
           disabled={pending}
-          className="rounded px-2.5 py-1 text-xs text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0"
+          className="rounded px-2.5 py-1 text-xs text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0"
         >
           取消
         </button>
@@ -1901,7 +1901,7 @@ function ProjectForm({
           type="submit"
           data-testid={`${testId}-submit`}
           disabled={pending || !name.trim()}
-          className="rounded bg-accent px-3 py-1 text-xs font-medium text-[#161514] transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer border-0"
+          className="rounded bg-accent px-3 py-1 text-xs font-medium text-accent-fg transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer border-0"
         >
           {pending ? '保存中…' : submitLabel}
         </button>
@@ -1924,7 +1924,7 @@ function EmptyDetailPlaceholder({
       className="flex h-full flex-col items-center justify-center p-8 text-center"
       data-testid="empty-detail-placeholder"
     >
-      <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[rgba(196,154,108,0.08)] text-accent">
+      <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[rgb(var(--vsub-accent-rgb)/0.08)] text-accent">
         <LayersIcon className="h-8 w-8" />
       </div>
       <h3 className="mt-4 text-sm font-semibold text-fg">
