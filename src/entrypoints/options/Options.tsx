@@ -770,16 +770,13 @@ export function Options() {
             hidden={activeCategory !== 'asr'}
             className={activeCategory === 'asr' ? 'mt-8 space-y-6' : 'hidden'}
           >
-            <label className="flex cursor-pointer items-center gap-2 text-xs">
-              <input
-                type="checkbox"
-                id="asr-enabled"
-                name="asr-enabled"
-                checked={settings.asr.enabled}
-                onChange={(event) => update({ asr: { ...settings.asr, enabled: event.target.checked } })}
-              />
-              <span className="font-medium">启用语音识别功能</span>
-            </label>
+            <Switch
+              id="asr-enabled"
+              name="asr-enabled"
+              checked={settings.asr.enabled}
+              onChange={(event) => update({ asr: { ...settings.asr, enabled: event.target.checked } })}
+              label="启用语音识别功能"
+            />
 
             {settings.asr.enabled && (
               <div className="space-y-4 pt-2">
@@ -800,11 +797,9 @@ export function Options() {
 
                 {/* 长密钥整行 */}
                 <Field label="ASR API 密钥">
-                  <input
-                    type="password"
+                  <SecretInput
                     id="asr-api-key"
                     name="asr-api-key"
-                    className={monoInputClass}
                     value={settings.asr.apiKey}
                     onChange={(event) => update({ asr: { ...settings.asr, apiKey: event.target.value } })}
                     placeholder="sk-…"
@@ -1015,24 +1010,21 @@ export function Options() {
               {settings.quickPrompts.map((preset) => (
                 <div
                   key={preset.id}
-                  className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50/50 p-4 dark:border-neutral-800 dark:bg-neutral-900/50"
+                  className={`${cardClass} space-y-3.5`}
                 >
                   <div className="flex flex-wrap items-center gap-3">
-                    <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-400">
-                      <input
-                        type="checkbox"
-                        id={`quick-prompt-enabled-${preset.id}`}
-                        name={`quick-prompt-enabled-${preset.id}`}
-                        checked={preset.enabled}
-                        onChange={(event) => patchPreset(preset.id, { enabled: event.target.checked })}
-                        title="在侧栏启用此快捷操作"
-                      />
-                      <span>启用</span>
-                    </label>
+                    <Switch
+                      id={`quick-prompt-enabled-${preset.id}`}
+                      name={`quick-prompt-enabled-${preset.id}`}
+                      checked={preset.enabled}
+                      onChange={(event) => patchPreset(preset.id, { enabled: event.target.checked })}
+                      title="在侧栏启用此快捷操作"
+                      label="启用"
+                    />
                     <input
                       id={`quick-prompt-name-${preset.id}`}
                       name={`quick-prompt-name-${preset.id}`}
-                      className="min-w-0 flex-1 basis-40 rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-xs font-medium dark:border-neutral-700 dark:bg-neutral-800"
+                      className={`${inputClass} min-w-0 flex-1 basis-40`}
                       aria-label="快捷提示词名称"
                       value={preset.name}
                       onChange={(event) => patchPreset(preset.id, { name: event.target.value })}
@@ -1041,7 +1033,7 @@ export function Options() {
                     <select
                       id={`quick-prompt-scope-${preset.id}`}
                       name={`quick-prompt-scope-${preset.id}`}
-                      className="min-w-0 max-w-full flex-1 rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-xs dark:border-neutral-700 dark:bg-neutral-800 sm:flex-none"
+                      className={`${inputClass} min-w-0 max-w-full flex-1 sm:w-auto sm:flex-none`}
                       aria-label="快捷提示词范围"
                       value={preset.scope}
                       onChange={(event) =>
@@ -1054,7 +1046,7 @@ export function Options() {
                     </select>
                     <button
                       type="button"
-                      className="shrink-0 text-xs text-red-600 transition hover:underline dark:text-red-400 sm:ml-auto"
+                      className={`${dangerLinkClass} shrink-0 sm:ml-auto`}
                       onClick={() => removePreset(preset.id)}
                     >
                       删除
@@ -1067,7 +1059,7 @@ export function Options() {
                       id={`quick-prompt-content-${preset.id}`}
                       name={`quick-prompt-content-${preset.id}`}
                       rows={3}
-                      className={`${inputClass} leading-relaxed font-mono text-xs`}
+                      className={monoInputClass}
                       value={preset.prompt}
                       onChange={(event) => patchPreset(preset.id, { prompt: event.target.value })}
                       placeholder="指令内容..."
@@ -1088,44 +1080,34 @@ export function Options() {
             className={activeCategory === 'sessions' ? 'mt-8 space-y-6' : 'hidden'}
           >
             {/* 会话配置 */}
-            <div className="space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                会话设置
-              </h3>
-              <div className="space-y-2.5">
-                <label className="flex cursor-pointer items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    id="chat-save-history"
-                    name="chat-save-history"
-                    checked={settings.chat.saveHistory}
-                    onChange={(event) =>
-                      update({ chat: { ...settings.chat, saveHistory: event.target.checked } })
-                    }
-                  />
-                  <span>开启会话持久化（自动保存对话记录到本地）</span>
-                </label>
-                <label className="flex cursor-pointer items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    id="chat-auto-title"
-                    name="chat-auto-title"
-                    checked={settings.chat.autoTitle}
-                    onChange={(event) =>
-                      update({ chat: { ...settings.chat, autoTitle: event.target.checked } })
-                    }
-                  />
-                  <span>自动根据首次提问生成简短会话标题</span>
-                </label>
+            <div>
+              <SectionTitle first>会话设置</SectionTitle>
+              <div className="space-y-3">
+                <Switch
+                  id="chat-save-history"
+                  name="chat-save-history"
+                  checked={settings.chat.saveHistory}
+                  onChange={(event) =>
+                    update({ chat: { ...settings.chat, saveHistory: event.target.checked } })
+                  }
+                  label="开启会话持久化（自动保存对话记录到本地）"
+                />
+                <Switch
+                  id="chat-auto-title"
+                  name="chat-auto-title"
+                  checked={settings.chat.autoTitle}
+                  onChange={(event) =>
+                    update({ chat: { ...settings.chat, autoTitle: event.target.checked } })
+                  }
+                  label="自动根据首次提问生成简短会话标题"
+                />
               </div>
             </div>
 
             {/* 导出配置 */}
-            <div className="space-y-3 border-t border-neutral-200 pt-5 dark:border-neutral-800">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                导出设置
-              </h3>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <SectionTitle>导出设置</SectionTitle>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Field
                   label="默认导出格式"
                   hint="导出入口提供明确的默认格式快捷操作，同时保留其他格式选择。"
@@ -1151,23 +1133,22 @@ export function Options() {
                     <option value="json">JSON 结构数据 (.json)</option>
                   </select>
                 </Field>
-                <div className="space-y-1 pt-1 sm:pt-0">
+                <div className="space-y-1.5 pt-1 sm:pt-0">
                   <Field
                     label="时间戳设置"
                     hint="应用于字幕 TXT、Markdown 及双语版本；SRT/VTT 必须保留时轴，JSON 保留结构化时间字段。"
                   >
-                    <label className="flex cursor-pointer items-center gap-2 pt-1 text-xs">
-                      <input
-                        type="checkbox"
+                    <div className="pt-1">
+                      <Switch
                         id="export-include-timestamps"
                         name="export-include-timestamps"
                         checked={settings.export.includeTimestamps}
                         onChange={(event) =>
                           update({ export: { ...settings.export, includeTimestamps: event.target.checked } })
                         }
+                        label="导出时包含时间戳"
                       />
-                      <span>导出时包含时间戳</span>
-                    </label>
+                    </div>
                   </Field>
                 </div>
               </div>
@@ -1607,15 +1588,15 @@ function SiteList({ sites, onChange }: { sites: string[]; onChange: (next: strin
           {sites.map((site) => (
             <li
               key={site}
-              className="flex items-center gap-2 rounded-md border border-neutral-200 bg-neutral-50 px-3 py-1.5 dark:border-neutral-800 dark:bg-neutral-800/50"
+              className="flex items-center gap-2 rounded-[4px] border border-subtle bg-surface px-3 py-1.5"
             >
-              <span className="flex-1 font-mono text-xs font-medium">{site}</span>
-              <span className="font-mono text-xs text-neutral-400 dark:text-neutral-500">
+              <span className="flex-1 font-mono text-[12.5px] text-fg">{site}</span>
+              <span className="font-mono text-[12px] text-fg-subtle">
                 {siteToMatchPattern(site)}
               </span>
               <button
                 type="button"
-                className="text-xs text-red-600 transition hover:underline dark:text-red-400"
+                className={dangerLinkClass}
                 onClick={() => onChange(sites.filter((entry) => entry !== site))}
               >
                 删除
@@ -1646,7 +1627,7 @@ function SiteList({ sites, onChange }: { sites: string[]; onChange: (next: strin
           添加站点
         </button>
       </div>
-      {rejected && <p className="text-xs text-red-600 dark:text-red-400">这不像一个合法的主机名或域名。</p>}
+      {rejected && <p className="text-[12px] text-danger">这不像一个合法的主机名或域名。</p>}
     </div>
   );
 }

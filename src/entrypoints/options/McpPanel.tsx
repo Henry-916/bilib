@@ -2,6 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { send } from '@/core/messaging';
 import type { McpServer } from '@/mcp/types';
 import type { McpStatus } from '@/mcp/client';
+import {
+  buttonClass,
+  cardClass,
+  dangerLinkClass,
+  inputClass,
+  monoInputClass,
+} from './styles';
+import { Field, SecretInput, Switch } from './controls';
 
 /**
  * MCP server settings.
@@ -65,7 +73,7 @@ export function McpPanel({
   };
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       {servers.map((server) => (
         <ServerCard
           key={server.id}
@@ -78,7 +86,7 @@ export function McpPanel({
       ))}
       <button
         type="button"
-        className="rounded-md border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+        className={buttonClass}
         onClick={add}
       >
         + 添加 MCP 服务器
@@ -215,23 +223,20 @@ function ServerCard({
   };
 
   return (
-    <div className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50/50 p-4 dark:border-neutral-800 dark:bg-neutral-900/50">
-      <div className="flex flex-wrap items-center gap-2">
-        <label htmlFor={`mcp-server-${server.id}-enabled`} className="flex shrink-0 cursor-pointer items-center gap-2">
-          <input
-            type="checkbox"
-            id={`mcp-server-${server.id}-enabled`}
-            name={`mcp-server-${server.id}-enabled`}
-            checked={server.enabled}
-            onChange={(e) => onPatch({ enabled: e.target.checked })}
-            title="在对话里启用这台服务器的工具"
-          />
-          <span className="text-xs text-neutral-500 dark:text-neutral-400">启用</span>
-        </label>
+    <div className={`${cardClass} space-y-3.5`}>
+      <div className="flex flex-wrap items-center gap-3">
+        <Switch
+          id={`mcp-server-${server.id}-enabled`}
+          name={`mcp-server-${server.id}-enabled`}
+          checked={server.enabled}
+          onChange={(e) => onPatch({ enabled: e.target.checked })}
+          title="在对话里启用这台服务器的工具"
+          label="启用"
+        />
         <input
           id={`mcp-server-${server.id}-name`}
           name={`mcp-server-${server.id}-name`}
-          className="min-w-0 flex-1 basis-40 rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium dark:border-neutral-700 dark:bg-neutral-800"
+          className={`${inputClass} min-w-0 flex-1 basis-40 font-medium`}
           aria-label="MCP 服务器名称"
           value={server.name}
           onChange={(e) => onPatch({ name: e.target.value })}
@@ -239,34 +244,30 @@ function ServerCard({
         />
         <button
           type="button"
-          className="shrink-0 text-xs text-red-600 transition hover:underline dark:text-red-400"
+          className={`${dangerLinkClass} shrink-0 sm:ml-auto`}
           onClick={onRemove}
         >
           删除
         </button>
       </div>
 
-      <label htmlFor={`mcp-server-${server.id}-url`} className="block">
-        <span className="mb-1 block text-xs font-medium text-neutral-600 dark:text-neutral-400">
-          服务器地址
-        </span>
+      <Field label="服务器地址" htmlFor={`mcp-server-${server.id}-url`}>
         <input
           id={`mcp-server-${server.id}-url`}
           name={`mcp-server-${server.id}-url`}
-          className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-neutral-700 dark:bg-neutral-800"
+          className={monoInputClass}
           value={server.url}
           onChange={(e) => onPatch({ url: e.target.value })}
           placeholder="https://mcp.example.com/mcp"
         />
-      </label>
+      </Field>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <label htmlFor={`mcp-server-${server.id}-auth-mode`} className="block text-xs font-medium text-neutral-600 dark:text-neutral-400">
-          <span className="mb-1 block">认证方式</span>
+        <Field label="认证方式" htmlFor={`mcp-server-${server.id}-auth-mode`}>
           <select
             id={`mcp-server-${server.id}-auth-mode`}
             name={`mcp-server-${server.id}-auth-mode`}
-            className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
+            className={inputClass}
             value={server.authMode}
             onChange={(e) => onPatch({ authMode: e.target.value as McpServer['authMode'] })}
           >
@@ -274,14 +275,13 @@ function ServerCard({
             <option value="bearer">Bearer token</option>
             <option value="none">不需要</option>
           </select>
-        </label>
+        </Field>
 
-        <label htmlFor={`mcp-server-${server.id}-confirm-mode`} className="block text-xs font-medium text-neutral-600 dark:text-neutral-400">
-          <span className="mb-1 block">执行前确认</span>
+        <Field label="执行前确认" htmlFor={`mcp-server-${server.id}-confirm-mode`}>
           <select
             id={`mcp-server-${server.id}-confirm-mode`}
             name={`mcp-server-${server.id}-confirm-mode`}
-            className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
+            className={inputClass}
             value={server.confirmMode}
             onChange={(e) => onPatch({ confirmMode: e.target.value as McpServer['confirmMode'] })}
           >
@@ -289,49 +289,45 @@ function ServerCard({
             <option value="all">每次都问</option>
             <option value="none">从不</option>
           </select>
-        </label>
+        </Field>
 
-        <label htmlFor={`mcp-server-${server.id}-tool-prefix`} className="block text-xs font-medium text-neutral-600 dark:text-neutral-400">
-          <span className="mb-1 block">工具名前缀</span>
+        <Field label="工具名前缀" htmlFor={`mcp-server-${server.id}-tool-prefix`}>
           <input
             id={`mcp-server-${server.id}-tool-prefix`}
             name={`mcp-server-${server.id}-tool-prefix`}
-            className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 font-mono text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
+            className={monoInputClass}
             value={server.toolPrefix}
             onChange={(e) => onPatch({ toolPrefix: e.target.value })}
             placeholder="notion"
           />
-        </label>
+        </Field>
       </div>
 
       {server.authMode === 'bearer' && (
-        <label htmlFor={`mcp-server-${server.id}-token`} className="block">
-          <span className="mb-1 block text-xs font-medium text-neutral-600 dark:text-neutral-400">Token</span>
-          <input
-            type="password"
+        <Field label="Token" htmlFor={`mcp-server-${server.id}-token`}>
+          <SecretInput
             id={`mcp-server-${server.id}-token`}
             name={`mcp-server-${server.id}-token`}
-            className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-neutral-700 dark:bg-neutral-800"
             value={server.token}
             onChange={(e) => onPatch({ token: e.target.value })}
           />
-        </label>
+        </Field>
       )}
 
       {status?.authExpiredAt != null && (
         <p
           role="status"
           aria-live="polite"
-          className="rounded bg-amber-50 px-2 py-1 text-xs text-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+          className="rounded-[4px] bg-[rgb(var(--vsub-warn-rgb)/0.08)] px-3 py-2 text-[12.5px] text-warn"
         >
           上次调用时这台服务器拒绝了认证，重新连接一次。
         </p>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          className="rounded border border-neutral-300 px-2 py-1 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-600 dark:hover:bg-neutral-800"
+          className={buttonClass}
           onClick={() => void connect()}
           disabled={busy != null || !server.url}
         >
@@ -339,7 +335,7 @@ function ServerCard({
         </button>
         <button
           type="button"
-          className="rounded border border-neutral-300 px-2 py-1 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-600 dark:hover:bg-neutral-800"
+          className={buttonClass}
           onClick={() => void test()}
           disabled={busy != null || !server.url}
         >
@@ -347,13 +343,13 @@ function ServerCard({
         </button>
         <button
           type="button"
-          className="rounded border border-neutral-300 px-2 py-1 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-600 dark:hover:bg-neutral-800"
+          className={buttonClass}
           onClick={() => void disconnect()}
           disabled={busy != null}
         >
           断开
         </button>
-        <span role="status" aria-live="polite" className="text-neutral-500 dark:text-neutral-400">
+        <span role="status" aria-live="polite" className="text-[12.5px] text-fg-muted">
           {status?.authorized ? '已授权' : '未授权'} · {status?.toolCount ?? 0} 个工具
         </span>
       </div>
@@ -363,45 +359,39 @@ function ServerCard({
           role={message.ok ? 'status' : 'alert'}
           aria-live={message.ok ? 'polite' : 'assertive'}
           aria-atomic="true"
-          className={`text-xs ${
-            message.ok ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
-          }`}
+          className={`text-[12.5px] ${message.ok ? 'text-ok' : 'text-danger'}`}
         >
           {message.text}
         </p>
       )}
 
       {(status?.tools.length ?? 0) > 0 && (
-        <details className="text-xs">
-          <summary className="cursor-pointer text-neutral-500 dark:text-neutral-400">
+        <details className="text-[12.5px]">
+          <summary className="cursor-pointer text-fg-muted hover:text-fg-body">
             选择要给模型用的工具（不勾就是全都给）
           </summary>
-          <ul className="mt-1 max-h-56 space-y-0.5 overflow-y-auto">
+          <ul className="mt-2 max-h-56 space-y-2 overflow-y-auto">
             {status!.tools.map((tool) => {
               const toolId = `mcp-server-${server.id}-tool-${tool.name}`;
               return (
                 <li key={tool.name}>
-                  <label htmlFor={toolId} className="flex items-start gap-1.5">
-                    <input
-                      type="checkbox"
-                      id={toolId}
-                      name={toolId}
-                      className="mt-1"
-                      checked={server.allowTools == null || server.allowTools.includes(tool.name)}
-                      onChange={(e) => toggleTool(tool.name, e.target.checked)}
-                    />
-                    <span>
-                      <span className="font-mono">{tool.name}</span>
-                      {tool.write && (
-                        <span className="ml-1 rounded bg-amber-100 px-1 text-amber-800 dark:bg-amber-900 dark:text-amber-200">
-                          写
-                        </span>
-                      )}
-                      <span className="block text-neutral-500 dark:text-neutral-400">
-                        {tool.description}
+                  <Switch
+                    id={toolId}
+                    name={toolId}
+                    checked={server.allowTools == null || server.allowTools.includes(tool.name)}
+                    onChange={(e) => toggleTool(tool.name, e.target.checked)}
+                    label={
+                      <span>
+                        <span className="font-mono text-fg">{tool.name}</span>
+                        {tool.write && (
+                          <span className="ml-1.5 rounded-[3px] bg-[rgb(var(--vsub-warn-rgb)/0.12)] px-1 text-[11px] text-warn font-sans">
+                            写
+                          </span>
+                        )}
                       </span>
-                    </span>
-                  </label>
+                    }
+                    description={tool.description}
+                  />
                 </li>
               );
             })}

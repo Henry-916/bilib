@@ -292,10 +292,9 @@ describe("Options component navigation and behaviors", () => {
       asrTab?.props.onClick();
     });
 
-    const asrSpan = renderer.root.findAllByType("span").find((s) => s.props.children === "启用语音识别功能");
-    const asrCheckbox = asrSpan?.parent?.findByType("input");
+    const asrCheckbox = renderer.root.findByProps({ id: "asr-enabled" });
     await act(async () => {
-      asrCheckbox?.props.onChange({ target: { checked: true } });
+      asrCheckbox.props.onChange({ target: { checked: true } });
     });
 
     // 3. Switch back to providers
@@ -500,10 +499,9 @@ describe("Options component navigation and behaviors", () => {
     expect(sessionsText).toContain("自动根据首次提问生成简短会话标题");
 
     // Toggle saveHistory to false
-    const saveHistorySpan = sessionsPanel.findAllByType("span").find((s) => s.props.children?.includes("开启会话持久化"));
-    const saveHistoryCheckbox = saveHistorySpan?.parent?.findByType("input");
+    const saveHistoryCheckbox = sessionsPanel.findByProps({ id: "chat-save-history" });
     await act(async () => {
-      saveHistoryCheckbox?.props.onChange({ target: { checked: false } });
+      saveHistoryCheckbox.props.onChange({ target: { checked: false } });
     });
 
     // Change default export format to SRT
@@ -513,10 +511,9 @@ describe("Options component navigation and behaviors", () => {
     });
 
     // Toggle includeTimestamps to false
-    const tsSpan = sessionsPanel.findAllByType("span").find((s) => s.props.children === "导出时包含时间戳");
-    const tsCheckbox = tsSpan?.parent?.findByType("input");
+    const tsCheckbox = sessionsPanel.findByProps({ id: "export-include-timestamps" });
     await act(async () => {
-      tsCheckbox?.props.onChange({ target: { checked: false } });
+      tsCheckbox.props.onChange({ target: { checked: false } });
     });
 
     // Click Save
@@ -575,9 +572,8 @@ describe("Options component navigation and behaviors", () => {
     });
 
     const knowledgePanel = renderer.root.findByProps({ id: "panel-knowledge" });
-    const autoIndexSpan = knowledgePanel.findAllByType("span").find((s) => s.props.children === "获取字幕后自动建立个人知识库索引");
-    expect(autoIndexSpan).toBeDefined();
-    const autoIndexCheckbox = autoIndexSpan?.parent?.findByType("input");
+    const autoIndexCheckbox = knowledgePanel.findAllByType("input").find((input) => input.props.id === "knowledge-auto-index");
+    expect(autoIndexCheckbox?.props.role).toBe("switch");
     expect(autoIndexCheckbox?.props.checked).toBe(false);
     await act(async () => {
       autoIndexCheckbox?.props.onChange({ target: { checked: true } });
@@ -613,10 +609,9 @@ describe("Options component navigation and behaviors", () => {
     });
 
     // Enable ASR to inspect input controls
-    const asrSpan = renderer.root.findAllByType("span").find((s) => s.props.children === "启用语音识别功能");
-    const asrCheckbox = asrSpan?.parent?.findByType("input");
+    const asrCheckbox = renderer.root.findByProps({ id: "asr-enabled" });
     await act(async () => {
-      asrCheckbox?.props.onChange({ target: { checked: true } });
+      asrCheckbox.props.onChange({ target: { checked: true } });
     });
 
     const asrPanel = renderer.root.findByProps({ id: "panel-asr" });
