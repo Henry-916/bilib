@@ -231,6 +231,9 @@ describe('ReferenceList Component & Interaction Layer', () => {
       const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
       expect(chip.props.title).toBe('跳转到时间 01:05 - 02:05');
       expect(chip.props['aria-label']).toBe('跳转到时间 01:05 - 02:05');
+
+      const item = renderer.root.findByProps({ 'data-testid': 'reference-item' });
+      expect(item.props.style?.boxShadow).toBe('inset 2px 0 0 0 var(--vsub-cue-bar)');
     });
 
     it('uses "打开来源，引用时间 …" copy when reference belongs to another video', () => {
@@ -249,6 +252,9 @@ describe('ReferenceList Component & Interaction Layer', () => {
       const chip = renderer.root.findByProps({ 'data-testid': 'reference-time-chip' });
       expect(chip.props.title).toBe('打开来源，引用时间 00:40 - 01:20');
       expect(chip.props['aria-label']).toBe('打开来源，引用时间 00:40 - 01:20');
+
+      const item = renderer.root.findByProps({ 'data-testid': 'reference-item' });
+      expect(item.props.style?.boxShadow).toBeUndefined();
     });
 
     it('uses neutral "打开来源，引用时间 …" copy when action state / currentVideo is omitted', () => {
@@ -1109,6 +1115,40 @@ describe('ReferenceList Component & Interaction Layer', () => {
         expect(chip.props.className).toContain('h-[22px]');
         expect(chip.props.className).toContain('bg-accent-soft');
         expect(chip.props.className).toContain('text-accent-text');
+      });
+
+      it('applies inset 2px cue-bar shadow to current video reference row and leaves others without shadow', () => {
+        const activeVideo: VideoInfo = {
+          tid: 'youtube',
+          vid: 'vid-123',
+          url: 'https://www.youtube.com/watch?v=vid-123',
+          title: 'Current Active Video',
+          durationMs: 300000,
+        };
+        const currentRef = makeReference({
+          id: 'ref-current',
+          sourceId: 'source:video:youtube:vid-123',
+          url: 'https://www.youtube.com/watch?v=vid-123',
+          fromMs: 65000,
+          toMs: 125000,
+        });
+        const otherRef = makeReference({
+          id: 'ref-other',
+          sourceId: 'source:video:youtube:other-video',
+          url: 'https://www.youtube.com/watch?v=other-video',
+          fromMs: 40000,
+          toMs: 80000,
+        });
+
+        let renderer!: ReactTestRenderer;
+        act(() => {
+          renderer = create(<ReferenceList references={[currentRef, otherRef]} currentVideo={activeVideo} />);
+        });
+
+        const items = renderer.root.findAllByProps({ 'data-testid': 'reference-item' });
+        expect(items).toHaveLength(2);
+        expect(items[0]!.props.style?.boxShadow).toBe('inset 2px 0 0 0 var(--vsub-cue-bar)');
+        expect(items[1]!.props.style?.boxShadow).toBeUndefined();
       });
     });
   });

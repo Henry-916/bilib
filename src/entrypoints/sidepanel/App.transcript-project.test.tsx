@@ -399,13 +399,13 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
     expect(translatedTab.props['aria-selected']).toBe(false);
     expect(bilingualTab.props['aria-selected']).toBe(false);
 
-    // 4. Untranslated noncurrent tabs use #8c8275, inset copper underline, and exact title
-    expect(translatedTab.props.className).toContain('text-[#8c8275]');
-    expect(translatedTab.props.style?.boxShadow).toContain('inset 0 -1px 0 0 rgba(196,154,108,.22)');
+    // 4. Untranslated noncurrent tabs use fg-subtle, inset copper underline, and exact title
+    expect(translatedTab.props.className).toContain('text-fg-subtle');
+    expect(translatedTab.props.style?.boxShadow).toContain('inset 0 -1px 0 0 rgb(var(--vsub-accent-rgb) / .22)');
     expect(translatedTab.props.title).toBe('还没翻译 —— 点一下会先用当前模型翻译全部 2 条');
 
-    expect(bilingualTab.props.className).toContain('text-[#8c8275]');
-    expect(bilingualTab.props.style?.boxShadow).toContain('inset 0 -1px 0 0 rgba(196,154,108,.22)');
+    expect(bilingualTab.props.className).toContain('text-fg-subtle');
+    expect(bilingualTab.props.style?.boxShadow).toContain('inset 0 -1px 0 0 rgb(var(--vsub-accent-rgb) / .22)');
     expect(bilingualTab.props.title).toBe('还没翻译 —— 点一下会先用当前模型翻译全部 2 条');
 
     // 5. Follow playback switch is present with role="switch"
@@ -474,7 +474,7 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
     // 4. Verify transcript-translate-progress bar appears
     const progressEl = pane.findByProps({ 'data-testid': 'transcript-translate-progress' });
     expect(progressEl).toBeDefined();
-    expect(progressEl.props.style?.backgroundColor).toBe('rgba(196, 154, 108, 0.14)');
+    expect(progressEl.props.style?.backgroundColor).toBe('rgb(var(--vsub-accent-rgb) / 0.14)');
 
     // 5. Verify cancel button testid is present
     const cancelBtn = pane.findByProps({ 'data-testid': 'transcript-translate-cancel' });
@@ -653,6 +653,7 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
     const activeCue = cueButtons[0]!;
     expect(activeCue.props.className).toContain('bg-cue');
     expect(activeCue.props.className).toContain('border-cue');
+    expect(activeCue.props.style?.boxShadow).toBe('inset 2px 0 0 0 var(--vsub-cue-bar)');
 
     const activeTimestampSpan = activeCue.findAllByType('span')[0]!;
     expect(activeTimestampSpan.props.className).toContain('w-[52px]');
@@ -663,8 +664,9 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
     // Second cue is inactive
     const inactiveCue = cueButtons[1]!;
     expect(inactiveCue.props.className).not.toContain('bg-cue');
+    expect(inactiveCue.props.style?.boxShadow).toBeUndefined();
     const inactiveTimestampSpan = inactiveCue.findAllByType('span')[0]!;
-    expect(inactiveTimestampSpan.props.className).toContain('text-[#6e655a]');
+    expect(inactiveTimestampSpan.props.className).toContain('text-fg-faint');
     expect(getNodeText(inactiveTimestampSpan)).not.toContain('✦');
   });
 

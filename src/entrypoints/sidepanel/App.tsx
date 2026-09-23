@@ -1166,9 +1166,9 @@ export function App() {
                 title={disabled ? '没有字幕可看' : undefined}
                 className={`flex items-baseline gap-1.5 pb-[7px] font-serif text-[14.5px] transition-colors ${
                   active
-                    ? 'text-[#eee5d9] shadow-[inset_0_-1px_0_0_var(--vsub-accent)]'
+                    ? 'text-fg-strong shadow-[inset_0_-1px_0_0_var(--vsub-accent)]'
                     : disabled
-                      ? 'text-[#5a5249] cursor-not-allowed'
+                      ? 'text-fg-disabled cursor-not-allowed'
                       : 'text-fg-muted hover:text-fg'
                 }`}
                 onClick={() => handleSelectTab(name)}
@@ -1177,7 +1177,7 @@ export function App() {
                 {isTranscript && cueCount > 0 ? (
                   <span
                     data-testid="tab-transcript-count"
-                    className={`font-mono text-[10px] ${active ? 'text-[#a3937c]' : 'text-fg-subtle'}`}
+                    className={`font-mono text-[10px] ${active ? 'text-accent-label' : 'text-fg-subtle'}`}
                   >
                     {cueCount}
                   </span>
@@ -1761,7 +1761,7 @@ function ChatInput({
             <button
               type="button"
               key={prompt.id}
-              className="truncate rounded-[6px] border border-[rgba(196,154,108,0.16)] bg-surface py-2.5 text-center font-serif text-[13.5px] text-fg-body transition hover:border-[rgba(196,154,108,0.4)] disabled:opacity-40"
+              className="truncate rounded-[6px] border border-[rgb(var(--vsub-accent-rgb)/0.16)] bg-surface py-2.5 text-center font-serif text-[13.5px] text-fg-body transition hover:border-[rgb(var(--vsub-accent-rgb)/0.4)] disabled:opacity-40"
               disabled={isPromptDisabled(prompt, hasVideo, tabId, isProjectScoped)}
               onClick={() => runPrompt(chat, hasVideo, tabId, prompt, onSend, onSummarize, isProjectScoped, effectiveAtMs)}
             >
@@ -1770,7 +1770,7 @@ function ChatInput({
           ))}
         </div>
       )}
-      <div className="dock relative rounded-[7px] border border-strong bg-surface p-[5px_6px_6px] transition-all focus-within:border-accent">
+      <div className="dock relative rounded-[7px] border border-input bg-surface p-[5px_6px_6px] shadow-[var(--vsub-shadow-dock)] transition-all focus-within:border-accent">
         {captureError && (
           <div
             role="alert"
@@ -1807,7 +1807,7 @@ function ChatInput({
         <label className="sr-only" htmlFor="chat-input-textarea">提问</label>
         <textarea
           id="chat-input-textarea"
-          className="w-full resize-none border-0 bg-transparent p-[8px_9px_6px] font-serif text-[14.5px] leading-[1.6] text-fg outline-none placeholder:text-fg-subtle disabled:cursor-not-allowed disabled:text-[#5a5249]"
+          className="w-full resize-none border-0 bg-transparent p-[8px_9px_6px] font-serif text-[14.5px] leading-[1.6] text-fg outline-none placeholder:text-fg-subtle disabled:cursor-not-allowed disabled:text-fg-disabled"
           rows={2}
           value={draft}
           disabled={!hasVideo && !isProjectScoped}
@@ -1827,7 +1827,7 @@ function ChatInput({
               onClick={() => void captureFrame()}
               disabled={!hasVideo || tabId == null || capturing}
               aria-label="截图提问"
-              className="flex h-[30px] w-[30px] items-center justify-center rounded-[15px] border-0 bg-transparent text-fg-muted transition hover:bg-accent-soft hover:text-fg disabled:cursor-not-allowed disabled:text-[#5a5249] disabled:hover:bg-transparent"
+              className="flex h-[30px] w-[30px] items-center justify-center rounded-[15px] border-0 bg-transparent text-fg-muted transition hover:bg-accent-soft hover:text-fg disabled:cursor-not-allowed disabled:text-fg-disabled disabled:hover:bg-transparent"
               title="截取当前播放的视频帧画面"
             >
               <CameraIcon className={`h-4 w-4 ${capturing ? 'animate-pulse' : ''}`} />
@@ -1846,7 +1846,7 @@ function ChatInput({
                     data-testid="chat-time-anchor-clear"
                     aria-label="移除时间点，改为提问整片"
                     title="移除时间点，改为提问整片"
-                    className="flex h-[17px] w-[17px] cursor-pointer items-center justify-center rounded-[3px] border-0 bg-transparent text-[rgba(211,169,120,0.6)] hover:text-accent-text"
+                    className="flex h-[17px] w-[17px] cursor-pointer items-center justify-center rounded-[3px] border-0 bg-transparent text-[rgb(var(--vsub-accent-rgb)/0.7)] hover:text-accent-text"
                   >
                     <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round">
                       <path d="M5 5l14 14M19 5L5 19" />
@@ -1860,7 +1860,7 @@ function ChatInput({
                   data-testid="chat-time-anchor-restore"
                   title="把当前播放时间点带上"
                   aria-label="把当前播放时间点带上"
-                  className="chip-in inline-flex h-[23px] cursor-pointer items-center rounded-[4px] border border-[rgba(196,154,108,0.18)] bg-transparent px-2 font-mono text-[10.5px] text-fg-muted hover:text-fg"
+                  className="chip-in inline-flex h-[23px] cursor-pointer items-center rounded-[4px] border border-[rgb(var(--vsub-accent-rgb)/0.18)] bg-transparent px-2 font-mono text-[10.5px] text-fg-muted hover:text-fg"
                 >
                   ＋ {formatTimestamp(currentMs!)}
                 </button>
@@ -1924,7 +1924,7 @@ function Switch({
         <span
           className="h-[15px] w-[26px] rounded-[3px] transition-colors"
           style={{
-            backgroundColor: checked ? 'rgba(196,154,108,.5)' : 'rgba(196,154,108,.14)',
+            backgroundColor: checked ? 'rgb(var(--vsub-accent-rgb) / 0.5)' : 'rgb(var(--vsub-accent-rgb) / 0.14)',
           }}
         />
         <span
@@ -2075,7 +2075,7 @@ function ExportTranscriptMenu({
   const defaultMeta = DEFAULT_FORMAT_MAP[defaultFormat] || DEFAULT_FORMAT_MAP.markdown;
 
   return (
-    <div className="relative inline-flex items-center rounded-[4px] border border-[rgba(196,154,108,.18)] bg-panel" ref={menuRef}>
+    <div className="relative inline-flex items-center rounded-[4px] border border-[rgb(var(--vsub-accent-rgb)/0.18)] bg-panel" ref={menuRef}>
       <button
         type="button"
         onClick={() => exportFile(defaultMeta.format)}
@@ -2089,14 +2089,14 @@ function ExportTranscriptMenu({
       <button
         type="button"
         onClick={() => setOpen(!open)}
-        className="border-l border-[rgba(196,154,108,.18)] px-1 py-0.5 text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg-muted"
+        className="border-l border-[rgb(var(--vsub-accent-rgb)/0.18)] px-1 py-0.5 text-fg-subtle transition-colors hover:bg-surface-hover hover:text-fg-muted"
         title="更多导出格式"
         aria-label="更多导出格式"
       >
         <ChevronRightIcon className={`h-3 w-3 transition-transform ${open ? 'rotate-90' : 'rotate-0'}`} />
       </button>
       {open && (
-        <div className="absolute right-0 top-full z-20 mt-1 w-40 rounded-[4px] border border-[rgba(196,154,108,.18)] bg-panel py-1 shadow-lg">
+        <div className="absolute right-0 top-full z-20 mt-1 w-40 rounded-[4px] border border-[rgb(var(--vsub-accent-rgb)/0.18)] bg-panel py-1 shadow-lg">
           {options.map(([format, label]) => {
             const isDefault = format === defaultMeta.format;
             return (
@@ -2279,15 +2279,15 @@ function TranscriptPane({
     const isCurrent = translation.viewMode === mode;
     if (isCurrent) {
       return {
-        className: 'text-[#e3d8c8]',
-        style: { boxShadow: 'inset 0 -1px 0 0 rgba(196,154,108,.6)' },
+        className: 'text-fg-strong',
+        style: { boxShadow: 'inset 0 -1px 0 0 rgb(var(--vsub-accent-rgb) / .6)' },
         title: undefined,
       };
     }
     if (mode !== 'original' && !isTranslated) {
       return {
-        className: 'text-[#8c8275]',
-        style: { boxShadow: 'inset 0 -1px 0 0 rgba(196,154,108,.22)' },
+        className: 'text-fg-subtle',
+        style: { boxShadow: 'inset 0 -1px 0 0 rgb(var(--vsub-accent-rgb) / .22)' },
         title: `还没翻译 —— 点一下会先用当前模型翻译全部 ${cues.length} 条`,
       };
     }
@@ -2369,7 +2369,7 @@ function TranscriptPane({
                   type="button"
                   data-testid="transcript-translate-cancel"
                   onClick={handleCancelTranslation}
-                  className="inline-flex h-4 w-4 items-center justify-center rounded text-[#8c8275] transition-colors hover:text-fg cursor-pointer"
+                  className="inline-flex h-4 w-4 items-center justify-center rounded text-fg-subtle transition-colors hover:text-fg cursor-pointer"
                   title="取消翻译"
                   aria-label="取消翻译"
                 >
@@ -2413,7 +2413,7 @@ function TranscriptPane({
         <div
           data-testid="transcript-translate-progress"
           className="h-[2px] w-full shrink-0 overflow-hidden"
-          style={{ backgroundColor: 'rgba(196, 154, 108, 0.14)' }}
+          style={{ backgroundColor: 'rgb(var(--vsub-accent-rgb) / 0.14)' }}
         >
           <div
             className="h-full bg-accent"
@@ -2427,7 +2427,7 @@ function TranscriptPane({
 
       {/* Subtitle Search Box */}
       <div className="px-3.5 pt-2.5 pb-1 shrink-0">
-        <div className="flex items-center gap-2 rounded-[4px] border border-[rgba(196,154,108,.18)] bg-surface px-2.5 py-1.5 focus-within:border-[rgba(196,154,108,.4)] transition-colors">
+        <div className="flex items-center gap-2 rounded-[4px] border border-input bg-surface px-2.5 py-1.5 focus-within:border-[rgb(var(--vsub-accent-rgb)/0.4)] transition-colors">
           <span className="font-mono text-accent-label text-[11px] shrink-0 select-none">✦</span>
           <input
             type="search"
@@ -2472,26 +2472,27 @@ function TranscriptPane({
                 className={`cue flex w-full items-start gap-2.5 rounded-[4px] p-2.5 text-left transition-colors cursor-pointer ${
                   isActive
                     ? 'border border-cue bg-cue'
-                    : 'border border-transparent hover:bg-[rgba(196,154,108,.04)]'
+                    : 'border border-transparent hover:bg-[rgb(var(--vsub-accent-rgb)/0.04)]'
                 }`}
+                style={isActive ? { boxShadow: 'inset 2px 0 0 0 var(--vsub-cue-bar)' } : undefined}
                 onClick={() => onSeek(cue.fromMs)}
                 data-cue-idx={cue.idx}
                 data-font-size={subtitleSettings.fontSize}
               >
                 <span
                   className={`cue-marker shrink-0 font-mono tabular-nums w-[52px] pt-0.5 text-[9.5px] ${
-                    isActive ? 'cue-marker-playing font-bold text-accent-text' : 'text-[#6e655a]'
+                    isActive ? 'cue-marker-playing font-bold text-accent-text' : 'text-fg-faint'
                   }`}
                 >
                   {isActive ? '✦ ' : ''}{formatTimestamp(cue.fromMs)}
                 </span>
                 <span
                   className={`lines flex min-w-0 flex-1 flex-col gap-0.5 font-serif ${sizeStyle.cueText} leading-snug ${
-                    isActive ? 'text-fg' : 'text-[#cdc4b8]'
+                    isActive ? 'text-fg' : 'text-fg-quiet'
                   }`}
                 >
                   {translation.viewMode === 'translation' && translatedText ? (
-                    <span className="zh row-in font-serif text-[13px] leading-[1.65] text-[#b5a893]">
+                    <span className="zh row-in font-serif text-[13px] leading-[1.65] text-fg-quiet">
                       {translatedText}
                     </span>
                   ) : (
@@ -2502,7 +2503,7 @@ function TranscriptPane({
                       {translation.viewMode === 'bilingual' && translatedText && (
                         <span
                           className={`zh row-in font-serif text-[13px] leading-[1.65] ${sizeStyle.translatedSecondary} ${
-                            isActive ? 'text-[#b5a893]' : 'text-[#8f8578]'
+                            isActive ? 'text-fg-quiet' : 'text-fg-subtle'
                           }`}
                         >
                           {translatedText}
@@ -2524,7 +2525,7 @@ function TranscriptPane({
       >
         <span
           data-testid="transcript-bottom-label"
-          className="text-[10px] uppercase tracking-[0.2em] font-serif text-[#6e655a]"
+          className="text-[10px] uppercase tracking-[0.2em] font-serif text-fg-faint"
         >
           {bottomLabel}
         </span>
@@ -2543,7 +2544,7 @@ function TranscriptPane({
 
       {selection && selectionPos && (
         <div
-          className="fixed z-30 flex items-center gap-1 rounded-[4px] border border-[rgba(196,154,108,.18)] bg-panel p-1 shadow-lg"
+          className="fixed z-30 flex items-center gap-1 rounded-[4px] border border-[rgb(var(--vsub-accent-rgb)/0.18)] bg-panel p-1 shadow-lg"
           style={{
             top: `${Math.min(selectionPos.y, window.innerHeight - 50)}px`,
             left: `${Math.max(10, Math.min(selectionPos.x, window.innerWidth - 140))}px`,

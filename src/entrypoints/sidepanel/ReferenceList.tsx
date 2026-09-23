@@ -341,6 +341,7 @@ export function ReferenceList({
             <div
               key={ref.id}
               className="flex items-center justify-between gap-2 rounded-lg border border-neutral-200/60 bg-white/70 px-2 py-1 text-xs transition-colors hover:border-neutral-300 dark:border-neutral-700/50 dark:bg-neutral-900/40 dark:hover:border-neutral-600"
+              style={isCurrent ? { boxShadow: 'inset 2px 0 0 0 var(--vsub-cue-bar)' } : undefined}
               data-testid="reference-item"
             >
               <div className="flex min-w-0 flex-1 items-center gap-1">
@@ -384,7 +385,7 @@ export function ReferenceList({
                   }}
                   className={
                     skin === 'exlibris'
-                      ? 'inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[3px] border border-[rgba(196,154,108,0.22)] bg-accent-soft px-2 font-mono text-[10.5px] font-medium leading-none text-accent-text transition hover:bg-accent-soft-hover motion-safe:active:scale-95'
+                      ? 'inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[3px] border border-[rgb(var(--vsub-accent-rgb)/0.22)] bg-accent-soft px-2 font-mono text-[10.5px] font-medium leading-none text-accent-text transition hover:bg-accent-soft-hover motion-safe:active:scale-95'
                       : 'inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-200/80 bg-blue-50/90 px-1.5 py-0.5 font-mono text-[10px] font-medium text-blue-700 transition hover:bg-blue-100 hover:text-blue-900 motion-safe:active:scale-95 dark:border-blue-900/60 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/80'
                   }
                   title={actionLabel}

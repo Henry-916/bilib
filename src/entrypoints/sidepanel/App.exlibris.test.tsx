@@ -681,7 +681,7 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     expect(textarea.props.className).toContain('text-[14.5px]');
 
     const dock = renderer.root.findAllByType('div').find(
-      (d) => typeof d.props.className === 'string' && d.props.className.includes('bg-surface') && d.props.className.includes('border-strong'),
+      (d) => typeof d.props.className === 'string' && d.props.className.includes('bg-surface') && d.props.className.includes('border-input'),
     );
     expect(dock).toBeDefined();
     expect(dock!.props.className).toContain('rounded-[7px]');
