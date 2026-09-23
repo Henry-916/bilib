@@ -78,16 +78,16 @@ export function Switch({
         />
       </span>
       {displayLabel || description ? (
-        <div className="min-w-0">
+        <span className="min-w-0 block">
           {displayLabel ? (
-            <div className="text-[13px] text-fg-body">{displayLabel}</div>
+            <span className="text-[13px] text-fg-body block">{displayLabel}</span>
           ) : null}
           {description ? (
-            <div className="mt-0.5 text-[11.5px] leading-relaxed text-fg-subtle">
+            <span className="mt-0.5 text-[11.5px] leading-relaxed text-fg-subtle block">
               {description}
-            </div>
+            </span>
           ) : null}
-        </div>
+        </span>
       ) : null}
     </label>
   );

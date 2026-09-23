@@ -14,11 +14,16 @@ import { McpPanel } from './McpPanel';
 import { KnowledgeRetrievalPanel } from './KnowledgeRetrievalPanel';
 import {
   buttonClass,
+  cardClass,
+  dangerButtonClass,
+  dangerLinkClass,
   inputClass,
   linkButtonClass,
   monoInputClass,
   primaryButtonClass,
 } from './styles';
+import { Field, SecretInput, SectionTitle, SegmentedRadio, Switch } from './controls';
+import { THEME_PREVIEW_DARK, THEME_PREVIEW_LIGHT } from './themePreview';
 
 export type CategoryId =
   | 'providers'
@@ -131,7 +136,54 @@ const PRESETS: Array<Pick<Provider, 'name' | 'baseURL' | 'model'>> = [
   { name: 'Groq', baseURL: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
 ];
 
+const THEME_OPTIONS: Array<{ id: Theme; label: string; description: string }> = [
+  { id: 'system', label: '跟随系统', description: '跟随浏览器 / 操作系统' },
+  { id: 'light', label: '浅色', description: '暖白纸 · 墨色正文' },
+  { id: 'dark', label: '深色', description: '暖黑 · 铜色' },
+];
+
 type CleanupTarget = 'transcripts' | 'conversations' | 'knowledge' | 'all';
+
+const CLEANUP_ROWS: Array<{
+  target: CleanupTarget;
+  title: string;
+  description: string;
+  buttonText: string;
+  danger?: boolean;
+}> = [
+  {
+    target: 'transcripts',
+    title: '字幕缓存',
+    description: '已抓取的字幕会删除，下次打开视频时重新抓取。',
+    buttonText: '清空字幕缓存',
+  },
+  {
+    target: 'conversations',
+    title: '历史会话',
+    description: '侧边栏和工作区里的全部对话记录。项目和来源保留。',
+    buttonText: '清空历史会话',
+  },
+  {
+    target: 'knowledge',
+    title: '个人知识库',
+    description: '删除所有来源的切片与向量索引，之后要重新建立索引。',
+    buttonText: '清空个人知识库',
+  },
+  {
+    target: 'all',
+    title: '全部本地数据',
+    description: '以上三项一起清空。设置、API 密钥和 MCP 配置不受影响。',
+    buttonText: '清空全部本地数据',
+    danger: true,
+  },
+];
+
+function formatStorageBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) {
+    return `${Math.round(bytes / 1024)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 export function Options() {
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
@@ -147,7 +199,12 @@ export function Options() {
   const [storageStats, setStorageStats] = useState<StorageUsageInfo | null>(null);
   const [cleanupError, setCleanupError] = useState<string | null>(null);
   const [cleanupMessage, setCleanupMessage] = useState<string | null>(null);
+  const [askingTarget, setAskingTarget] = useState<CleanupTarget | null>(null);
+  const [isClearing, setIsClearing] = useState(false);
   const categoryButtonRefs = useRef<Partial<Record<CategoryId, HTMLButtonElement | null>>>({});
+  const cleanupButtonRefs = useRef<Partial<Record<CleanupTarget, HTMLButtonElement | null>>>({});
+  const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
+  const themeButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const refreshStats = async () => {
     try {
@@ -270,9 +327,30 @@ export function Options() {
     }
   };
 
-  const clearData = async (target: CleanupTarget) => {
+  const handleAsk = (target: CleanupTarget) => {
     setCleanupError(null);
     setCleanupMessage(null);
+    setAskingTarget(target);
+  };
+
+  useEffect(() => {
+    if (askingTarget) {
+      cancelButtonRef.current?.focus?.();
+    }
+  }, [askingTarget]);
+
+  const handleCancel = (target: CleanupTarget) => {
+    setAskingTarget(null);
+    setTimeout(() => {
+      cleanupButtonRefs.current[target]?.focus?.();
+    }, 0);
+  };
+
+  const executeClear = async (target: CleanupTarget) => {
+    setIsClearing(true);
+    setCleanupError(null);
+    setCleanupMessage(null);
+
     const label =
       target === 'transcripts'
         ? '已缓存的字幕'
@@ -282,18 +360,41 @@ export function Options() {
             ? '个人知识库索引'
             : '全部本地数据';
 
-    if (!window.confirm(`确定要清空${label}吗？此操作无法撤销。`)) return;
-
     try {
       const result = await send({ type: 'CLEAR_STORAGE_DATA', target });
       if (!result.ok) {
         setCleanupError(result.error);
         return;
       }
+      setAskingTarget(null);
       await refreshStats();
       setCleanupMessage(`已清理${label}。`);
+      setTimeout(() => {
+        cleanupButtonRefs.current[target]?.focus?.();
+      }, 0);
     } catch (error: unknown) {
       setCleanupError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsClearing(false);
+    }
+  };
+
+  const handleThemeKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex = -1;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      nextIndex = (index + 1) % THEME_OPTIONS.length;
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      nextIndex = (index - 1 + THEME_OPTIONS.length) % THEME_OPTIONS.length;
+    }
+    if (nextIndex !== -1) {
+      const nextTheme = THEME_OPTIONS[nextIndex];
+      if (nextTheme) {
+        applyTheme(nextTheme.id);
+        update({ theme: nextTheme.id });
+        themeButtonRefs.current[nextIndex]?.focus?.();
+      }
     }
   };
 
@@ -490,14 +591,13 @@ export function Options() {
             hidden={activeCategory !== 'providers'}
             className={activeCategory === 'providers' ? 'mt-8 space-y-6' : 'hidden'}
           >
-
             {settings.providers.length === 0 && (
-              <div className="rounded-lg border border-dashed border-neutral-300 p-6 text-center text-neutral-500 dark:border-neutral-700 dark:text-neutral-400">
+              <div className="rounded-[6px] border border-dashed border-strong p-6 text-center text-fg-subtle">
                 还没有配置模型，请点击下方预设或添加自定义模型。
               </div>
             )}
 
-            <div className="space-y-4">
+            <div className="space-y-3.5">
               {settings.providers.map((provider) => {
                 const isTesting = testing[provider.id] ?? false;
                 const testResult = testResults[provider.id];
@@ -506,26 +606,32 @@ export function Options() {
                 return (
                   <div
                     key={provider.id}
-                    className={`space-y-4 rounded-lg border p-4 transition ${
+                    className={`${cardClass} flex flex-col gap-3.5 transition ${
                       isActive
-                        ? 'border-blue-500/80 bg-blue-50/20 dark:border-blue-500/50 dark:bg-blue-950/10'
-                        : 'border-neutral-200 bg-neutral-50/50 dark:border-neutral-800 dark:bg-neutral-900/50'
+                        ? 'border-[rgb(var(--vsub-accent-rgb)/0.35)] bg-[rgb(var(--vsub-accent-rgb)/0.05)]'
+                        : ''
                     }`}
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200/70 pb-3 dark:border-neutral-800">
-                      <label className="flex cursor-pointer items-center gap-2">
-                        <input
-                          type="radio"
-                          id={`provider-active-${provider.id}`}
-                          name="active-provider"
-                          checked={isActive}
-                          onChange={() => update({ activeProviderId: provider.id })}
-                        />
-                        <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                          {isActive ? '当前激活使用' : '设为默认'}
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-baseline gap-2.5 min-w-0">
+                        <span className="font-serif text-[16px] text-fg truncate">
+                          {provider.name.trim() || '未命名'}
                         </span>
-                      </label>
-                      <div className="flex items-center gap-2">
+                        {isActive ? (
+                          <span className="inline-flex items-center h-5 px-1.5 rounded-[3px] bg-accent-soft-hover text-accent-text text-[11.5px] shrink-0 font-sans">
+                            ✦ 当前使用
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className={linkButtonClass}
+                            onClick={() => update({ activeProviderId: provider.id })}
+                          >
+                            设为当前使用
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
                         <button
                           type="button"
                           disabled={isTesting || !provider.baseURL || !provider.model}
@@ -536,7 +642,7 @@ export function Options() {
                         </button>
                         <button
                           type="button"
-                          className="text-xs text-red-600 transition hover:underline dark:text-red-400"
+                          className={dangerLinkClass}
                           onClick={() => removeProvider(provider.id)}
                         >
                           删除
@@ -545,22 +651,39 @@ export function Options() {
                     </div>
 
                     {testResult && (
-                      <div
-                        role={testResult.ok ? 'status' : 'alert'}
-                        aria-live={testResult.ok ? 'polite' : 'assertive'}
-                        aria-atomic="true"
-                        className={`rounded-lg px-3 py-2 text-xs ${
-                          testResult.ok
-                            ? 'bg-green-50 text-green-700 dark:bg-green-950/40 dark:text-green-300'
-                            : 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
-                        }`}
-                      >
-                        {testResult.message}
-                      </div>
+                      testResult.ok ? (
+                        <div
+                          role="status"
+                          aria-live="polite"
+                          className="flex items-center gap-1.5 text-ok text-[12px]"
+                        >
+                          <svg
+                            width="12"
+                            height="12"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M5 12.5l4.5 4.5L19 7.5" />
+                          </svg>
+                          {testResult.message}
+                        </div>
+                      ) : (
+                        <div
+                          role="alert"
+                          aria-live="assertive"
+                          className="rounded-[4px] bg-[rgb(var(--vsub-danger-rgb)/0.08)] px-2.5 py-2 text-[12px] text-danger"
+                        >
+                          {testResult.message}
+                        </div>
+                      )
                     )}
 
-                    {/* 宽屏响应式排版：相关字段并排 */}
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
                       <Field label="名称">
                         <input
                           id={`provider-name-${provider.id}`}
@@ -583,7 +706,6 @@ export function Options() {
                       </Field>
                     </div>
 
-                    {/* 长 URL 整行 */}
                     <Field label="Base URL">
                       <input
                         id={`provider-base-url-${provider.id}`}
@@ -595,40 +717,34 @@ export function Options() {
                       />
                     </Field>
 
-                    {/* 长密钥整行 */}
                     <Field label="API 密钥">
-                      <input
-                        type="password"
+                      <SecretInput
                         id={`provider-api-key-${provider.id}`}
                         name={`provider-api-key-${provider.id}`}
-                        className={monoInputClass}
                         value={provider.apiKey}
                         onChange={(event) => patchProvider(provider.id, { apiKey: event.target.value })}
                         placeholder="sk-…"
                       />
                     </Field>
 
-                    <label className="flex cursor-pointer items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400">
-                      <input
-                        type="checkbox"
-                        id={`provider-vision-${provider.id}`}
-                        name={`provider-vision-${provider.id}`}
-                        checked={provider.capabilities?.vision ?? false}
-                        onChange={(event) =>
-                          patchProvider(provider.id, {
-                            capabilities: { ...provider.capabilities, vision: event.target.checked },
-                          })
-                        }
-                      />
-                      <span>支持视觉 / 多模态截帧问答</span>
-                    </label>
+                    <Switch
+                      id={`provider-vision-${provider.id}`}
+                      name={`provider-vision-${provider.id}`}
+                      checked={provider.capabilities?.vision ?? false}
+                      onChange={(event) =>
+                        patchProvider(provider.id, {
+                          capabilities: { ...provider.capabilities, vision: event.target.checked },
+                        })
+                      }
+                      label="支持视觉 / 多模态截帧问答"
+                    />
                   </div>
                 );
               })}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 border-t border-neutral-200 pt-4 dark:border-neutral-800">
-              <span className="text-xs text-neutral-500">快速添加预设：</span>
+            <div className="mt-5 flex flex-wrap items-center gap-2">
+              <span className="text-fg-subtle text-[12px]">快速添加预设：</span>
               {PRESETS.map((preset) => (
                 <button
                   type="button"
@@ -772,47 +888,33 @@ export function Options() {
             className={activeCategory === 'subtitle' ? 'mt-8 space-y-6' : 'hidden'}
           >
             {/* 字幕抓取与显示 */}
-            <div className="space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                字幕抓取与显示
-              </h3>
-              <div className="space-y-2.5">
-                <label className="flex cursor-pointer items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    id="auto-fetch-on-load"
-                    name="auto-fetch-on-load"
-                    checked={settings.autoFetchOnLoad}
-                    onChange={(event) => update({ autoFetchOnLoad: event.target.checked })}
-                  />
-                  <span>打开侧栏时自动抓取当前视频字幕</span>
-                </label>
-                <div className="space-y-1">
-                  <label className="flex cursor-pointer items-center gap-2 text-xs">
-                    <input
-                      type="checkbox"
-                      id="subtitle-bilingual"
-                      name="subtitle-bilingual"
-                      checked={settings.subtitle.bilingual}
-                      onChange={(event) =>
-                        update({ subtitle: { ...settings.subtitle, bilingual: event.target.checked } })
-                      }
-                    />
-                    <span className="font-medium">默认双语字幕</span>
-                  </label>
-                  <p className="pl-5 text-[11px] leading-relaxed text-neutral-400 dark:text-neutral-500">
-                    有有效译文时默认以双语对照展示；在面板中手动切换后，当前视频与语言内保留选择；无译文时显示原文，不自动发起付费翻译。
-                  </p>
-                </div>
+            <div>
+              <SectionTitle first>字幕抓取与显示</SectionTitle>
+              <div className="space-y-4">
+                <Switch
+                  id="auto-fetch-on-load"
+                  name="auto-fetch-on-load"
+                  checked={settings.autoFetchOnLoad}
+                  onChange={(event) => update({ autoFetchOnLoad: event.target.checked })}
+                  label="打开侧栏时自动抓取当前视频字幕"
+                />
+                <Switch
+                  id="subtitle-bilingual"
+                  name="subtitle-bilingual"
+                  checked={settings.subtitle.bilingual}
+                  onChange={(event) =>
+                    update({ subtitle: { ...settings.subtitle, bilingual: event.target.checked } })
+                  }
+                  label="默认双语字幕"
+                  description="有有效译文时默认以双语对照展示；在面板中手动切换后，当前视频与语言内保留选择；无译文时显示原文，不自动发起付费翻译。"
+                />
               </div>
             </div>
 
             {/* 语言与排版 */}
-            <div className="space-y-3 border-t border-neutral-200 pt-5 dark:border-neutral-800">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                语言与排版
-              </h3>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div>
+              <SectionTitle>语言与排版</SectionTitle>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
                 <Field
                   label="首选字幕语言"
                   hint="视频提供多条字幕轨时优先抓取哪一条；没有匹配的就用第一条。界面始终是中文。"
@@ -847,29 +949,32 @@ export function Options() {
                     <option value="ko">한국어 (ko)</option>
                   </select>
                 </Field>
-                <Field
-                  label="字幕字号"
-                  hint="实时改变侧栏字幕正文及译文字号（小 / 中 / 大），保持排版可读。"
-                >
-                  <select
+              </div>
+
+              <div className="mt-5 space-y-1.5">
+                <span id="subtitle-font-size-label" className="block text-[12.5px] text-fg-body">
+                  字幕字号
+                </span>
+                <div>
+                  <SegmentedRadio
                     id="subtitle-font-size"
-                    name="subtitle-font-size"
-                    className={inputClass}
+                    ariaLabelledBy="subtitle-font-size-label"
                     value={settings.subtitle.fontSize}
-                    onChange={(event) =>
+                    onChange={(fontSize) =>
                       update({
-                        subtitle: {
-                          ...settings.subtitle,
-                          fontSize: event.target.value as Settings['subtitle']['fontSize'],
-                        },
+                        subtitle: { ...settings.subtitle, fontSize },
                       })
                     }
-                  >
-                    <option value="sm">小 (sm)</option>
-                    <option value="base">中 (base)</option>
-                    <option value="lg">大 (lg)</option>
-                  </select>
-                </Field>
+                    options={[
+                      { value: 'sm', label: '小', className: 'font-serif text-[12px]' },
+                      { value: 'base', label: '中', className: 'font-serif text-[14px]' },
+                      { value: 'lg', label: '大', className: 'font-serif text-[16px]' },
+                    ]}
+                  />
+                </div>
+                <span className="block text-[11.5px] leading-relaxed text-fg-subtle">
+                  实时改变侧栏字幕正文及译文字号（小 / 中 / 大），保持排版可读。
+                </span>
               </div>
             </div>
           </section>
@@ -1079,24 +1184,226 @@ export function Options() {
             hidden={activeCategory !== 'appearance'}
             className={activeCategory === 'appearance' ? 'mt-8 space-y-6' : 'hidden'}
           >
-            <div className="max-w-xs">
-              <Field label="界面主题" hint="设置插件界面明暗主题显示风格。">
-                <select
-                  id="appearance-theme"
-                  name="appearance-theme"
-                  className={inputClass}
-                  value={settings.theme}
-                  onChange={(event) => {
-                    const theme = event.target.value as Theme;
-                    applyTheme(theme);
-                    update({ theme });
-                  }}
-                >
-                  <option value="system">跟随浏览器/操作系统</option>
-                  <option value="light">浅色模式</option>
-                  <option value="dark">深色模式</option>
-                </select>
-              </Field>
+            <div>
+              <SectionTitle first>界面主题</SectionTitle>
+              <div
+                role="radiogroup"
+                aria-label="界面主题"
+                className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-[640px]"
+              >
+                {THEME_OPTIONS.map((t, index) => {
+                  const isChecked = settings.theme === t.id;
+                  const tabIndex = isChecked ? 0 : -1;
+
+                  return (
+                    <button
+                      key={t.id}
+                      ref={(el) => {
+                        themeButtonRefs.current[index] = el;
+                      }}
+                      type="button"
+                      role="radio"
+                      aria-checked={isChecked}
+                      tabIndex={tabIndex}
+                      onClick={() => {
+                        applyTheme(t.id);
+                        update({ theme: t.id });
+                      }}
+                      onKeyDown={(event) => handleThemeKeyDown(event, index)}
+                      className={`rounded-[6px] p-2.5 border text-left cursor-pointer transition focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-soft ${
+                        isChecked
+                          ? 'border-[rgb(var(--vsub-accent-rgb)/0.5)] bg-[rgb(var(--vsub-accent-rgb)/0.06)]'
+                          : 'border-subtle bg-transparent'
+                      }`}
+                    >
+                      {/* 92px 高的缩略图 */}
+                      <div className="h-[92px] flex overflow-hidden rounded-[4px] border border-subtle">
+                        {t.id === 'system' ? (
+                          <>
+                            {/* 左半深色 */}
+                            <div
+                              className="flex-1 min-w-0 h-full p-[10px_10px_0_10px] flex flex-col gap-1.5"
+                              style={{ backgroundColor: THEME_PREVIEW_DARK.bg }}
+                            >
+                              <span
+                                style={{
+                                  width: '22px',
+                                  height: '2px',
+                                  backgroundColor: THEME_PREVIEW_DARK.bar,
+                                }}
+                              />
+                              <span
+                                className="rounded-[2px]"
+                                style={{
+                                  width: '80%',
+                                  height: '4px',
+                                  backgroundColor: THEME_PREVIEW_DARK.line,
+                                }}
+                              />
+                              <span
+                                className="rounded-[2px]"
+                                style={{
+                                  width: '60%',
+                                  height: '4px',
+                                  backgroundColor: THEME_PREVIEW_DARK.line,
+                                }}
+                              />
+                              <span
+                                className="rounded-[2px]"
+                                style={{
+                                  width: '70%',
+                                  height: '4px',
+                                  backgroundColor: THEME_PREVIEW_DARK.line,
+                                }}
+                              />
+                            </div>
+                            {/* 右半浅色 */}
+                            <div
+                              className="flex-1 min-w-0 h-full p-[10px_10px_0_10px] flex flex-col gap-1.5"
+                              style={{ backgroundColor: THEME_PREVIEW_LIGHT.bg }}
+                            >
+                              <span
+                                style={{
+                                  width: '22px',
+                                  height: '2px',
+                                  backgroundColor: THEME_PREVIEW_LIGHT.bar,
+                                }}
+                              />
+                              <span
+                                className="rounded-[2px]"
+                                style={{
+                                  width: '80%',
+                                  height: '4px',
+                                  backgroundColor: THEME_PREVIEW_LIGHT.line,
+                                }}
+                              />
+                              <span
+                                className="rounded-[2px]"
+                                style={{
+                                  width: '60%',
+                                  height: '4px',
+                                  backgroundColor: THEME_PREVIEW_LIGHT.line,
+                                }}
+                              />
+                              <span
+                                className="rounded-[2px]"
+                                style={{
+                                  width: '70%',
+                                  height: '4px',
+                                  backgroundColor: THEME_PREVIEW_LIGHT.line,
+                                }}
+                              />
+                            </div>
+                          </>
+                        ) : t.id === 'light' ? (
+                          <div
+                            className="flex-1 min-w-0 h-full p-[10px_10px_0_10px] flex flex-col gap-1.5"
+                            style={{ backgroundColor: THEME_PREVIEW_LIGHT.bg }}
+                          >
+                            <span
+                              style={{
+                                width: '22px',
+                                height: '2px',
+                                backgroundColor: THEME_PREVIEW_LIGHT.bar,
+                              }}
+                            />
+                            <span
+                              className="rounded-[2px]"
+                              style={{
+                                width: '80%',
+                                height: '4px',
+                                backgroundColor: THEME_PREVIEW_LIGHT.line,
+                              }}
+                            />
+                            <span
+                              className="rounded-[2px]"
+                              style={{
+                                width: '60%',
+                                height: '4px',
+                                backgroundColor: THEME_PREVIEW_LIGHT.line,
+                              }}
+                            />
+                            <span
+                              className="rounded-[2px]"
+                              style={{
+                                width: '70%',
+                                height: '4px',
+                                backgroundColor: THEME_PREVIEW_LIGHT.line,
+                              }}
+                            />
+                          </div>
+                        ) : (
+                          <div
+                            className="flex-1 min-w-0 h-full p-[10px_10px_0_10px] flex flex-col gap-1.5"
+                            style={{ backgroundColor: THEME_PREVIEW_DARK.bg }}
+                          >
+                            <span
+                              style={{
+                                width: '22px',
+                                height: '2px',
+                                backgroundColor: THEME_PREVIEW_DARK.bar,
+                              }}
+                            />
+                            <span
+                              className="rounded-[2px]"
+                              style={{
+                                width: '80%',
+                                height: '4px',
+                                backgroundColor: THEME_PREVIEW_DARK.line,
+                              }}
+                            />
+                            <span
+                              className="rounded-[2px]"
+                              style={{
+                                width: '60%',
+                                height: '4px',
+                                backgroundColor: THEME_PREVIEW_DARK.line,
+                              }}
+                            />
+                            <span
+                              className="rounded-[2px]"
+                              style={{
+                                width: '70%',
+                                height: '4px',
+                                backgroundColor: THEME_PREVIEW_DARK.line,
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 名称与铜色勾 */}
+                      <div className="flex items-center justify-between mt-2.5">
+                        <span className="font-serif text-[14px] text-fg">
+                          {t.label}
+                        </span>
+                        {isChecked && (
+                          <span className="text-accent flex items-center shrink-0">
+                            <svg
+                              width="14"
+                              height="14"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M5 12.5l4.5 4.5L19 7.5" />
+                            </svg>
+                          </span>
+                        )}
+                      </div>
+
+                      {/* 说明 */}
+                      <div className="mt-0.5 text-[11.5px] text-fg-subtle text-left">
+                        {t.description}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </section>
 
@@ -1109,87 +1416,170 @@ export function Options() {
             hidden={activeCategory !== 'storage'}
             className={activeCategory === 'storage' ? 'mt-8 space-y-6' : 'hidden'}
           >
-            <div className="flex items-center justify-between">
-              <span className="text-[12.5px] font-semibold text-fg-muted">占用</span>
+            <div className="flex items-baseline justify-between">
+              <SectionTitle first className="!mb-0">
+                占用
+              </SectionTitle>
               <button
                 type="button"
-                className={linkButtonClass}
+                className={`inline-flex items-center gap-1.5 ${linkButtonClass}`}
                 onClick={() => void refreshStats()}
               >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
+                  <path d="M21 3v5h-5" />
+                </svg>
                 刷新统计
               </button>
             </div>
 
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <Stat label="已存视频字幕" value={storageStats?.transcriptsCount ?? 0} />
-              <Stat label="历史问答会话" value={storageStats?.conversationsCount ?? 0} />
-              <Stat label="对话消息总数" value={storageStats?.messagesCount ?? 0} />
-              <Stat
-                label="知识库视频数"
-                value={`${storageStats?.knowledgeDocumentsCount ?? 0} (${storageStats?.knowledgeChunksCount ?? 0} 片)`}
-              />
+              <div className="rounded-[6px] border border-subtle bg-surface px-4 py-3.5">
+                <div className="text-[12px] text-fg-subtle">已存视频字幕</div>
+                <div className="mt-2 flex items-baseline gap-1.5">
+                  <span className="font-mono text-[22px] text-fg">
+                    {storageStats?.transcriptsCount ?? 0}
+                  </span>
+                  <span className="text-[12px] text-fg-subtle">个</span>
+                </div>
+              </div>
+
+              <div className="rounded-[6px] border border-subtle bg-surface px-4 py-3.5">
+                <div className="text-[12px] text-fg-subtle">历史问答会话</div>
+                <div className="mt-2 flex items-baseline gap-1.5">
+                  <span className="font-mono text-[22px] text-fg">
+                    {storageStats?.conversationsCount ?? 0}
+                  </span>
+                  <span className="text-[12px] text-fg-subtle">段</span>
+                </div>
+              </div>
+
+              <div className="rounded-[6px] border border-subtle bg-surface px-4 py-3.5">
+                <div className="text-[12px] text-fg-subtle">对话消息总数</div>
+                <div className="mt-2 flex items-baseline gap-1.5">
+                  <span className="font-mono text-[22px] text-fg">
+                    {storageStats?.messagesCount ?? 0}
+                  </span>
+                  <span className="text-[12px] text-fg-subtle">条</span>
+                </div>
+              </div>
+
+              <div className="rounded-[6px] border border-subtle bg-surface px-4 py-3.5">
+                <div className="text-[12px] text-fg-subtle">知识库视频数</div>
+                <div className="mt-2 flex items-baseline gap-1.5">
+                  <span className="font-mono text-[22px] text-fg">
+                    {storageStats?.knowledgeDocumentsCount ?? 0}
+                  </span>
+                  <span className="text-[12px] text-fg-subtle">
+                    个 · {storageStats?.knowledgeChunksCount ?? 0} 片
+                  </span>
+                </div>
+              </div>
             </div>
 
-            <div className="text-xs text-neutral-500 dark:text-neutral-400">
-              预估存储占用：{Math.round((storageStats?.estimatedBytes ?? 0) / 1024)} KB
-            </div>
+            <p className="text-[12px] text-fg-subtle">
+              估计占用{' '}
+              <span className="font-mono text-fg-body">
+                {formatStorageBytes(storageStats?.estimatedBytes ?? 0)}
+              </span>
+            </p>
 
-            <div className="flex flex-wrap gap-2 pt-2">
-              <button
-                type="button"
-                className={buttonClass}
-                onClick={() => void clearData('transcripts')}
-              >
-                清空字幕缓存
-              </button>
-              <button
-                type="button"
-                className={buttonClass}
-                onClick={() => void clearData('conversations')}
-              >
-                清空历史会话
-              </button>
-              <button
-                type="button"
-                className={buttonClass}
-                onClick={() => void clearData('knowledge')}
-              >
-                清空个人知识库
-              </button>
-              <button
-                type="button"
-                className="rounded-md border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 transition hover:bg-red-100 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-900/60"
-                onClick={() => void clearData('all')}
-              >
-                清空全部本地数据
-              </button>
+            <div>
+              <SectionTitle>清理</SectionTitle>
+              <div className="flex flex-col gap-0.5">
+                {CLEANUP_ROWS.map((row) => {
+                  const isAsking = askingTarget === row.target;
+
+                  return (
+                    <div
+                      key={row.target}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 -mx-3 rounded-[4px] hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)] transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <div
+                          className={`text-[13px] ${
+                            row.danger ? 'text-danger font-medium' : 'text-fg'
+                          }`}
+                        >
+                          {row.title}
+                        </div>
+                        <div className="mt-0.5 text-[11.5px] leading-relaxed text-fg-subtle">
+                          {row.description}
+                        </div>
+                      </div>
+
+                      <div className="shrink-0 flex items-center">
+                        {isAsking ? (
+                          <div className="inline-flex items-center gap-2 text-[12.5px] text-danger">
+                            <span>不能撤销，确定吗？</span>
+                            <button
+                              type="button"
+                              disabled={isClearing}
+                              onClick={() => void executeClear(row.target)}
+                              className="h-7 px-2.5 rounded-[4px] border border-[rgb(var(--vsub-danger-rgb)/0.4)] bg-[rgb(var(--vsub-danger-rgb)/0.1)] text-danger text-[12px] font-medium hover:bg-[rgb(var(--vsub-danger-rgb)/0.15)] disabled:opacity-40 disabled:cursor-not-allowed transition"
+                            >
+                              确认清空
+                            </button>
+                            <button
+                              ref={cancelButtonRef}
+                              type="button"
+                              disabled={isClearing}
+                              onClick={() => handleCancel(row.target)}
+                              className="h-7 px-2 text-[12px] text-fg-muted hover:text-fg hover:underline disabled:opacity-40 transition"
+                            >
+                              取消
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            ref={(el) => {
+                              cleanupButtonRefs.current[row.target] = el;
+                            }}
+                            type="button"
+                            disabled={isClearing}
+                            className={row.danger ? dangerButtonClass : buttonClass}
+                            onClick={() => handleAsk(row.target)}
+                          >
+                            {row.buttonText}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
             {cleanupError && (
               <div
                 role="alert"
-                className="rounded-lg bg-red-50 p-3 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300"
+                className="rounded-[4px] bg-[rgb(var(--vsub-danger-rgb)/0.08)] px-3 py-2 text-[12px] text-danger"
               >
                 清理失败：{cleanupError}
               </div>
             )}
             {cleanupMessage && (
-              <div role="status" aria-live="polite" className="text-xs text-green-600 dark:text-green-400">
+              <div
+                role="status"
+                aria-live="polite"
+                className="text-ok text-[12px]"
+              >
                 {cleanupMessage}
               </div>
             )}
           </section>
         </div>
       </main>
-    </div>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: ReactNode }) {
-  return (
-    <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3 text-center dark:border-neutral-800 dark:bg-neutral-800/50">
-      <div className="text-lg font-semibold tracking-tight">{value}</div>
-      <div className="mt-0.5 text-[11px] text-neutral-500 dark:text-neutral-400">{label}</div>
     </div>
   );
 }
@@ -1258,28 +1648,5 @@ function SiteList({ sites, onChange }: { sites: string[]; onChange: (next: strin
       </div>
       {rejected && <p className="text-xs text-red-600 dark:text-red-400">这不像一个合法的主机名或域名。</p>}
     </div>
-  );
-}
-
-function Field({
-  label,
-  hint,
-  children,
-}: {
-  label: string;
-  /** One line under the control, for settings whose effect is not obvious. */
-  hint?: string;
-  children: ReactNode;
-}) {
-  return (
-    <label className="block">
-      <span className="mb-1 block text-xs font-medium text-neutral-600 dark:text-neutral-400">{label}</span>
-      {children}
-      {hint && (
-        <span className="mt-1 block text-[11px] leading-relaxed text-neutral-400 dark:text-neutral-500">
-          {hint}
-        </span>
-      )}
-    </label>
   );
 }

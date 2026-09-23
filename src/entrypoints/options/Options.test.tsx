@@ -378,33 +378,55 @@ describe("Options component navigation and behaviors", () => {
       storageTab?.props.onClick();
     });
 
-    // 1. Cancelled confirm does not clear data
-    confirmMock.mockReturnValueOnce(false);
+    // 1. Initial click shows in-place confirmation without sending message
     const clearTranscriptsBtn = renderer.root.findAllByType("button").find((b) => b.props.children === "清空字幕缓存");
     await act(async () => {
       clearTranscriptsBtn?.props.onClick();
     });
     expect(send.mock.calls.some(([m]) => m.type === "CLEAR_STORAGE_DATA")).toBe(false);
 
-    // 2. Confirmed cleanup sends CLEAR_STORAGE_DATA
-    confirmMock.mockReturnValueOnce(true);
+    // Confirmation row appears with "确认清空" and "取消"
+    let confirmBtn = renderer.root.findAllByType("button").find((b) => b.props.children === "确认清空");
+    const cancelBtn = renderer.root.findAllByType("button").find((b) => b.props.children === "取消");
+    expect(confirmBtn).toBeDefined();
+    expect(cancelBtn).toBeDefined();
+
+    // 2. Clicking cancel dismisses confirmation without sending message
     await act(async () => {
-      clearTranscriptsBtn?.props.onClick();
+      cancelBtn?.props.onClick();
+    });
+    expect(send.mock.calls.some(([m]) => m.type === "CLEAR_STORAGE_DATA")).toBe(false);
+    expect(renderer.root.findAllByType("button").find((b) => b.props.children === "确认清空")).toBeUndefined();
+
+    // 3. Click again and confirm cleanup sends CLEAR_STORAGE_DATA
+    const clearTranscriptsBtnAgain = renderer.root.findAllByType("button").find((b) => b.props.children === "清空字幕缓存");
+    await act(async () => {
+      clearTranscriptsBtnAgain?.props.onClick();
+    });
+    confirmBtn = renderer.root.findAllByType("button").find((b) => b.props.children === "确认清空");
+    await act(async () => {
+      confirmBtn?.props.onClick();
       await Promise.resolve();
     });
     expect(send.mock.calls.some(([m]) => m.type === "CLEAR_STORAGE_DATA" && m.target === "transcripts")).toBe(true);
 
-    // 3. Failed cleanup displays error alert
-    confirmMock.mockReturnValueOnce(true);
+    // 4. Failed cleanup displays error alert
     const clearKnowledgeBtn = renderer.root.findAllByType("button").find((b) => b.props.children === "清空个人知识库");
     await act(async () => {
       clearKnowledgeBtn?.props.onClick();
+    });
+    const confirmKnowledgeBtn = renderer.root.findAllByType("button").find((b) => b.props.children === "确认清空");
+    await act(async () => {
+      confirmKnowledgeBtn?.props.onClick();
       await Promise.resolve();
     });
 
     const errorAlert = renderer.root.findByProps({ role: "alert" });
     expect(errorAlert.children).toContain("清理失败：");
     expect(errorAlert.children).toContain("知识库正忙");
+
+    // Assert window.confirm was never called
+    expect(confirmMock).not.toHaveBeenCalled();
   });
 
   it("modifies subtitle settings in panel-subtitle and export settings in panel-sessions separately and submits them on save", async () => {
@@ -432,17 +454,15 @@ describe("Options component navigation and behaviors", () => {
     expect(allText).toContain("打开侧栏时自动抓取当前视频字幕");
 
     // Toggle autoFetchOnLoad
-    const autoFetchSpan = subtitlePanel.findAllByType("span").find((s) => s.props.children === "打开侧栏时自动抓取当前视频字幕");
-    const autoFetchCheckbox = autoFetchSpan?.parent?.findByType("input");
+    const autoFetchCheckbox = subtitlePanel.findByProps({ id: "auto-fetch-on-load" });
     await act(async () => {
-      autoFetchCheckbox?.props.onChange({ target: { checked: true } });
+      autoFetchCheckbox.props.onChange({ target: { checked: true } });
     });
 
     // Toggle bilingual checkbox
-    const bilingualSpan = subtitlePanel.findAllByType("span").find((s) => s.props.children === "默认双语字幕");
-    const bilingualCheckbox = bilingualSpan?.parent?.findByType("input");
+    const bilingualCheckbox = subtitlePanel.findByProps({ id: "subtitle-bilingual" });
     await act(async () => {
-      bilingualCheckbox?.props.onChange({ target: { checked: true } });
+      bilingualCheckbox.props.onChange({ target: { checked: true } });
     });
 
     // Change preferred subtitle language
@@ -457,10 +477,13 @@ describe("Options component navigation and behaviors", () => {
       targetLangSelect?.props.onChange({ target: { value: "ja" } });
     });
 
-    // Change fontSize to lg
-    const fontSizeSelect = subtitlePanel.findAllByType("select").find((s) => s.props.value === "sm");
+    // Change fontSize to lg via SegmentedRadio
+    const fontRadioLg = subtitlePanel
+      .findAllByType("button")
+      .find((b) => b.props.role === "radio" && b.props.children === "大");
+    expect(fontRadioLg).toBeDefined();
     await act(async () => {
-      fontSizeSelect?.props.onChange({ target: { value: "lg" } });
+      fontRadioLg?.props.onClick();
     });
 
     // 2. Navigate to sessions panel (会话与导出)
@@ -532,10 +555,17 @@ describe("Options component navigation and behaviors", () => {
     });
 
     const appearancePanel = renderer.root.findByProps({ id: "panel-appearance" });
-    const themeSelect = appearancePanel.findByType("select");
-    expect(themeSelect.props.value).toBe("system");
+    const themeRadios = appearancePanel.findAllByType("button").filter((b) => b.props.role === "radio");
+    expect(themeRadios).toHaveLength(3);
+    const systemRadio = themeRadios.find((b) => b.props["aria-checked"] === true);
+    expect(systemRadio).toBeDefined();
+
+    const darkRadio = themeRadios.find((b) =>
+      b.findAll((node) => node.props.children === "深色").length > 0
+    );
+    expect(darkRadio).toBeDefined();
     await act(async () => {
-      themeSelect.props.onChange({ target: { value: "dark" } });
+      darkRadio?.props.onClick();
     });
 
     // 2. Navigate to knowledge tab
@@ -638,6 +668,232 @@ describe("Options component navigation and behaviors", () => {
     expect(lastCall![0].settings.asr.baseURL).toBe("https://my-ws.cn-beijing.maas.aliyuncs.com");
     expect(lastCall![0].settings.asr.model).toBe("qwen-audio-3.0-asr-flash");
     expect(lastCall![0].settings.asr.language).toBe("zh");
+  });
+
+  it("allows setting non-active provider as active via 设为当前使用 and includes it on save", async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Options />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 1. Add a second provider (DeepSeek)
+    const addPresetBtn = renderer.root
+      .findAllByType("button")
+      .find((b) => b.children.some((c) => typeof c === "string" && c.includes("DeepSeek")));
+    expect(addPresetBtn).toBeDefined();
+    await act(async () => {
+      addPresetBtn?.props.onClick();
+    });
+
+    const providersPanel = renderer.root.findByProps({ id: "panel-providers" });
+    const setActiveBtn = providersPanel
+      .findAllByType("button")
+      .find((b) => b.props.children === "设为当前使用");
+    expect(setActiveBtn).toBeDefined();
+
+    // Click "设为当前使用"
+    await act(async () => {
+      setActiveBtn?.props.onClick();
+    });
+
+    // DeepSeek should now display "✦ 当前使用"
+    const currentActiveBadges = providersPanel.findAll((n) => n.children?.includes("✦ 当前使用"));
+    expect(currentActiveBadges.length).toBeGreaterThan(0);
+
+    // Save settings
+    const saveButton = renderer.root.findAllByType("button").find((b) => b.props.children === "保存设置");
+    await act(async () => {
+      saveButton?.props.onClick();
+      await Promise.resolve();
+    });
+
+    const setCalls = send.mock.calls.filter(([m]) => m.type === "SET_SETTINGS");
+    const lastCall = setCalls[setCalls.length - 1];
+    expect(lastCall![0].settings.activeProviderId).not.toBe("prov-1");
+  });
+
+  it("renders accessible Switch with role=switch and preserves id", async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Options />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Switch to subtitle panel
+    const subtitleTab = renderer.root.findAll((node) => node.props.role === "tab").find((t) => t.props.id === "tab-subtitle");
+    await act(async () => {
+      subtitleTab?.props.onClick();
+    });
+
+    const switchInput = renderer.root
+      .findAllByType("input")
+      .find((i) => i.props.id === "auto-fetch-on-load");
+    expect(switchInput).toBeDefined();
+    expect(switchInput?.props.type).toBe("checkbox");
+    expect(switchInput?.props.role).toBe("switch");
+  });
+
+  it("toggles SecretInput password and text visibility with aria-pressed updates", async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Options />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const keyInput = renderer.root
+      .findAllByType("input")
+      .find((i) => i.props.id === "provider-api-key-prov-1");
+    expect(keyInput).toBeDefined();
+    expect(keyInput?.props.type).toBe("password");
+
+    const eyeButton = renderer.root.findAllByType("button").find((b) => b.props["aria-label"] === "显示密钥");
+    expect(eyeButton).toBeDefined();
+    expect(eyeButton?.props["aria-pressed"]).toBe(false);
+
+    // Click eye button
+    await act(async () => {
+      eyeButton?.props.onClick();
+    });
+
+    const keyInputText = renderer.root
+      .findAllByType("input")
+      .find((i) => i.props.id === "provider-api-key-prov-1");
+    expect(keyInputText?.props.type).toBe("text");
+
+    const hideButton = renderer.root.findAllByType("button").find((b) => b.props["aria-label"] === "隐藏密钥");
+    expect(hideButton).toBeDefined();
+    expect(hideButton?.props["aria-pressed"]).toBe(true);
+  });
+
+  it("renders exactly one '保存设置' button in the unified sticky header", async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Options />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const saveButtons = renderer.root.findAllByType("button").filter((b) => b.props.children === "保存设置");
+    expect(saveButtons).toHaveLength(1);
+  });
+
+  it("main.tsx sets document.documentElement.dataset.skin to exlibris before rendering", async () => {
+    const renderMock = vi.fn();
+    vi.doMock("react-dom/client", () => ({
+      default: {
+        createRoot: vi.fn(() => ({
+          render: renderMock,
+        })),
+      },
+    }));
+    vi.doMock("./Options", () => ({
+      Options: () => null,
+    }));
+    const dataset: Record<string, string> = {};
+    vi.stubGlobal("document", {
+      documentElement: {
+        dataset,
+      },
+      getElementById: vi.fn(() => ({})),
+    });
+
+    await import("./main");
+
+    expect(dataset.skin).toBe("exlibris");
+    expect(renderMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("theme cards support roving tabindex and keyboard navigation", async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Options />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Navigate to appearance tab
+    const appearanceTab = renderer.root.findAll((node) => node.props.role === "tab").find((t) => t.props.id === "tab-appearance");
+    await act(async () => {
+      appearanceTab?.props.onClick();
+    });
+
+    const appearancePanel = renderer.root.findByProps({ id: "panel-appearance" });
+    const themeRadios = appearancePanel.findAllByType("button").filter((b) => b.props.role === "radio");
+    expect(themeRadios).toHaveLength(3);
+
+    // Initial: system is checked (tabIndex 0), others -1
+    expect(themeRadios[0]!.props["aria-checked"]).toBe(true);
+    expect(themeRadios[0]!.props.tabIndex).toBe(0);
+    expect(themeRadios[1]!.props["aria-checked"]).toBe(false);
+    expect(themeRadios[1]!.props.tabIndex).toBe(-1);
+
+    // Press ArrowRight moves to light
+    await act(async () => {
+      themeRadios[0]!.props.onKeyDown({ key: "ArrowRight", preventDefault: vi.fn() });
+    });
+    const updatedRadios = appearancePanel.findAllByType("button").filter((b) => b.props.role === "radio");
+    expect(updatedRadios[1]!.props["aria-checked"]).toBe(true);
+    expect(updatedRadios[1]!.props.tabIndex).toBe(0);
+  });
+
+  it("disables cleanup buttons while clearance is in-flight", async () => {
+    let resolveClear!: (val: any) => void;
+    send.mockImplementation(async (msg: any) => {
+      if (msg.type === "CLEAR_STORAGE_DATA") {
+        return new Promise((res) => {
+          resolveClear = res;
+        });
+      }
+      if (msg.type === "GET_SETTINGS") return { ...initialSettings };
+      if (msg.type === "GET_STORAGE_USAGE") return { ...initialStats };
+      if (msg.type === "SET_SETTINGS") return { ok: true };
+      return { ok: true };
+    });
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Options />);
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const storageTab = renderer.root.findAll((node) => node.props.role === "tab").find((t) => t.props.id === "tab-storage");
+    await act(async () => {
+      storageTab?.props.onClick();
+    });
+
+    const clearTranscriptsBtn = renderer.root.findAllByType("button").find((b) => b.props.children === "清空字幕缓存");
+    await act(async () => {
+      clearTranscriptsBtn?.props.onClick();
+    });
+
+    const confirmBtn = renderer.root.findAllByType("button").find((b) => b.props.children === "确认清空");
+    expect(confirmBtn).toBeDefined();
+
+    // Trigger clear while unresolved
+    let clearPromise: Promise<void>;
+    act(() => {
+      clearPromise = confirmBtn?.props.onClick();
+    });
+
+    // While in-flight, confirmBtn should be disabled
+    expect(confirmBtn?.props.disabled).toBe(true);
+
+    // Resolve in-flight request
+    await act(async () => {
+      resolveClear({ ok: true });
+      await clearPromise;
+    });
   });
 
 });
