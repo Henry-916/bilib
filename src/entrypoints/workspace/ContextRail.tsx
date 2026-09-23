@@ -247,7 +247,10 @@ export function ContextRail({
     };
   }, [activeSource?.video, activeSource?.url, activeSource?.title, cues.length, totalDurationMs]);
 
-  const translation = useTranslation(readingVideo, cues, { targetLang: 'zh-CN' });
+  const translation = useTranslation(readingVideo, cues, {
+    targetLang: 'zh-CN',
+    sourceLang: transcript?.lang,
+  });
 
   // Filtered cues based on transcript search query
   const trimmedSearch = transcriptSearchQuery.trim().toLowerCase();

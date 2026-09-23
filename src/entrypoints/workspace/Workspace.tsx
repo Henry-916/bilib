@@ -526,12 +526,13 @@ export function Workspace() {
   useEffect(() => {
     setRenamingConversation(false);
     setConversationTitleDraft('');
-  }, [selectedConversation?.id]);
+  }, [activeChatConversation?.id]);
 
   const submitConversationRename = async () => {
-    if (!selectedConversation || savingConversationTitle) return;
+    const targetConv = activeChatConversation;
+    if (!targetConv || savingConversationTitle) return;
     setSavingConversationTitle(true);
-    const ok = await handleRenameConversation(selectedConversation.id, conversationTitleDraft);
+    const ok = await handleRenameConversation(targetConv.id, conversationTitleDraft);
     setSavingConversationTitle(false);
     if (ok) setRenamingConversation(false);
   };
@@ -1292,6 +1293,7 @@ export function Workspace() {
                       chat={chat}
                       currentVideo={readingVideo}
                       currentCues={transcript?.cues}
+                      sourceLang={transcript?.lang}
                     />
                   </div>
                 </>

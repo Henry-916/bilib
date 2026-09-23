@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Source } from '@/core/domain';
 import type { Conversation, Project } from '@/core/messaging';
 import type { MessageReference } from '@/core/references';
+import { computeTranscriptFingerprint } from '@/core/transcript';
 import { useTranslation } from '@/entrypoints/sidepanel/useTranslation';
 import { ContextRail, type ContextRailProps } from './ContextRail';
 
@@ -561,7 +562,7 @@ describe('ContextRail Component (Phase 2)', () => {
         />,
       );
 
-      // Verify useTranslation was called with video info and cues
+      // Verify useTranslation was called with video info, cues, and non-empty sourceLang
       expect(useTranslation).toHaveBeenCalledWith(
         expect.objectContaining({
           tid: 'bilibili',
@@ -569,7 +570,7 @@ describe('ContextRail Component (Phase 2)', () => {
           title: '第一讲：概述',
         }),
         mockTranscript.cues,
-        { targetLang: 'zh-CN' },
+        { targetLang: 'zh-CN', sourceLang: 'zh-CN' },
       );
 
       // Tabs exist
@@ -697,6 +698,37 @@ describe('ContextRail Component (Phase 2)', () => {
       expect(renderer.root.findAllByProps({ 'data-testid': 'reading-transcript-cue-0' })).toHaveLength(1);
       expect(renderer.root.findAllByProps({ 'data-testid': 'reading-transcript-cue-1' })).toHaveLength(0);
       expect(renderer.root.findAllByProps({ 'data-testid': 'reading-transcript-cue-2' })).toHaveLength(0);
+    });
+
+    it('passes non-empty transcript.lang to useTranslation so that translation cache fingerprint includes language tag', () => {
+      vi.mocked(useTranslation).mockClear();
+      const enTranscript = {
+        ...mockTranscript,
+        lang: 'en-US',
+      };
+
+      create(
+        <ContextRail
+          {...defaultProps}
+          activeSource={activeSrc}
+          transcript={enTranscript}
+          activeReferences={mockReferences}
+        />,
+      );
+
+      expect(useTranslation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tid: 'bilibili',
+          vid: 'BV1test1',
+        }),
+        enTranscript.cues,
+        { targetLang: 'zh-CN', sourceLang: 'en-US' },
+      );
+
+      // Verify non-empty language cache fingerprint strictly differs from empty sourceLang fingerprint
+      const fpWithLang = computeTranscriptFingerprint(enTranscript.cues, 'en-US');
+      const fpWithoutLang = computeTranscriptFingerprint(enTranscript.cues, '');
+      expect(fpWithLang).not.toBe(fpWithoutLang);
     });
   });
 });

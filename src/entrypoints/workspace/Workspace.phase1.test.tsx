@@ -395,4 +395,74 @@ describe('Phase 1 — Workspace Visual Hierarchy Tokens & Left Navigation', () =
       expect(nested).toHaveLength(0);
     }
   });
+
+  it('9. Regression: NavTree project section has bounded scroll without shrink-0, keeping Recent independently scrollable', async () => {
+    // Generate many projects with multiple conversations to simulate expanded state
+    const manyProjects: Project[] = Array.from({ length: 12 }, (_, i) => ({
+      id: `p-bulk-${i + 1}`,
+      name: `项目 ${i + 1}`,
+      description: `描述 ${i + 1}`,
+      createdAt: NOW - (12 - i) * 1000,
+      updatedAt: NOW - (12 - i) * 1000,
+    }));
+
+    const manyConversations: Conversation[] = [
+      // Some project conversations
+      ...manyProjects.flatMap((p, idx) => [
+        {
+          id: `c-bulk-${idx}-1`,
+          title: `会话 ${p.name}-1`,
+          scope: 'global' as const,
+          video: null,
+          videoKey: null,
+          projectIds: [p.id],
+          status: 'active' as const,
+          createdAt: NOW - idx * 100,
+          updatedAt: NOW - idx * 100,
+        },
+      ]),
+      // Unassociated recent conversation
+      {
+        id: 'c-recent-standalone',
+        title: '独立最近会话',
+        scope: 'global' as const,
+        video: null,
+        videoKey: null,
+        projectIds: [],
+        status: 'active' as const,
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+    ];
+
+    mockProjects = manyProjects;
+    mockConversations = manyConversations;
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Workspace />);
+    });
+
+    // 1. Projects section must NOT have shrink-0, and must be bounded (min-h-0, max-h-*)
+    const projectsSection = byTestId(renderer.root, 'nav-projects-section');
+    expect(projectsSection.props.className).not.toContain('shrink-0');
+    expect(projectsSection.props.className).toContain('min-h-0');
+    expect(projectsSection.props.className).toMatch(/max-h-/);
+
+    // 2. Project tree nav has independent scroll container (overflow-y-auto, min-h-0)
+    const projectNav = projectsSection.findByProps({ 'aria-label': '项目' });
+    expect(projectNav.props.className).toContain('overflow-y-auto');
+    expect(projectNav.props.className).toContain('min-h-0');
+
+    // 3. Project entries, expanded sessions, and create-project row are all housed in projectNav
+    expect(projectNav.findByProps({ 'data-testid': 'project-nav-item-p-bulk-1' })).toBeDefined();
+    expect(projectNav.findByProps({ 'data-testid': 'project-nav-item-p-bulk-12' })).toBeDefined();
+    expect(projectNav.findByProps({ 'data-testid': 'nav-create-project-row' })).toBeDefined();
+
+    // 4. Recent section remains independently scrollable
+    const recentNav = renderer.root.findByProps({ 'aria-label': '最近的会话' });
+    expect(recentNav.props.className).toContain('overflow-y-auto');
+    expect(recentNav.props.className).toContain('min-h-0');
+    expect(recentNav.findByProps({ 'data-testid': 'conversation-nav-item-c-recent-standalone' })).toBeDefined();
+  });
 });

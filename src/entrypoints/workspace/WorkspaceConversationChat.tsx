@@ -10,6 +10,7 @@ export interface WorkspaceConversationChatProps {
   chat: ReturnType<typeof useChat>;
   currentVideo?: VideoInfo | null;
   currentCues?: Cue[];
+  sourceLang?: string;
 }
 
 export function WorkspaceConversationChat({
@@ -17,6 +18,7 @@ export function WorkspaceConversationChat({
   chat,
   currentVideo,
   currentCues,
+  sourceLang,
 }: WorkspaceConversationChatProps) {
   const [draft, setDraft] = useState('');
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -117,6 +119,7 @@ export function WorkspaceConversationChat({
               onConfirm={chat.answerConfirm}
               currentVideo={currentVideo ?? null}
               currentCues={currentCues}
+              sourceLang={sourceLang}
               skin="exlibris"
             />
           ))}

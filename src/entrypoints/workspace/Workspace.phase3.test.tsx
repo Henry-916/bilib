@@ -6,6 +6,9 @@ import type { Source } from '@/core/domain';
 import { loadTranscriptFromDB } from '@/core/repositories/transcripts';
 import type { ChatEntry } from '@/entrypoints/sidepanel/useChat';
 import type { MessageReference } from '@/core/references';
+import { computeTranscriptFingerprint } from '@/core/transcript';
+import { ChatMessageBubble } from '@/entrypoints/shared/ChatMessageBubble';
+import { WorkspaceConversationChat } from './WorkspaceConversationChat';
 
 vi.mock('@/core/repositories/transcripts', () => ({
   loadTranscriptFromDB: vi.fn(),
@@ -464,6 +467,115 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
 
       expect(window.location.hash).toBe('#/');
       expect(allByTestId(renderer.root, 'workspace-home').length).toBe(1);
+    });
+
+    it('reading route rename submit targets activeChatConversation (when selectedConversation is null)', async () => {
+      window.location.hash = '#/p/p-1/s/src-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      // Reading chat pane should be rendered with activeChatConversation (c-shared)
+      expect(allByTestId(renderer.root, 'reading-chat-pane').length).toBe(1);
+      expect(renderer.root.findByProps({ 'data-testid': 'conversation-title' })).toBeDefined();
+
+      // Open rename form in reading chat header
+      const renameBtn = renderer.root.findByProps({ 'data-testid': 'rename-conversation-btn' });
+      await act(async () => {
+        renameBtn.props.onClick();
+      });
+
+      // Modify conversation title draft
+      const input = renderer.root.findByProps({ 'data-testid': 'rename-conversation-input' });
+      await act(async () => {
+        input.props.onChange({ target: { value: '重命名阅读页会话' } });
+      });
+
+      // Submit rename form
+      const form = renderer.root.findByProps({ 'data-testid': 'rename-conversation-form' });
+      await act(async () => {
+        form.props.onSubmit({ preventDefault: vi.fn() });
+      });
+
+      // Assert UPDATE_CONVERSATION was sent targeting activeChatConversation (c-shared), not failing on null selectedConversation
+      expect(sendMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'UPDATE_CONVERSATION',
+          conversationId: 'c-shared',
+          patch: { title: '重命名阅读页会话' },
+        }),
+      );
+
+      // Rename form should now be closed
+      expect(renderer.root.findAllByProps({ 'data-testid': 'rename-conversation-form' })).toHaveLength(0);
+    });
+
+    it('reading route passes transcript sourceLang to WorkspaceConversationChat and ChatMessageBubble for non-empty cache fingerprint', async () => {
+      vi.mocked(loadTranscriptFromDB).mockResolvedValueOnce({
+        tid: 'youtube',
+        vid: 'v1',
+        source: 'native',
+        lang: 'en-US',
+        fetchedAt: NOW,
+        cues: [
+          { idx: 0, fromMs: 12000, toMs: 15000, content: 'First subtitle line' },
+        ],
+      });
+
+      // Provide message history so ChatMessageBubble renders
+      sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
+        if (message.type === 'GET_CONVERSATION_MESSAGES') {
+          return [
+            {
+              id: 'msg-1',
+              conversationId: 'c-shared',
+              role: 'assistant',
+              text: 'Assistant response with quote',
+              createdAt: NOW,
+              references: [
+                {
+                  id: 'ref-1',
+                  type: 'quote',
+                  title: '视频 Alpha',
+                  sourceId: 'src-1',
+                  fromMs: 12000,
+                  toMs: 15000,
+                  video: { tid: 'youtube', vid: 'v1' },
+                },
+              ],
+            },
+          ];
+        }
+        if (message.type === 'GET_SETTINGS') return { theme: 'light' };
+        if (message.type === 'GET_PROJECTS') return [...mockProjects];
+        if (message.type === 'GET_CONVERSATIONS') return [...mockConversations];
+        if (message.type === 'GET_PROJECT_SOURCES') return [...(mockSources[String(message.projectId)] ?? [])];
+        if (message.type === 'GET_PROJECT_KNOWLEDGE_STATUS') return { ok: true, projectId: message.projectId, sources: [], summary: { total: 0, ready: 0, indexing: 0, pending: 0, failed: 0 } };
+        if (message.type === 'GET_PROJECT_SOURCE_IMPORT_JOBS') return { ok: true, jobs: [] };
+        return null;
+      });
+
+      window.location.hash = '#/p/p-1/s/src-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+
+      // WorkspaceConversationChat should receive sourceLang='en-US'
+      const chatComp = renderer.root.findByType(WorkspaceConversationChat);
+      expect(chatComp.props.sourceLang).toBe('en-US');
+
+      // ChatMessageBubble should receive sourceLang='en-US'
+      const bubbles = renderer.root.findAllByType(ChatMessageBubble);
+      expect(bubbles.length).toBeGreaterThan(0);
+      expect(bubbles[0]!.props.sourceLang).toBe('en-US');
+
+      // Non-empty language fingerprint strictly differs from default empty fingerprint
+      const cues = [{ idx: 0, fromMs: 12000, toMs: 15000, content: 'First subtitle line' }];
+      const fpWithLang = computeTranscriptFingerprint(cues, 'en-US');
+      const fpWithoutLang = computeTranscriptFingerprint(cues, '');
+      expect(fpWithLang).not.toBe(fpWithoutLang);
     });
   });
 

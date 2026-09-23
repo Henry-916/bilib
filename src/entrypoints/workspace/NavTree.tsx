@@ -62,7 +62,7 @@ export function NavTree({
   if (isCollapsed) {
     return (
       <aside
-        className="flex w-12 shrink-0 flex-col items-center bg-[#121110] py-3.5 select-none"
+        className="flex h-full w-12 shrink-0 flex-col items-center bg-[#121110] py-3.5 select-none"
         data-testid="nav-rail-collapsed"
         data-collapsed="true"
       >
@@ -122,10 +122,10 @@ export function NavTree({
 
   return (
     <aside
-      className="flex w-[248px] shrink-0 flex-col bg-[#121110] p-4 pt-4 pb-3.5 box-border select-none overflow-hidden"
+      className="flex h-full w-[248px] shrink-0 flex-col bg-[#121110] p-4 pt-4 pb-3.5 box-border select-none overflow-hidden"
     >
       {/* 1. 字标行 */}
-      <div className="flex items-center justify-between px-1.5 py-0">
+      <div className="flex items-center justify-between px-1.5 py-0 shrink-0">
         <button
           type="button"
           data-testid="nav-wordmark-btn"
@@ -168,8 +168,8 @@ export function NavTree({
       </div>
 
       {/* 2. 项目区 */}
-      <section data-testid="nav-projects-section" className="mt-6 flex flex-col shrink-0">
-        <div className="flex items-center justify-between px-1.5">
+      <section data-testid="nav-projects-section" className="mt-6 flex flex-col min-h-0 max-h-[55%]">
+        <div className="flex items-center justify-between px-1.5 shrink-0">
           <span className="font-sans text-xs text-fg-subtle">项目</span>
           <div className="flex items-center">
             <button
@@ -244,7 +244,7 @@ export function NavTree({
             )}
           </div>
         ) : (
-          <nav aria-label="项目" className="mt-0.5 flex flex-col gap-[1px]">
+          <nav aria-label="项目" className="mt-0.5 flex flex-col gap-[1px] min-h-0 overflow-y-auto">
             {projects.map((project) => {
               const isProjectSelected = selectedProjectId === project.id;
               const isExpanded = expandedProjects[project.id] ?? true;
@@ -383,7 +383,7 @@ export function NavTree({
               type="button"
               data-testid="nav-create-project-row"
               onClick={onOpenCreateProject}
-              className="flex items-center gap-1.5 h-8 px-2 pl-1.5 rounded font-sans text-[12.5px] text-[#6e655a] hover:text-fg-muted hover:bg-[rgba(196,154,108,0.05)] transition-colors cursor-pointer bg-transparent border-0 text-left"
+              className="flex items-center gap-1.5 h-8 px-2 pl-1.5 rounded font-sans text-[12.5px] text-[#6e655a] hover:text-fg-muted hover:bg-[rgba(196,154,108,0.05)] transition-colors cursor-pointer bg-transparent border-0 text-left shrink-0"
             >
               <svg
                 width="10"
