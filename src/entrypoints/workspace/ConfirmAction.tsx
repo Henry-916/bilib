@@ -47,7 +47,7 @@ export function ConfirmAction({
         onClick={() => setConfirming(true)}
         className={
           className ??
-          'inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-600 transition hover:border-red-300 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:border-red-900 dark:hover:bg-red-950/40 dark:hover:text-red-300'
+          'inline-flex items-center gap-1 rounded border border-[rgba(196,154,108,0.2)] bg-transparent px-2.5 py-1 text-xs text-fg-muted hover:bg-[rgba(207,132,114,0.08)] hover:text-danger hover:border-[rgba(207,132,114,0.3)] transition-colors disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer'
         }
       >
         {icon}
@@ -60,7 +60,7 @@ export function ConfirmAction({
     <div
       role="alertdialog"
       data-testid={`${testId}-confirm`}
-      className="flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
+      className="flex flex-wrap items-center gap-2 rounded bg-[rgba(207,132,114,0.08)] px-2.5 py-1 text-xs text-danger"
     >
       <span className="min-w-0 flex-1">{message}</span>
       <button
@@ -78,7 +78,7 @@ export function ConfirmAction({
             }
           }
         }}
-        className="rounded bg-red-600 px-2 py-0.5 font-medium text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+        className="rounded border border-[rgba(207,132,114,0.4)] bg-[rgba(207,132,114,0.1)] px-2.5 py-0.5 text-xs font-medium text-danger transition hover:bg-[rgba(207,132,114,0.2)] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
       >
         {pending ? pendingLabel : confirmLabel}
       </button>
@@ -87,7 +87,7 @@ export function ConfirmAction({
         data-testid={`${testId}-cancel-btn`}
         disabled={pending}
         onClick={() => setConfirming(false)}
-        className="rounded px-2 py-0.5 text-red-700 transition hover:bg-red-100 disabled:opacity-60 dark:text-red-300 dark:hover:bg-red-900/40"
+        className="rounded px-2 py-0.5 text-xs text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors disabled:opacity-50 cursor-pointer bg-transparent border-0"
       >
         取消
       </button>

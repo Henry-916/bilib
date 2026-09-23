@@ -1829,7 +1829,11 @@ describe('Workspace Entrypoint Component', () => {
       });
       expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
 
-      // Delete project p-1
+      // Delete project p-1 via ProjectMenu
+      const menuBtn = renderer.root.findByProps({ 'data-testid': 'project-settings-menu-btn' });
+      await act(async () => {
+        menuBtn.props.onClick();
+      });
       const deleteBtn = renderer.root.findByProps({ 'data-testid': 'delete-project-btn' });
       await act(async () => {
         deleteBtn.props.onClick();

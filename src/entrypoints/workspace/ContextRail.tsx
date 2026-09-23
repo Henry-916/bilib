@@ -38,15 +38,9 @@ export interface ContextRailProps {
   knowledge: ReturnType<typeof useProjectKnowledgeStatus>;
   importJob: ReturnType<typeof useProjectImportJob>;
   isStreaming: boolean;
-  onToggleProjectScope?: (projectId: string, nextChecked: boolean) => Promise<void> | void;
-  scopeActionError?: string | null;
-  onUpdateProject?: (projectId: string, name: string, description: string) => Promise<boolean> | void;
-  onDeleteProject?: (projectId: string) => Promise<void> | void;
   onRemoveSource?: (sourceId: string) => Promise<void> | void;
   selectedSourceId?: string | null;
   onSelectSource?: (sourceId: string) => void;
-  onCreateProject?: () => void;
-  projectActionError?: string | null;
   collapsed?: boolean;
   onToggleCollapse?: (collapsed: boolean) => void;
   /** Phase 3 Detail View Props */
@@ -71,15 +65,9 @@ export function ContextRail({
   knowledge,
   importJob,
   isStreaming,
-  onToggleProjectScope,
-  scopeActionError,
-  onUpdateProject,
-  onDeleteProject,
   onRemoveSource,
   selectedSourceId,
   onSelectSource,
-  onCreateProject,
-  projectActionError,
   collapsed = false,
   onToggleCollapse,
   activeSource = null,
@@ -89,12 +77,6 @@ export function ContextRail({
   activeReferences = [],
   onBackToSources,
 }: ContextRailProps) {
-  const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
-  const [editName, setEditName] = useState('');
-  const [editDesc, setEditDesc] = useState('');
-  const [editPending, setEditPending] = useState(false);
-  const [editError, setEditError] = useState<string | null>(null);
-
   // Transcript search in detail view
   const [transcriptSearchQuery, setTranscriptSearchQuery] = useState('');
   // Hit navigation active index
@@ -117,39 +99,6 @@ export function ContextRail({
   const safeSources = Array.isArray(sources) ? sources : [];
   const activeProjectIds = Array.isArray(selectedConversation?.projectIds) ? selectedConversation.projectIds : [];
   const focusedProject = safeProjects.find((p) => p.id === focusedProjectId) ?? null;
-
-  const handleStartEdit = (project: Project) => {
-    setEditingProjectId(project.id);
-    setEditName(project.name);
-    setEditDesc(project.description || '');
-    setEditError(null);
-  };
-
-  const handleCancelEdit = () => {
-    setEditingProjectId(null);
-    setEditName('');
-    setEditDesc('');
-    setEditError(null);
-  };
-
-  const handleSubmitEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingProjectId || !onUpdateProject || editPending) return;
-    const trimmed = editName.trim();
-    if (!trimmed) return;
-    setEditPending(true);
-    setEditError(null);
-    try {
-      const res = await onUpdateProject(editingProjectId, trimmed, editDesc.trim());
-      if (res !== false) {
-        setEditingProjectId(null);
-      }
-    } catch (err) {
-      setEditError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setEditPending(false);
-    }
-  };
 
   // Build merged cited ranges for activeSource
   const citedRanges = useMemo(() => {
@@ -675,32 +624,6 @@ export function ContextRail({
           </span>
         </div>
         <div className="flex items-center gap-1">
-          {focusedProject && (
-            <button
-              type="button"
-              data-testid="rail-project-settings-btn"
-              onClick={() => handleStartEdit(focusedProject)}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-neutral-600 transition hover:bg-neutral-200/60 dark:text-neutral-400 dark:hover:bg-neutral-800"
-              title="项目设置"
-              aria-label="项目设置"
-            >
-              <SettingsIcon className="h-3.5 w-3.5" />
-              <span>项目设置</span>
-            </button>
-          )}
-          {onCreateProject && (
-            <button
-              type="button"
-              data-testid="rail-create-project-btn"
-              onClick={onCreateProject}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-neutral-600 transition hover:bg-neutral-200/60 dark:text-neutral-400 dark:hover:bg-neutral-800"
-              title="新建知识库项目"
-              aria-label="新建知识库项目"
-            >
-              <PlusIcon className="h-3.5 w-3.5" />
-              <span>新建项目</span>
-            </button>
-          )}
           {onToggleCollapse && (
             <button
               type="button"
@@ -719,18 +642,6 @@ export function ContextRail({
       {/* Legacy hidden header testid for backward compatibility */}
       <div data-testid="context-rail-header" className="sr-only" aria-hidden="true" />
 
-      {/* Scope Action Error */}
-      {scopeActionError && (
-        <div
-          role="alert"
-          data-testid="scope-action-error"
-          className="mx-3 mt-2 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
-        >
-          <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
-          <span>{scopeActionError}</span>
-        </div>
-      )}
-
       {/* In-flight Import Job Panel */}
       {importJob && (importJob.active || importJob.job) && (
         <div className="border-b border-neutral-200/60 p-3 dark:border-neutral-800/60">
@@ -746,104 +657,6 @@ export function ContextRail({
 
       {/* Scrollable Sources List */}
       <div className="flex-1 min-h-0 space-y-3 overflow-y-auto p-3">
-        {/* Project Edit Form (when triggered via 项目设置) */}
-        {editingProjectId && focusedProject && editingProjectId === focusedProject.id && (
-          <form
-            data-testid="edit-project-form"
-            className="mb-2 space-y-2 rounded-lg border border-neutral-200 bg-white p-2 dark:border-neutral-800 dark:bg-neutral-900"
-            onSubmit={(e) => void handleSubmitEdit(e)}
-          >
-            <div>
-              <label htmlFor={`edit-project-name-${focusedProject.id}`} className="sr-only">
-                项目名称
-              </label>
-              <input
-                type="text"
-                id={`edit-project-name-${focusedProject.id}`}
-                name={`edit-project-name-${focusedProject.id}`}
-                aria-label="项目名称"
-                data-testid="edit-project-form-name"
-                placeholder="项目名称"
-                value={editName}
-                disabled={editPending}
-                onChange={(e) => setEditName(e.target.value)}
-                className="w-full rounded-md border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
-              />
-            </div>
-            <div>
-              <label htmlFor={`edit-project-description-${focusedProject.id}`} className="sr-only">
-                项目描述（选填）
-              </label>
-              <input
-                type="text"
-                id={`edit-project-description-${focusedProject.id}`}
-                name={`edit-project-description-${focusedProject.id}`}
-                aria-label="项目描述（选填）"
-                data-testid="edit-project-form-description"
-                placeholder="项目描述（选填）"
-                value={editDesc}
-                disabled={editPending}
-                onChange={(e) => setEditDesc(e.target.value)}
-                className="w-full rounded-md border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
-              />
-            </div>
-            {editError && (
-              <p role="alert" className="text-[11px] text-red-600 dark:text-red-400">
-                {editError}
-              </p>
-            )}
-            <div className="flex items-center justify-end gap-1.5 pt-1">
-              <button
-                type="button"
-                onClick={handleCancelEdit}
-                disabled={editPending}
-                className="rounded px-2 py-0.5 text-xs text-neutral-600 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                data-testid="edit-project-form-submit"
-                disabled={editPending || !editName.trim()}
-                className="rounded bg-blue-600 px-2.5 py-0.5 text-xs font-medium text-white transition hover:bg-blue-700 disabled:opacity-50"
-              >
-                {editPending ? '保存中…' : '保存'}
-              </button>
-            </div>
-          </form>
-        )}
-
-        {/* Project Edit & Delete Actions (for compatibility with lifecycle and tests) */}
-        {focusedProject && !editingProjectId && (
-          <div className="flex items-center justify-between border-b border-neutral-200/60 pb-1.5 text-xs text-neutral-500 dark:border-neutral-800/60 dark:text-neutral-400">
-            <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
-              {focusedProject.name}
-            </span>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                data-testid="edit-project-btn"
-                onClick={() => handleStartEdit(focusedProject)}
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] hover:bg-neutral-200/60 hover:text-neutral-800 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-                title="编辑项目信息"
-              >
-                <SettingsIcon className="h-3 w-3" />
-                <span>编辑</span>
-              </button>
-              {onDeleteProject && (
-                <ConfirmAction
-                  testId="delete-project-btn"
-                  label="删除"
-                  message={`删除项目「${focusedProject.name}」？关联数据将被清除。`}
-                  confirmLabel="确认删除"
-                  onConfirm={() => onDeleteProject(focusedProject.id)}
-                  className="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] text-neutral-500 hover:bg-red-50 hover:text-red-600 dark:text-neutral-400 dark:hover:bg-red-950/40 dark:hover:text-red-300"
-                />
-              )}
-            </div>
-          </div>
-        )}
-
         {/* Project Sources Section */}
         <div className="space-y-2" data-testid="project-sources-section">
           {/* Multi-project grouping title if more than one project */}
@@ -1016,11 +829,6 @@ export function ContextRail({
       <div className="border-t border-neutral-200/80 p-2.5 text-[11px] text-neutral-400 dark:border-neutral-800 dark:text-neutral-500">
         <div className="flex items-center justify-between">
           <span>● 已索引 · ◌ 未就绪</span>
-          {projectActionError && (
-            <span role="alert" className="text-red-500 dark:text-red-400">
-              {projectActionError}
-            </span>
-          )}
         </div>
       </div>
     </aside>

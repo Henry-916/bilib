@@ -95,7 +95,6 @@ describe('ContextRail Component (Phase 2)', () => {
     knowledge: createMockKnowledge(),
     importJob: createMockImportJob(),
     isStreaming: false,
-    onToggleProjectScope: vi.fn(),
   };
 
   it('renders rail shell with 320px width class and header title', () => {
@@ -178,16 +177,9 @@ describe('ContextRail Component (Phase 2)', () => {
     expect(dot2.props.title).toBe('失败');
   });
 
-  it('renders scopeActionError alert when provided', () => {
-    const renderer = create(
-      <ContextRail
-        {...defaultProps}
-        scopeActionError="更新知识范围失败，未返回有效会话记录"
-      />,
-    );
-    const alert = renderer.root.findByProps({ 'data-testid': 'scope-action-error' });
-    expect(alert).toBeDefined();
-    expect(alert.findByType('span').children).toContain('更新知识范围失败，未返回有效会话记录');
+  it('no longer renders scopeActionError alert in rail per §1', () => {
+    const renderer = create(<ContextRail {...defaultProps} />);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'scope-action-error' })).toHaveLength(0);
   });
 
   it('renders ProjectImportJobPanel when an import job is active', () => {
@@ -201,37 +193,12 @@ describe('ContextRail Component (Phase 2)', () => {
     expect(jobPanel).toBeDefined();
   });
 
-  it('supports project editing and deletion in rail settings', async () => {
-    const onUpdateProjectMock = vi.fn().mockResolvedValue(true);
-    const onDeleteProjectMock = vi.fn().mockResolvedValue(undefined);
-
-    const renderer = create(
-      <ContextRail
-        {...defaultProps}
-        onUpdateProject={onUpdateProjectMock}
-        onDeleteProject={onDeleteProjectMock}
-      />,
-    );
-
-    const editBtn = renderer.root.findByProps({ 'data-testid': 'edit-project-btn' });
-    expect(editBtn).toBeDefined();
-
-    await act(async () => {
-      editBtn.props.onClick();
-    });
-
-    const form = renderer.root.findByProps({ 'data-testid': 'edit-project-form' });
-    expect(form).toBeDefined();
-
-    const nameInput = renderer.root.findByProps({ 'data-testid': 'edit-project-form-name' });
-    act(() => {
-      nameInput.props.onChange({ target: { value: '新架构' } });
-    });
-
-    await act(async () => {
-      form.props.onSubmit({ preventDefault: vi.fn() });
-    });
-    expect(onUpdateProjectMock).toHaveBeenCalledWith('p-1', '新架构', '架构设计与实践');
+  it('no longer renders project settings, create project, or edit/delete project controls in rail per §3.4', () => {
+    const renderer = create(<ContextRail {...defaultProps} />);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'rail-project-settings-btn' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'rail-create-project-btn' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'edit-project-btn' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'delete-project-btn' })).toHaveLength(0);
   });
 
   describe('Phase 3 View B: Source Detail Drill-in', () => {

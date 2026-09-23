@@ -9,6 +9,7 @@ import { DownloadIcon, EditIcon, TrashIcon, XIcon } from '@/entrypoints/sidepane
 import { useHashRoute, type Route } from '@/ui/useHashRoute';
 import { ContextPill } from '@/ui/components';
 import { NavTree } from './NavTree';
+import { ProjectMenu } from './ProjectMenu';
 import { ConfirmAction } from './ConfirmAction';
 import { ProjectKnowledgeSummaryLine } from './SourceKnowledge';
 import { useWorkspaceSearch } from './useWorkspaceSearch';
@@ -473,89 +474,24 @@ export function Workspace() {
     : overviewPendingSources.length;
   const firstPendingSource = overviewPendingSources[0] ?? null;
 
-  // Scope toggle handler with operation token + conversation ownership
-  interface ActiveScopeOperation {
-    conversationId: string;
-    token: number;
-  }
+  const failedSources = useMemo(() => {
+    return currentSources.filter((s) => {
+      const status = knowledge.state?.byId?.[s.id];
+      return status?.readiness === 'failed';
+    });
+  }, [currentSources, knowledge.state?.byId]);
 
-  const activeScopeOpRef = useRef<ActiveScopeOperation | null>(null);
-  const scopeOpCounterRef = useRef(0);
-  const [scopeActionError, setScopeActionError] = useState<string | null>(null);
-  const selectedConversationRef = useRef(selectedConversation);
-  selectedConversationRef.current = selectedConversation;
+  // Project editing state (inline form in overview header triggered via ProjectMenu)
+  const [isEditingProject, setIsEditingProject] = useState(false);
+  const [editProjectName, setEditProjectName] = useState('');
+  const [editProjectDesc, setEditProjectDesc] = useState('');
+  const [editProjectPending, setEditProjectPending] = useState(false);
 
-  const handleToggleProjectScope = useCallback(
-    async (projectId: string, nextChecked: boolean) => {
-      const activeConv = selectedConversationRef.current;
-      if (!activeConv) return;
-      const targetConvId = activeConv.id;
-
-      // 1. If an operation on the SAME conversation is in-flight, ignore duplicate clicks
-      // CRITICAL: DO NOT bump generation / operation counter on blocked duplicate clicks!
-      if (activeScopeOpRef.current?.conversationId === targetConvId) {
-        return;
-      }
-
-      // 2. Bind operation token + conversationId before awaiting.
-      // Switching to a new conversation B immediately allows B to mutate even if A is pending.
-      const opToken = ++scopeOpCounterRef.current;
-      activeScopeOpRef.current = { conversationId: targetConvId, token: opToken };
-      setScopeActionError(null);
-
-      try {
-        // Preserve all current scope IDs without filtering unresolved IDs
-        const currentIds = activeConv.projectIds ?? [];
-        let nextIds: string[];
-        if (nextChecked) {
-          if (currentIds.includes(projectId)) {
-            if (activeScopeOpRef.current?.token === opToken) {
-              activeScopeOpRef.current = null;
-            }
-            return;
-          }
-          nextIds = [...currentIds, projectId];
-        } else {
-          // Guard against removing scope during streaming
-          if (chat.streaming) {
-            if (activeScopeOpRef.current?.token === opToken) {
-              activeScopeOpRef.current = null;
-            }
-            return;
-          }
-          nextIds = currentIds.filter((id) => id !== projectId);
-        }
-
-        const result = await conversations.setProjectIds(targetConvId, nextIds);
-
-        // Check if completing operation still owns the lock and is still current
-        const isStillOwner = activeScopeOpRef.current?.token === opToken;
-        const isStillCurrentConv = selectedConversationRef.current?.id === targetConvId;
-
-        if (!isMountedRef.current || !isStillOwner || !isStillCurrentConv) {
-          // Stale completion (e.g. A finished after switching to B): safely inert!
-          return;
-        }
-
-        // Handle conversations.setProjectIds returning null
-        if (!result) {
-          setScopeActionError('更新知识范围失败，未返回有效会话记录');
-        }
-      } catch (err) {
-        const isStillOwner = activeScopeOpRef.current?.token === opToken;
-        const isStillCurrentConv = selectedConversationRef.current?.id === targetConvId;
-        if (isMountedRef.current && isStillOwner && isStillCurrentConv) {
-          setScopeActionError(err instanceof Error ? err.message : String(err));
-        }
-      } finally {
-        // Release ONLY if the completing operation still owns the lock!
-        if (activeScopeOpRef.current?.token === opToken) {
-          activeScopeOpRef.current = null;
-        }
-      }
-    },
-    [chat.streaming, conversations],
-  );
+  useEffect(() => {
+    setIsEditingProject(false);
+    setEditProjectName('');
+    setEditProjectDesc('');
+  }, [selectedProject?.id]);
 
   // Conversation title rename state
   const [renamingConversation, setRenamingConversation] = useState(false);
@@ -565,7 +501,6 @@ export function Workspace() {
   useEffect(() => {
     setRenamingConversation(false);
     setConversationTitleDraft('');
-    setScopeActionError(null);
   }, [selectedConversation?.id]);
 
   const submitConversationRename = async () => {
@@ -1260,187 +1195,251 @@ export function Workspace() {
               )}
             </div>
           ) : selectedProject ? (
-            /* Project Overview State (Phase 2 §2.3) */
+            /* Project Overview State (Phase 2 §2.3 & §3.4) */
             <div
-              className="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden"
+              className="flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden px-10 pt-11 pb-6"
               data-testid="project-detail"
             >
               <div
-                className="flex flex-1 min-h-0 flex-col overflow-hidden p-6 md:p-8 space-y-6"
+                className="max-w-[760px] w-full mx-auto flex flex-col flex-1 min-h-0 overflow-hidden"
                 data-testid="project-overview-root"
               >
+                <div className="sr-only" aria-hidden="true">
+                  <ProjectKnowledgeSummaryLine
+                    summary={knowledge.state?.summary ?? null}
+                    error={knowledge.error ?? null}
+                  />
+                </div>
                 {/* Header with Project Title, Description, and Actions */}
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2.5">
-                      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
-                        <FolderIcon className="h-5 w-5" />
-                      </span>
-                      <h2 className="truncate text-xl font-bold text-neutral-900 dark:text-neutral-100">
-                        {selectedProject.name}
-                      </h2>
-                    </div>
-                    <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+                <div className="flex items-end justify-between gap-6">
+                  <div className="min-w-0">
+                    <span className="font-serif text-[10px] tracking-[0.22em] uppercase text-[#a08558]">
+                      Volume Nº {(() => {
+                        const idx = projects.projects.findIndex((p) => p.id === selectedProject.id);
+                        return idx >= 0 ? String(idx + 1).padStart(2, '0') : '01';
+                      })()}
+                    </span>
+                    <h2
+                      data-testid="project-title"
+                      className="mt-3 font-serif text-[28px] font-normal leading-[1.3] text-fg truncate"
+                    >
+                      {selectedProject.name}
+                    </h2>
+                    <p
+                      data-testid="project-description"
+                      className="mt-2 font-sans text-[13.5px] leading-[1.7] text-fg-muted"
+                    >
                       {selectedProject.description || '暂无项目描述'}
                     </p>
-                    <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <ProjectKnowledgeSummaryLine
-                        summary={knowledge.state?.summary ?? null}
-                        error={knowledge.error ?? null}
-                      />
-                    </div>
                   </div>
-
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <button
                       type="button"
                       data-testid="create-project-conversation-btn"
                       disabled={isCreatingConv}
                       onClick={() => void handleCreateProjectConversation(selectedProject)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60 transition-colors"
+                      className="inline-flex items-center gap-1.5 h-[34px] px-4 rounded border border-[rgba(196,154,108,0.22)] bg-accent-soft text-[#e3dbd0] text-[13px] hover:text-fg hover:border-[rgba(196,154,108,0.34)] transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <PlusIcon className="h-3.5 w-3.5" />
                       <span>{isCreatingConv ? '创建中…' : '新会话'}</span>
                     </button>
+                    <ProjectMenu
+                      onRename={() => {
+                        setEditProjectName(selectedProject.name);
+                        setEditProjectDesc(selectedProject.description || '');
+                        setIsEditingProject(true);
+                      }}
+                      onEditDescription={() => {
+                        setEditProjectName(selectedProject.name);
+                        setEditProjectDesc(selectedProject.description || '');
+                        setIsEditingProject(true);
+                      }}
+                      onDelete={() => handleDeleteProject(selectedProject.id)}
+                    />
                   </div>
                 </div>
 
+                {/* Inline Edit Form when opened from ⋯ menu */}
+                {isEditingProject && (
+                  <form
+                    data-testid="edit-project-form"
+                    className="mt-4 mb-2 space-y-2 rounded-lg border border-[rgba(196,154,108,0.2)] bg-surface p-2.5"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const trimmed = editProjectName.trim();
+                      if (!trimmed || editProjectPending) return;
+                      setEditProjectPending(true);
+                      try {
+                        const res = await handleUpdateProject(
+                          selectedProject.id,
+                          trimmed,
+                          editProjectDesc.trim(),
+                        );
+                        if (res !== false) {
+                          setIsEditingProject(false);
+                        }
+                      } finally {
+                        setEditProjectPending(false);
+                      }
+                    }}
+                  >
+                    <input
+                      type="text"
+                      id="edit-project-form-name"
+                      name="edit-project-form-name"
+                      aria-label="项目名称"
+                      data-testid="edit-project-form-name"
+                      placeholder="项目名称"
+                      value={editProjectName}
+                      disabled={editProjectPending}
+                      onChange={(e) => setEditProjectName(e.target.value)}
+                      className="w-full rounded-md border border-[rgba(196,154,108,0.2)] bg-surface px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-subtle outline-none focus:border-accent focus:ring-1 focus:ring-accent"
+                    />
+                    <input
+                      type="text"
+                      id="edit-project-form-description"
+                      name="edit-project-form-description"
+                      aria-label="项目描述（选填）"
+                      data-testid="edit-project-form-description"
+                      placeholder="项目描述（选填）"
+                      value={editProjectDesc}
+                      disabled={editProjectPending}
+                      onChange={(e) => setEditProjectDesc(e.target.value)}
+                      className="w-full rounded-md border border-[rgba(196,154,108,0.2)] bg-surface px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-subtle outline-none focus:border-accent focus:ring-1 focus:ring-accent"
+                    />
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setIsEditingProject(false)}
+                        disabled={editProjectPending}
+                        className="rounded px-2.5 py-1 text-xs text-fg-muted hover:bg-[rgba(196,154,108,0.08)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="submit"
+                        data-testid="edit-project-form-submit"
+                        disabled={editProjectPending || !editProjectName.trim()}
+                        className="rounded bg-accent px-3 py-1 text-xs font-medium text-[#161514] transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer border-0"
+                      >
+                        {editProjectPending ? '保存中…' : '保存'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {/* Error lines */}
                 {projectActionError && (
                   <div
                     role="alert"
                     data-testid="project-action-error"
-                    className="flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                    className="mt-2 text-xs text-danger"
                   >
-                    <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
                     <span>{projectActionError}</span>
                   </div>
                 )}
                 {createConvError && (
-                  <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                  <p role="alert" className="mt-2 text-xs text-danger">
                     {createConvError}
                   </p>
                 )}
 
-                {/* Section 1: 来源概况 (Three Stats Cards) */}
-                <div>
-                  <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-                    来源概况
-                  </h3>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    {/* Card 1: Sources */}
-                    <div
-                      data-testid="project-overview-stat-sources"
-                      className="flex flex-col justify-between rounded-xl border border-neutral-200/80 bg-white p-4 shadow-xs dark:border-neutral-800 dark:bg-neutral-850/60"
-                    >
-                      <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">来源总数</span>
-                      <div className="mt-2 flex items-baseline gap-1.5">
-                        <span className="text-2xl font-bold text-neutral-900 dark:text-neutral-100">{overviewTotalSources}</span>
-                        <span className="text-xs text-neutral-500">个来源</span>
-                      </div>
-                    </div>
+                {/* Single-line Stats: N 个来源 · N 个可检索 · N 个未就绪 */}
+                <div className="font-sans mt-[22px] flex items-baseline flex-wrap gap-x-3.5 gap-y-1.5 text-[13px] text-fg-muted">
+                  <span data-testid="project-overview-stat-sources">
+                    <span className="font-mono text-[15px] text-fg">{overviewTotalSources}</span> 个来源
+                  </span>
+                  <span className="text-[#6e655a]">·</span>
+                  <span data-testid="project-overview-stat-indexed">
+                    <span className="font-mono text-[15px] text-ok">{overviewIndexedSources}</span> 个可检索
+                  </span>
+                  <span className="text-[#6e655a]">·</span>
+                  <span data-testid="project-overview-stat-pending">
+                    <span className="font-mono text-[15px] text-warn">{overviewPendingCount}</span> 个未就绪
+                  </span>
+                </div>
 
-                    {/* Card 2: Indexed & searchable */}
-                    <div
-                      data-testid="project-overview-stat-indexed"
-                      className="flex flex-col justify-between rounded-xl border border-neutral-200/80 bg-white p-4 shadow-xs dark:border-neutral-800 dark:bg-neutral-850/60"
+                {/* Failed sources summary line */}
+                {failedSources.length === 1 && (
+                  <div className="font-sans mt-2 flex items-center gap-2.5 text-[12.5px] text-fg-subtle">
+                    <span className="h-1.5 w-1.5 rounded-full bg-danger shrink-0" aria-hidden="true" />
+                    <span className="truncate">「{failedSources[0]!.title}」建立失败</span>
+                    <button
+                      type="button"
+                      data-testid={`project-overview-retry-${failedSources[0]!.id}`}
+                      onClick={() => void knowledge.retry(failedSources[0]!.id)}
+                      className="shrink-0 border-0 bg-transparent p-0 text-[12.5px] text-accent-text hover:text-accent-hover transition-colors cursor-pointer"
                     >
-                      <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">知识索引</span>
-                      <div className="mt-2 flex items-baseline gap-1.5">
-                        <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">{overviewIndexedSources}</span>
-                        <span className="text-xs text-neutral-500">已索引，可检索</span>
-                      </div>
-                    </div>
-
-                    {/* Card 3: Pending or All Ready */}
-                    <div
-                      data-testid="project-overview-stat-pending"
-                      className="flex flex-col justify-between rounded-xl border border-neutral-200/80 bg-white p-4 shadow-xs dark:border-neutral-800 dark:bg-neutral-850/60"
-                    >
-                      <span className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500">就绪状态</span>
-                      <div className="mt-2 flex items-center justify-between gap-2">
-                        {overviewPendingCount > 0 ? (
-                          <>
-                            <div className="min-w-0 flex-1">
-                              <span className="text-sm font-bold text-amber-600 dark:text-amber-400">
-                                {overviewPendingCount} 未就绪
-                              </span>
-                              {firstPendingSource && (
-                                <div className="truncate text-[11px] text-neutral-500 dark:text-neutral-400">
-                                  · {firstPendingSource.title}
-                                </div>
-                              )}
-                            </div>
-                            {firstPendingSource && (
-                              <button
-                                type="button"
-                                data-testid={`project-overview-retry-${firstPendingSource.id}`}
-                                onClick={() => void knowledge.retry(firstPendingSource.id)}
-                                className="shrink-0 rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-700 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-900/60 transition-colors"
-                              >
-                                重试
-                              </button>
-                            )}
-                          </>
-                        ) : (
-                          <span className="text-sm font-semibold text-neutral-600 dark:text-neutral-400">
-                            全部就绪
-                          </span>
-                        )}
-                      </div>
-                    </div>
+                      重试
+                    </button>
                   </div>
+                )}
+                {failedSources.length > 1 && (
+                  <div className="font-sans mt-2 flex items-center gap-2.5 text-[12.5px] text-fg-subtle">
+                    <span className="h-1.5 w-1.5 rounded-full bg-danger shrink-0" aria-hidden="true" />
+                    <span className="truncate">{failedSources.length} 个来源建立失败，可在右侧来源列表逐个重试</span>
+                  </div>
+                )}
+
+                {/* Recent Conversations */}
+                <div className="flex items-baseline justify-between mt-10">
+                  <span className="font-serif text-[10px] tracking-[0.22em] uppercase text-[#a08558]">
+                    Recent Conversations
+                  </span>
+                  <span className="font-sans text-xs text-fg-subtle">
+                    {recentProjectConvs.length} 段
+                  </span>
                 </div>
 
-                {/* Section 2: 最近对话 (Top 5 conversations) */}
-                <div>
-                  <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-                    最近对话
-                  </h3>
-                  {recentProjectConvs.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-neutral-200 p-6 text-center text-xs text-neutral-400 dark:border-neutral-800 dark:text-neutral-500">
-                      该项目暂无对话，在下方输入框开始第一段对话
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {recentProjectConvs.map((conv) => (
-                        <button
-                          key={conv.id}
-                          type="button"
-                          data-testid={`project-overview-recent-${conv.id}`}
-                          onClick={() => {
-                            closeSearch();
-                            conversations.select(conv.id);
-                            navigate({ type: 'conversation', id: conv.id });
-                          }}
-                          className="flex w-full items-start justify-between gap-3 rounded-xl border border-neutral-200/80 bg-white p-3 text-left shadow-xs transition hover:border-neutral-300 hover:bg-neutral-50/50 dark:border-neutral-800 dark:bg-neutral-850/60 dark:hover:border-neutral-700 dark:hover:bg-neutral-800/60"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-xs font-semibold text-neutral-900 dark:text-neutral-100">
-                              {conv.title || '未命名会话'}
-                            </div>
-                            <div className="mt-0.5 truncate text-[11px] text-neutral-500 dark:text-neutral-400">
-                              {overviewSummaries[conv.id] || '无消息记录'}
-                            </div>
-                          </div>
-                          <span className="shrink-0 text-[10px] text-neutral-400 dark:text-neutral-500">
-                            {formatDate(conv.updatedAt)}
+                {recentProjectConvs.length === 0 ? (
+                  <div className="mt-2.5 rounded-[6px] border border-dashed border-[rgba(196,154,108,0.2)] p-6 text-center text-xs text-fg-subtle">
+                    该项目暂无对话，在下方输入框开始第一段对话
+                  </div>
+                ) : (
+                  <div className="mt-2.5 flex flex-col gap-0.5">
+                    {recentProjectConvs.map((conv) => (
+                      <button
+                        key={conv.id}
+                        type="button"
+                        data-testid={`project-overview-recent-${conv.id}`}
+                        onClick={() => {
+                          closeSearch();
+                          conversations.select(conv.id);
+                          navigate({ type: 'conversation', id: conv.id });
+                        }}
+                        className="flex items-start justify-between gap-4 p-3 -mx-3.5 rounded hover:bg-[rgba(196,154,108,0.05)] transition-colors text-left border-0 bg-transparent cursor-pointer w-full text-inherit"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <span className="block font-serif text-[15px] text-fg truncate">
+                            {conv.title || '未命名会话'}
                           </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                          <span className="block font-sans text-[12.5px] text-fg-subtle truncate mt-1">
+                            {overviewSummaries[conv.id] || '无消息记录'}
+                          </span>
+                        </div>
+                        <span className="shrink-0 font-mono text-[10px] text-fg-subtle pt-0.5">
+                          {formatDate(conv.updatedAt || conv.createdAt)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
 
-                {/* Section 3: 底部输入框 (Composer) */}
-                <div className="pt-2">
-                  <div className="rounded-xl border border-neutral-200 bg-white p-3 shadow-xs transition focus-within:border-blue-500 focus-within:ring-1 focus-within:ring-blue-500/20 dark:border-neutral-800 dark:bg-neutral-900 dark:focus-within:border-blue-400">
+                <div className="flex-1 min-h-[24px]" />
+
+                {/* Bottom Composer Dock */}
+                <div className="pb-6">
+                  <div className="bg-surface border border-[rgba(196,154,108,0.2)] rounded-[7px] p-[5px_6px_6px_6px]">
+                    <label htmlFor="project-overview-composer" className="sr-only">
+                      提问
+                    </label>
                     <textarea
+                      id="project-overview-composer"
                       data-testid="project-overview-composer"
-                      className="w-full resize-none bg-transparent text-xs leading-relaxed text-neutral-900 placeholder:text-neutral-400 outline-none disabled:cursor-not-allowed disabled:opacity-50 dark:text-neutral-100 dark:placeholder:text-neutral-500"
                       rows={2}
                       value={overviewDraft}
                       disabled={isCreatingOverviewConv}
-                      placeholder="问点什么，开始一段新会话…"
+                      placeholder="向这一卷提问，开始一段新会话…"
                       onChange={(e) => setOverviewDraft(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && !e.shiftKey) {
@@ -1448,24 +1447,45 @@ export function Workspace() {
                           void handleOverviewComposerSend();
                         }
                       }}
+                      className="w-full resize-none border-0 bg-transparent p-[8px_9px_6px_9px] font-serif text-[14.5px] leading-[1.6] text-fg placeholder:text-fg-subtle outline-none disabled:cursor-not-allowed disabled:opacity-50"
                     />
-                    <div className="flex items-center justify-between pt-2">
-                      <span className="text-[10px] text-neutral-400 dark:text-neutral-500">
-                        Enter 发送 · Shift+Enter 换行
-                      </span>
+                    <div className="flex items-center justify-between gap-2 px-0.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="inline-flex items-center gap-1 h-[23px] bg-accent-soft rounded px-2 text-accent-text text-xs font-sans">
+                          ✦ {selectedProject.name}
+                        </span>
+                      </div>
                       <button
                         type="button"
                         data-testid="project-overview-send-btn"
+                        aria-label="发送"
+                        title="发送（Enter）· 换行（Shift+Enter）"
                         disabled={!overviewDraft.trim() || isCreatingOverviewConv}
                         onClick={() => void handleOverviewComposerSend()}
-                        className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500"
+                        className={`w-[30px] h-[30px] shrink-0 flex items-center justify-center rounded border-0 cursor-pointer transition-colors ${
+                          overviewDraft.trim() && !isCreatingOverviewConv
+                            ? 'bg-accent text-[#161514] hover:bg-accent-hover'
+                            : 'bg-[rgba(196,154,108,0.1)] text-[#948a7e] disabled:cursor-not-allowed disabled:opacity-60'
+                        }`}
                       >
-                        <span>{isCreatingOverviewConv ? '创建中…' : '发送'}</span>
+                        <svg
+                          width="14"
+                          height="14"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M14 5l7 7-7 7M21 12H3" />
+                        </svg>
                       </button>
                     </div>
                   </div>
                   {overviewComposerError && (
-                    <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">
+                    <p role="alert" className="mt-1 text-xs text-danger">
                       {overviewComposerError}
                     </p>
                   )}
@@ -1637,10 +1657,6 @@ export function Workspace() {
           knowledge={knowledge}
           importJob={importJob}
           isStreaming={chat.streaming}
-          onToggleProjectScope={handleToggleProjectScope}
-          scopeActionError={scopeActionError}
-          onUpdateProject={handleUpdateProject}
-          onDeleteProject={handleDeleteProject}
           onRemoveSource={(sourceId) => {
             if (effectiveProjectId) {
               return handleRemoveSource(effectiveProjectId, sourceId);
@@ -1653,11 +1669,6 @@ export function Workspace() {
               navigate({ type: 'source', projectId: effectiveProjectId, sourceId });
             }
           }}
-          onCreateProject={() => {
-            setProjectFormError(null);
-            setProjectFormOpen(true);
-          }}
-          projectActionError={projectActionError}
           collapsed={isRightRailCollapsed}
           onToggleCollapse={handleToggleRightRail}
           activeSource={route.type === 'source' ? readingSource : null}

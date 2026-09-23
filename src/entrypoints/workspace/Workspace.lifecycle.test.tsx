@@ -253,6 +253,7 @@ describe('Workspace lifecycle (Slice A)', () => {
   it('edits project name and description through UPDATE_PROJECT and clears an emptied description', async () => {
     const renderer = await render();
     await click(byTestId(renderer.root, 'project-nav-item-p-1'));
+    await click(byTestId(renderer.root, 'project-settings-menu-btn'));
     await click(byTestId(renderer.root, 'edit-project-btn'));
 
     await type(byTestId(renderer.root, 'edit-project-form-name'), '项目一（改）');
@@ -272,6 +273,7 @@ describe('Workspace lifecycle (Slice A)', () => {
     const renderer = await render();
     await click(byTestId(renderer.root, 'project-nav-item-p-1'));
 
+    await click(byTestId(renderer.root, 'project-settings-menu-btn'));
     await click(byTestId(renderer.root, 'delete-project-btn'));
     expect(callsOf('DELETE_PROJECT')).toHaveLength(0);
     await click(byTestId(renderer.root, 'delete-project-btn-cancel-btn'));
@@ -298,6 +300,7 @@ describe('Workspace lifecycle (Slice A)', () => {
     overrides.DELETE_PROJECT = () => ({ ok: false, reason: 'network-error', error: '数据库繁忙' });
     const renderer = await render();
     await click(byTestId(renderer.root, 'project-nav-item-p-1'));
+    await click(byTestId(renderer.root, 'project-settings-menu-btn'));
     await click(byTestId(renderer.root, 'delete-project-btn'));
     await click(byTestId(renderer.root, 'delete-project-btn-confirm-btn'));
 
@@ -315,6 +318,7 @@ describe('Workspace lifecycle (Slice A)', () => {
       });
     const renderer = await render();
     await click(byTestId(renderer.root, 'project-nav-item-p-1'));
+    await click(byTestId(renderer.root, 'project-settings-menu-btn'));
     await click(byTestId(renderer.root, 'delete-project-btn'));
     let pending!: Promise<void>;
     act(() => {

@@ -132,16 +132,16 @@ describe('Phase 2 — Middle Column (Project Overview, Pure Scope Row, Top-Align
             projectId: message.projectId,
             sources: [
               { sourceId: 's-1', readiness: 'ready', chunksCount: 5, hasOriginalTranscript: true, canFetchTranscript: true, projectCount: 1 },
-              { sourceId: 's-2', readiness: 'pending', chunksCount: 0, hasOriginalTranscript: false, canFetchTranscript: true, projectCount: 1 },
+              { sourceId: 's-2', readiness: 'failed', chunksCount: 0, hasOriginalTranscript: false, canFetchTranscript: true, projectCount: 1 },
             ],
-            summary: { total: 2, ready: 1, indexing: 0, pending: 1, failed: 0 },
+            summary: { total: 2, ready: 1, indexing: 0, pending: 0, failed: 1 },
           };
         case 'GET_PROJECT_KNOWLEDGE_STATUS':
           return {
             ok: true,
             projectId: message.projectId,
             sources: [],
-            summary: { total: 2, ready: 1, indexing: 0, pending: 1, failed: 0 },
+            summary: { total: 2, ready: 1, indexing: 0, pending: 0, failed: 1 },
           };
         case 'GET_PROJECT_SOURCE_IMPORT_JOBS':
           return { ok: true, jobs: [] };
@@ -181,10 +181,18 @@ describe('Phase 2 — Middle Column (Project Overview, Pure Scope Row, Top-Align
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
     });
+    const docListeners: Record<string, ((e: unknown) => void)[]> = {};
     vi.stubGlobal('document', {
       documentElement: { classList: { toggle: vi.fn() }, setAttribute: vi.fn() },
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
+      addEventListener: vi.fn((event: string, cb: (e: unknown) => void) => {
+        (docListeners[event] ??= []).push(cb);
+      }),
+      removeEventListener: vi.fn((event: string, cb: (e: unknown) => void) => {
+        docListeners[event] = (docListeners[event] ?? []).filter((l) => l !== cb);
+      }),
+      dispatchEvent: vi.fn((e: { type: string; [key: string]: unknown }) => {
+        docListeners[e.type]?.forEach((cb) => cb(e));
+      }),
     });
 
     const createPort = (name: string) => {
@@ -316,7 +324,8 @@ describe('Phase 2 — Middle Column (Project Overview, Pure Scope Row, Top-Align
     });
 
     const pendingStat = byTestId(renderer.root, 'project-overview-stat-pending');
-    expect(pendingStat.findAll((n) => Array.isArray(n.children) && n.children.join('').includes('全部就绪')).length).toBeGreaterThan(0);
+    expect(pendingStat.findByProps({ children: 0 })).toBeDefined();
+    expect(pendingStat.findAll((n) => Array.isArray(n.children) && n.children.join('').includes('未就绪')).length).toBeGreaterThan(0);
     expect(renderer.root.findAll((n) => typeof n.props['data-testid'] === 'string' && n.props['data-testid'].startsWith('project-overview-retry-'))).toHaveLength(0);
   });
 
@@ -360,7 +369,7 @@ describe('Phase 2 — Middle Column (Project Overview, Pure Scope Row, Top-Align
     });
 
     const composer = byTestId(renderer.root, 'project-overview-composer');
-    expect(composer.props.placeholder).toBe('问点什么，开始一段新会话…');
+    expect(composer.props.placeholder).toBe('向这一卷提问，开始一段新会话…');
 
     // Type first message
     act(() => {
@@ -452,5 +461,75 @@ describe('Phase 2 — Middle Column (Project Overview, Pure Scope Row, Top-Align
     // Initial bubbles start from the top
     const userBubbles = renderer.root.findAllByProps({ 'data-testid': 'user-message-bubble' });
     expect(userBubbles.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('9. Project ⋯ menu opens on click, closes on Escape, and triggers edit form per §3.4 & §4', async () => {
+    window.location.hash = '#/p/p-1';
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Workspace />);
+    });
+
+    const menuBtn = byTestId(renderer.root, 'project-settings-menu-btn');
+    expect(menuBtn).toBeDefined();
+
+    // 1. Open menu on click
+    await act(async () => {
+      menuBtn.props.onClick();
+    });
+    expect(renderer.root.findAllByProps({ role: 'menu' })).toHaveLength(1);
+
+    // 2. Closes on Escape
+    await act(async () => {
+      document.dispatchEvent({ type: 'keydown', key: 'Escape' } as any);
+    });
+    expect(renderer.root.findAllByProps({ role: 'menu' })).toHaveLength(0);
+
+    // 3. Open again and click "重命名" -> opens edit form under header
+    await act(async () => {
+      menuBtn.props.onClick();
+    });
+    const editBtn = byTestId(renderer.root, 'edit-project-btn');
+    await act(async () => {
+      editBtn.props.onClick();
+    });
+    expect(byTestId(renderer.root, 'edit-project-form')).toBeDefined();
+    expect(byTestId(renderer.root, 'edit-project-form-name')).toBeDefined();
+    expect(byTestId(renderer.root, 'edit-project-form-description')).toBeDefined();
+    expect(byTestId(renderer.root, 'edit-project-form-submit')).toBeDefined();
+  });
+
+  it('10. Multiple failed sources displays summary message without retry button per updated §3.4', async () => {
+    // Return two failed sources for p-1
+    const baseSend = sendMock.getMockImplementation()!;
+    sendMock.mockImplementation(async (message: { type: string; [key: string]: unknown }) => {
+      if (message.type === 'GET_PROJECT_SOURCE_KNOWLEDGE_STATUS' && message.projectId === 'p-1') {
+        return {
+          ok: true,
+          projectId: 'p-1',
+          sources: [
+            { sourceId: 's-1', readiness: 'failed', chunksCount: 0, hasOriginalTranscript: false, canFetchTranscript: true, projectCount: 1 },
+            { sourceId: 's-2', readiness: 'failed', chunksCount: 0, hasOriginalTranscript: false, canFetchTranscript: true, projectCount: 1 },
+          ],
+          summary: { total: 2, ready: 0, indexing: 0, pending: 0, failed: 2 },
+        };
+      }
+      return baseSend(message);
+    });
+
+    window.location.hash = '#/p/p-1';
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Workspace />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Multiple failed sources -> summary message, NO retry button
+    const failedTexts = renderer.root.findAll((n) => Array.isArray(n.children) && n.children.join('').includes('2 个来源建立失败'));
+    expect(failedTexts.length).toBeGreaterThan(0);
+    expect(renderer.root.findAll((n) => typeof n.props['data-testid'] === 'string' && n.props['data-testid'].startsWith('project-overview-retry-'))).toHaveLength(0);
   });
 });
