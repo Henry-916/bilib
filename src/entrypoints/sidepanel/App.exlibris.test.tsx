@@ -481,7 +481,8 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     const alertBar = renderer.root.findByProps({ role: 'alert' });
     expect(alertBar).toBeDefined();
     expect(alertBar.props.className).toContain('rounded-[6px]');
-    expect(alertBar.props.className).toContain('bg-amber-500/15');
+    expect(alertBar.props.className).toContain('bg-[rgb(var(--vsub-warn-rgb)/0.08)]');
+    expect(alertBar.props.className).toContain('text-warn');
     expect(alertBar.props.className).not.toContain('border-b');
 
     const alertText = getNodeText(alertBar);

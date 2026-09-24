@@ -27,13 +27,13 @@ export function SectionHeader({
       <div className="flex items-center justify-between gap-2">
         <HeadingTag
           data-testid={`${containerTestId}-title`}
-          className="flex items-center gap-2 text-xs font-semibold text-neutral-700 dark:text-neutral-300"
+          className="flex items-center gap-2 text-xs font-semibold text-fg-body"
         >
           <span>{title}</span>
           {count !== undefined && (
             <span
               data-testid={`${containerTestId}-count`}
-              className="inline-flex items-center justify-center rounded-full bg-neutral-100 px-1.5 py-0.5 text-[10px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400"
+              className="inline-flex items-center justify-center rounded-[3px] bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-medium text-fg-muted"
             >
               {count}
             </span>
@@ -48,7 +48,7 @@ export function SectionHeader({
       {description && (
         <div
           data-testid={`${containerTestId}-description`}
-          className="text-xs text-neutral-500 dark:text-neutral-400"
+          className="text-xs text-fg-subtle"
         >
           {description}
         </div>

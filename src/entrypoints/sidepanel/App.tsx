@@ -829,7 +829,7 @@ export function App() {
       items.push({
         id: 'toggle-asr',
         label: asr.armed ? '取消等待' : asr.running ? '停止识别' : '语音识别',
-        icon: <AudioWaveIcon className={`h-3.5 w-3.5 ${asr.running ? 'animate-pulse text-red-500 motion-reduce:animate-none' : ''}`} />,
+        icon: <AudioWaveIcon className={`h-3.5 w-3.5 ${asr.running ? 'animate-pulse text-danger motion-reduce:animate-none' : ''}`} />,
         disabled: !hasVideo || tabId == null,
         onClick: () => (asr.running ? asr.stop() : tabId != null && asr.start(tabId)),
         'data-testid': 'overflow-menu-asr',
@@ -917,7 +917,7 @@ export function App() {
       return (
         <EmptyStateCard
           testId="empty-state-login-required"
-          icon={<AlertCircleIcon className="h-8 w-8 text-amber-500" />}
+          icon={<AlertCircleIcon className="h-8 w-8 text-warn" />}
           title="需要登录 B 站"
           description="B 站部分视频字幕仅向登录用户提供，请登录后重试。"
           primaryAction={{
@@ -957,7 +957,7 @@ export function App() {
       return (
         <EmptyStateCard
           testId="empty-state-network-error"
-          icon={<AlertCircleIcon className="h-8 w-8 text-red-500" />}
+          icon={<AlertCircleIcon className="h-8 w-8 text-danger" />}
           title="字幕抓取失败"
           description="通信异常，详情请查看 Service Worker 控制台。"
           primaryAction={{
@@ -974,7 +974,7 @@ export function App() {
       return (
         <EmptyStateCard
           testId="empty-state-no-subtitles"
-          icon={<AlertCircleIcon className="h-8 w-8 text-amber-500" />}
+          icon={<AlertCircleIcon className="h-8 w-8 text-warn" />}
           title="未发现可用字幕"
           description={
             asrEnabled
@@ -1405,24 +1405,21 @@ type NoteKind = 'error' | 'warning' | 'info';
 function Note({ children, kind = 'info' }: { children: ReactNode; kind?: NoteKind }) {
   const styles: Record<NoteKind, { container: string; icon: ReactNode }> = {
     error: {
-      container:
-        'border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300',
-      icon: <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-red-500 dark:text-red-400" />,
+      container: 'bg-[rgb(var(--vsub-danger-rgb)/0.08)] text-danger',
+      icon: <AlertCircleIcon className="h-3.5 w-3.5 shrink-0" />,
     },
     warning: {
-      container:
-        'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-300',
-      icon: <InfoIcon className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />,
+      container: 'bg-[rgb(var(--vsub-warn-rgb)/0.08)] text-warn',
+      icon: <InfoIcon className="h-3.5 w-3.5 shrink-0" />,
     },
     info: {
-      container:
-        'border-accent-soft bg-accent-soft text-accent-text',
+      container: 'bg-accent-soft text-accent-text',
       icon: <InfoIcon className="h-3.5 w-3.5 shrink-0 text-accent" />,
     },
   };
   const style = styles[kind];
   return (
-    <div className={`mt-1.5 flex items-start gap-1.5 rounded-md border px-2 py-1 text-xs ${style.container}`}>
+    <div className={`mt-1.5 flex items-start gap-1.5 rounded-[4px] px-2 py-1 text-xs ${style.container}`}>
       {style.icon}
       <span className="flex-1 break-words leading-tight">{children}</span>
     </div>
@@ -1544,17 +1541,17 @@ function ChatPane({
         {chat.error && (
           <div
             role="alert"
-            className="flex items-start justify-between gap-1.5 rounded-xl border border-red-200 bg-red-50 p-2 text-meta text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+            className="flex items-start justify-between gap-1.5 rounded-[4px] bg-[rgb(var(--vsub-danger-rgb)/0.08)] text-danger p-2 text-meta"
           >
             <div className="flex min-w-0 flex-1 items-start gap-1.5">
-              <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
+              <AlertCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span className="break-words">{chat.error}</span>
             </div>
             {chat.restorationError && chat.reload && (
               <button
                 type="button"
                 onClick={() => chat.reload?.()}
-                className="ml-1 inline-flex shrink-0 items-center gap-1 rounded border border-red-300 bg-white px-2 py-0.5 text-[11px] font-medium text-red-700 shadow-xs transition hover:bg-red-100 hover:text-red-900 dark:border-red-800 dark:bg-red-900/40 dark:text-red-200 dark:hover:bg-red-900/60"
+                className="ml-1 inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-[rgb(var(--vsub-danger-rgb)/0.4)] px-2 py-0.5 text-[11px] font-medium text-danger transition hover:bg-[rgb(var(--vsub-danger-rgb)/0.1)]"
                 aria-label="重试加载历史"
                 title="重新加载会话历史"
               >
@@ -1568,14 +1565,14 @@ function ChatPane({
         {queueError && (
           <div
             role="alert"
-            className="flex items-start gap-1.5 rounded-xl border border-amber-200 bg-amber-50 p-2 text-meta text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+            className="flex items-start gap-1.5 rounded-[4px] bg-[rgb(var(--vsub-warn-rgb)/0.08)] text-warn p-2 text-meta"
           >
-            <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+            <AlertCircleIcon className="h-3.5 w-3.5 shrink-0" />
             <span className="min-w-0 flex-1 break-words">{queueError}</span>
             <button
               type="button"
               onClick={onDismissQueueError}
-              className="shrink-0 text-amber-500"
+              className="shrink-0 text-warn"
               aria-label="关闭提示"
             >
               ×
@@ -1589,17 +1586,17 @@ function ChatPane({
         <div className="px-3 pb-1">
           <div
             role="alert"
-            className="flex items-center justify-between gap-2 rounded-[6px] bg-amber-500/15 px-3 py-2 text-xs text-amber-200"
+            className="flex items-center justify-between gap-2 rounded-[6px] bg-[rgb(var(--vsub-warn-rgb)/0.08)] text-warn px-3 py-2 text-xs"
           >
             <div className="flex items-center gap-1.5 min-w-0">
-              <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <AlertCircleIcon className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">当前视频暂无字幕，对话将基于无字幕模式降级运行。</span>
             </div>
             <button
               type="button"
               onClick={onFetchTranscript}
               disabled={loadingTranscript}
-              className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-[11px] font-medium text-amber-200 transition hover:bg-amber-500/30 disabled:opacity-50"
+              className="inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-[rgb(var(--vsub-warn-rgb)/0.4)] px-2 py-0.5 text-[11px] font-medium text-warn transition hover:bg-[rgb(var(--vsub-warn-rgb)/0.12)] disabled:opacity-50"
             >
               <RefreshIcon className={`h-3 w-3 ${loadingTranscript ? 'animate-spin motion-reduce:animate-none' : ''}`} />
               <span>{loadingTranscript ? '抓取中…' : '抓取字幕'}</span>
@@ -1775,13 +1772,13 @@ function ChatInput({
         {captureError && (
           <div
             role="alert"
-            className="mb-1.5 flex items-start gap-1.5 rounded-[6px] bg-amber-500/15 px-2 py-1 text-meta text-amber-200"
+            className="mb-1.5 flex items-start gap-1.5 rounded-[4px] bg-[rgb(var(--vsub-warn-rgb)/0.08)] text-warn px-2 py-1 text-meta"
           >
             <span className="min-w-0 flex-1 break-words">{captureError}</span>
             <button
               type="button"
               onClick={() => setCaptureError(null)}
-              className="shrink-0 text-amber-400"
+              className="shrink-0 text-warn"
               aria-label="关闭提示"
             >
               ×
@@ -2148,7 +2145,7 @@ function HighlightedText({ text, matchIndices }: { text: string; matchIndices?: 
   matchIndices.forEach(([start, end], index) => {
     if (start > last) parts.push(text.slice(last, start));
     parts.push(
-      <mark key={index} className="rounded bg-amber-200 px-0.5 text-neutral-900">
+      <mark key={index} className="rounded-[2px] bg-[rgb(var(--vsub-accent-rgb)/0.22)] px-0.5 text-highlight">
         {text.slice(start, end)}
       </mark>,
     );
@@ -2451,7 +2448,7 @@ function TranscriptPane({
       </div>
 
       {translation.error && (
-        <div className="bg-red-50 px-3 py-1 text-meta text-red-600 dark:bg-red-950/40 dark:text-red-300">{translation.error}</div>
+        <div className="bg-[rgb(var(--vsub-danger-rgb)/0.08)] text-danger px-3 py-1 text-meta">{translation.error}</div>
       )}
 
       {displayedCues.length === 0 ? (

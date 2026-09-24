@@ -16,10 +16,10 @@ export interface ContextPillProps {
 
 const TONE_CLASSES: Record<ContextPillTone, string> = {
   neutral: 'bg-accent-soft-hover text-accent-text',
-  primary: 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300',
-  success: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
-  warning: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
-  danger: 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300',
+  primary: 'bg-accent-soft-hover text-accent-text',
+  success: 'bg-accent-soft text-ok',
+  warning: 'bg-[rgb(var(--vsub-warn-rgb)/0.1)] text-warn',
+  danger: 'bg-[rgb(var(--vsub-danger-rgb)/0.1)] text-danger',
 };
 
 const SIZE_CLASSES: Record<ContextPillSize, string> = {
@@ -60,7 +60,7 @@ export function ContextPill({
           }}
           aria-label={`移除 ${label}`}
           data-testid={`${containerTestId}-remove`}
-          className="ml-0.5 inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded text-current opacity-60 hover:opacity-100 hover:bg-black/10 dark:hover:bg-white/10 transition-opacity"
+          className="ml-0.5 inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded text-current opacity-60 hover:opacity-100 hover:bg-[rgb(var(--vsub-accent-rgb)/0.12)] transition-opacity"
         >
           <svg
             className="h-2.5 w-2.5"

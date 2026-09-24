@@ -16,7 +16,7 @@ describe('StatusDot', () => {
     expect(dot.props.title).toBe('已索引');
     const icon = renderer.root.findByProps({ 'data-testid': 'status-dot-icon' });
     expect(icon.props['data-shape']).toBe('filled');
-    expect(icon.props.className).toContain('bg-emerald-500');
+    expect(icon.props.className).toContain('bg-ok');
   });
 
   it('renders indexing state with spinning half dot', () => {

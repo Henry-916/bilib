@@ -32,8 +32,8 @@ describe('ContextPill', () => {
     });
 
     const pill = renderer.root.findByProps({ 'data-testid': 'context-pill' });
-    expect(pill.props.className).toContain('bg-blue-50');
-    expect(pill.props.className).toContain('dark:bg-blue-950/60');
+    expect(pill.props.className).toContain('bg-accent-soft-hover');
+    expect(pill.props.className).toContain('text-accent-text');
   });
 
   it('renders custom icon if provided', () => {

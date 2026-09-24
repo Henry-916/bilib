@@ -229,7 +229,7 @@ export function OverflowMenu({
           aria-orientation="vertical"
           aria-label={triggerLabel}
           data-testid={`${containerTestId}-dropdown`}
-          className={`absolute z-50 mt-1 min-w-[140px] rounded-lg border border-neutral-200 bg-white py-1 shadow-lg ring-1 ring-black/5 dark:border-neutral-700 dark:bg-neutral-800 ${
+          className={`absolute z-50 mt-1 min-w-[140px] rounded-[6px] border border-subtle bg-popover py-1 shadow-pop ${
             align === 'right' ? 'right-0' : 'left-0'
           }`}
         >
@@ -304,10 +304,10 @@ function MenuItemRow({
       }}
       className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
         item.disabled
-          ? 'cursor-not-allowed opacity-40 text-neutral-400 dark:text-neutral-500'
+          ? 'cursor-not-allowed text-fg-disabled'
           : isDanger
-          ? 'text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40'
-          : 'text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-700/60'
+          ? 'text-danger hover:bg-[rgb(var(--vsub-danger-rgb)/0.08)]'
+          : 'text-fg-body hover:bg-accent-soft'
       }`}
     >
       <div className="flex items-center gap-2 min-w-0">

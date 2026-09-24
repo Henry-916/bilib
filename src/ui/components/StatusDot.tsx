@@ -59,7 +59,7 @@ export function StatusDot({
           <span
             data-testid={`${containerTestId}-icon`}
             data-shape="filled"
-            className={`inline-block shrink-0 rounded-full bg-emerald-500 dark:bg-emerald-400 ${sizeConfig.dot}`}
+            className={`inline-block shrink-0 rounded-full bg-ok ${sizeConfig.dot}`}
             aria-hidden="true"
           />
         );
@@ -68,7 +68,7 @@ export function StatusDot({
           <span
             data-testid={`${containerTestId}-icon`}
             data-shape="half"
-            className={`inline-block shrink-0 rounded-full border border-blue-500 bg-transparent border-t-blue-500 border-r-blue-500 border-b-transparent border-l-transparent animate-spin dark:border-blue-400 dark:border-t-blue-400 dark:border-r-blue-400 ${sizeConfig.dot}`}
+            className={`inline-block shrink-0 rounded-full border border-accent border-b-transparent border-l-transparent bg-transparent animate-spin motion-reduce:animate-none ${sizeConfig.dot}`}
             aria-hidden="true"
           />
         );
@@ -78,7 +78,7 @@ export function StatusDot({
           <span
             data-testid={`${containerTestId}-icon`}
             data-shape="failed"
-            className={`inline-block shrink-0 rounded-full bg-red-500 dark:bg-red-400 ${sizeConfig.dot}`}
+            className={`inline-block shrink-0 rounded-full bg-danger ${sizeConfig.dot}`}
             aria-hidden="true"
           />
         );
@@ -90,7 +90,7 @@ export function StatusDot({
           <span
             data-testid={`${containerTestId}-icon`}
             data-shape="outline"
-            className={`inline-block shrink-0 rounded-full border border-neutral-400 dark:border-neutral-500 ${sizeConfig.dot}`}
+            className={`inline-block shrink-0 rounded-full border border-fg-subtle ${sizeConfig.dot}`}
             aria-hidden="true"
           />
         );
@@ -110,7 +110,7 @@ export function StatusDot({
       {showLabel && (
         <span
           data-testid={`${containerTestId}-label`}
-          className={`font-normal text-neutral-600 dark:text-neutral-400 ${sizeConfig.text}`}
+          className={`font-normal text-fg-muted ${sizeConfig.text}`}
         >
           {resolvedLabel}
         </span>
