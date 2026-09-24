@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Conversation } from '@/core/messaging';
 import type { useConversations } from './useConversations';
-import { DownloadIcon, EditIcon, HistoryIcon, TrashIcon, XIcon } from './icons';
+import { DownloadIcon, EditIcon, TrashIcon, XIcon } from './icons';
 
 /**
  * The list of past conversations, and nothing else.
@@ -53,22 +53,22 @@ export function ConversationDrawer({
     <>
       <div className="fixed inset-0 z-30" onClick={onClose} aria-hidden="true" />
       <div
-        className="absolute left-0 right-0 top-full z-40 mt-1 flex max-h-[55vh] flex-col overflow-hidden rounded-xl border border-subtle bg-panel shadow-lg"
+        className="absolute left-0 right-0 top-full z-40 mt-1 flex max-h-[55vh] flex-col overflow-hidden rounded-[6px] border border-subtle bg-popover shadow-pop"
         role="dialog"
         aria-label="历史会话"
         data-testid="conversation-history-panel"
       >
-      <div className="flex items-center justify-between px-3 py-2">
-        <div className="flex items-center gap-1.5 text-meta font-semibold text-fg">
-          <HistoryIcon className="w-3.5 h-3.5 text-fg-subtle" />
-          <span>历史会话</span>
-          <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] font-normal tabular-nums text-accent-text">
+      <div className="flex items-center justify-between py-2 pl-3.5 pr-2">
+        <div className="flex items-baseline gap-2">
+          <span className="font-serif text-[14px] tracking-[0.02em] text-fg">历史会话</span>
+          <span className="font-mono text-[11px] tabular-nums text-fg-subtle">
             {convs.conversations.length}
           </span>
         </div>
         <button
+          type="button"
           onClick={onClose}
-          className="rounded-md p-1 text-fg-subtle transition hover:bg-surface-hover hover:text-fg"
+          className="rounded-[4px] p-1.5 text-fg-subtle transition hover:bg-accent-soft hover:text-fg"
           title="关闭"
           aria-label="关闭"
         >
@@ -76,7 +76,7 @@ export function ConversationDrawer({
         </button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-1.5 space-y-0.5">
+      <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1.5 pb-2 pt-0.5">
         {convs.conversations.length === 0 ? (
           <div className="py-6 text-center text-meta text-fg-subtle">暂无历史会话</div>
         ) : (
@@ -95,10 +95,12 @@ export function ConversationDrawer({
                  * stops the list from twitching when a row flips to renaming or
                  * to the delete prompt, both of which are one line shorter.
                  */
-                className={`group flex min-h-[46px] items-center justify-between rounded-lg px-2.5 py-2 text-xs transition ${
-                  isActive
-                    ? 'bg-blue-50 font-medium text-blue-900 dark:bg-blue-950/50 dark:text-blue-200'
-                    : 'text-neutral-700 hover:bg-neutral-100/80 dark:text-neutral-300 dark:hover:bg-neutral-800/60'
+                className={`group flex min-h-[46px] items-center justify-between gap-1.5 rounded-[4px] py-[7px] pl-2.5 pr-2 transition ${
+                  isConfirmingDelete
+                    ? 'bg-[rgb(var(--vsub-danger-rgb)/0.06)]'
+                    : isActive
+                      ? 'bg-accent-soft text-fg shadow-[inset_1px_0_0_0_var(--vsub-accent)] [html:not(.dark)_&]:bg-accent-soft-hover [html:not(.dark)_&]:shadow-[inset_2px_0_0_0_var(--vsub-accent)]'
+                      : 'text-fg-body hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)]'
                 }`}
               >
                 {isConfirmingDelete ? (
@@ -111,9 +113,9 @@ export function ConversationDrawer({
                     role="alertdialog"
                     aria-label={`删除会话「${c.title}」`}
                     data-testid={`delete-confirm-${c.id}`}
-                    className="flex flex-1 items-center gap-2 text-meta"
+                    className="flex min-w-0 flex-1 items-center gap-2 text-[12.5px]"
                   >
-                    <span className="min-w-0 flex-1 truncate text-red-700 dark:text-red-300">
+                    <span className="min-w-0 flex-1 truncate text-danger">
                       删除「{c.title}」？
                     </span>
                     <button
@@ -124,7 +126,7 @@ export function ConversationDrawer({
                         setConfirmingId(null);
                         void convs.remove(c.id);
                       }}
-                      className="shrink-0 rounded-md bg-red-600 px-2 py-0.5 text-[11px] font-medium text-white transition hover:bg-red-700"
+                      className="h-6 shrink-0 rounded-[4px] border border-[rgb(var(--vsub-danger-rgb)/0.4)] bg-[rgb(var(--vsub-danger-rgb)/0.1)] px-2 text-[11.5px] text-danger transition hover:bg-[rgb(var(--vsub-danger-rgb)/0.16)]"
                     >
                       删除
                     </button>
@@ -135,16 +137,17 @@ export function ConversationDrawer({
                         e.stopPropagation();
                         setConfirmingId(null);
                       }}
-                      className="shrink-0 rounded-md px-2 py-0.5 text-[11px] text-fg-muted transition hover:bg-surface-hover hover:text-fg"
+                      className="h-6 shrink-0 px-1.5 text-[11.5px] text-fg-muted transition hover:text-fg"
                     >
                       取消
                     </button>
                   </div>
                 ) : isEditing ? (
-                  <div className="flex flex-1 items-center gap-1.5">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
                     <input
                       autoFocus
-                      className="flex-1 rounded border border-blue-400 bg-white px-2 py-0.5 text-xs text-neutral-900 outline-none dark:bg-neutral-800 dark:text-neutral-100"
+                      aria-label="会话标题"
+                      className="min-w-0 flex-1 rounded-[4px] border border-[rgb(var(--vsub-accent-rgb)/0.6)] bg-surface px-2 py-1 text-[12.5px] text-fg outline-none ring-[3px] ring-[rgb(var(--vsub-accent-rgb)/0.12)]"
                       value={titleDraft}
                       onChange={(e) => setTitleDraft(e.target.value)}
                       onKeyDown={(e) => {
@@ -157,7 +160,8 @@ export function ConversationDrawer({
                       }}
                     />
                     <button
-                      className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                      type="button"
+                      className="shrink-0 px-1 text-[12px] text-accent-text hover:underline"
                       onClick={() => {
                         void convs.rename(c.id, titleDraft);
                         setEditingId(null);
@@ -166,7 +170,8 @@ export function ConversationDrawer({
                       保存
                     </button>
                     <button
-                      className="text-xs text-neutral-400 hover:underline"
+                      type="button"
+                      className="shrink-0 text-[12px] text-fg-muted hover:underline"
                       onClick={() => setEditingId(null)}
                     >
                       取消
@@ -175,26 +180,27 @@ export function ConversationDrawer({
                 ) : (
                   <>
                     <button
-                      className="flex-1 truncate text-left"
+                      type="button"
+                      className="min-w-0 flex-1 truncate text-left"
                       onClick={() => {
                         convs.select(c.id);
                         onClose();
                       }}
                       title={c.title}
                     >
-                      <div className="truncate">{c.title}</div>
-                      <div className="text-[10px] text-neutral-400 font-normal">
+                      <div className="truncate font-serif text-[13px] tracking-[0.02em]">{c.title}</div>
+                      <div className="mt-0.5 font-mono text-[10.5px] text-fg-faint">
                         {new Date(c.updatedAt).toLocaleString()}
                       </div>
                     </button>
-                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity">
+                    <div className="flex items-center gap-px opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100">
                       <button
                         type="button"
                         onClick={(e) => {
                           e?.stopPropagation?.();
                           void onExportConversation?.(c);
                         }}
-                        className="rounded p-1 text-neutral-400 hover:text-neutral-700 focus:text-neutral-700 focus:opacity-100 focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500 dark:hover:text-neutral-200 dark:focus:text-neutral-200"
+                        className="rounded-[4px] p-1.5 text-fg-subtle hover:text-fg focus:text-fg focus:opacity-100 focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
                         title={`导出会话「${c.title}」`}
                         aria-label={`导出会话「${c.title}」`}
                         data-testid={`export-conversation-${c.id}`}
@@ -202,13 +208,15 @@ export function ConversationDrawer({
                         <DownloadIcon className="w-3.5 h-3.5" />
                       </button>
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           setEditingId(c.id);
                           setTitleDraft(c.title);
                         }}
-                        className="rounded p-1 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+                        className="rounded-[4px] p-1.5 text-fg-subtle hover:text-fg focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
                         title="重命名"
+                        aria-label={`重命名会话「${c.title}」`}
                       >
                         <EditIcon className="w-3.5 h-3.5" />
                       </button>
@@ -218,7 +226,7 @@ export function ConversationDrawer({
                           e.stopPropagation();
                           setConfirmingId(c.id);
                         }}
-                        className="rounded p-1 text-neutral-400 hover:text-red-600 dark:hover:text-red-400"
+                        className="rounded-[4px] p-1.5 text-fg-subtle hover:text-danger focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
                         title="删除会话"
                         aria-label={`删除会话「${c.title}」`}
                         data-testid={`delete-conversation-${c.id}`}

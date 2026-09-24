@@ -8,7 +8,6 @@ import {
   AlertCircleIcon,
   CheckIcon,
   DownloadIcon,
-  FolderIcon,
   PlusIcon,
   RefreshIcon,
   SearchIcon,
@@ -362,17 +361,16 @@ export function ProjectSelectDrawer({
   const videoTitle = video && 'title' in video && video.title ? video.title : video?.vid;
 
   return (
-    <div className="absolute inset-0 z-20 flex flex-col bg-white/95 backdrop-blur-sm dark:bg-neutral-900/95">
+    <div className="absolute inset-0 z-20 flex flex-col bg-panel text-fg-body">
       {/* Top Header */}
-      <div className="flex items-center justify-between border-b border-neutral-200/80 px-3 py-2.5 dark:border-neutral-800">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-neutral-800 dark:text-neutral-100">
-          <FolderIcon className="h-4 w-4 text-neutral-500 dark:text-neutral-400" />
-          <span>加入项目</span>
-          <span className="rounded bg-neutral-100 px-1.5 py-0.5 text-[10px] font-normal text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
-            {projects.length}
-          </span>
+      <div className="flex shrink-0 items-center justify-between gap-2 pb-2.5 pl-4 pr-2.5 pt-3.5">
+        <div className="flex items-baseline gap-2">
+          <h2 className="font-serif text-[16px] font-normal tracking-[0.02em] text-fg">
+            <span>加入项目</span>
+          </h2>
+          <span className="font-mono text-[11px] tabular-nums text-fg-subtle">{projects.length}</span>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           <button
             type="button"
             disabled={isCreating || actionLoadingProjectId !== null}
@@ -381,7 +379,7 @@ export function ProjectSelectDrawer({
               setLocalError(null);
               setIsCreateOpen((prev) => !prev);
             }}
-            className="inline-flex items-center gap-1 rounded bg-blue-50 px-2 py-1 text-xs font-medium text-blue-600 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-blue-950/60 dark:text-blue-300"
+            className={outlineButtonClass}
           >
             <PlusIcon className="h-3 w-3" />
             <span>新建项目</span>
@@ -389,7 +387,7 @@ export function ProjectSelectDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1 text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+            className="rounded-[4px] p-1.5 text-fg-subtle transition hover:bg-accent-soft hover:text-fg"
             title="关闭"
             aria-label="关闭"
           >
@@ -398,43 +396,31 @@ export function ProjectSelectDrawer({
         </div>
       </div>
 
-      {/* Target Video Strip */}
+      {/* Target Video */}
       {video ? (
-        <>
-          <div className="flex items-center justify-between border-b border-neutral-100 bg-neutral-50/70 px-3 py-1.5 text-[11px] text-neutral-600 dark:border-neutral-800/60 dark:bg-neutral-800/40 dark:text-neutral-400">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span className="shrink-0 text-neutral-400">当前视频：</span>
-              <span className="truncate font-medium text-neutral-700 dark:text-neutral-300" title={videoTitle}>
-                {videoTitle}
-              </span>
-            </div>
-            {memberProjectIds.size > 0 && (
-              <span className="shrink-0 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                已加入 {memberProjectIds.size} 个项目
-              </span>
-            )}
+        <div className="mx-4 shrink-0 border-b border-subtle pb-3.5 pt-3">
+          <div className="font-serif text-[10px] uppercase tracking-[0.22em] text-accent-label">Now Playing</div>
+          <div
+            className="mt-1.5 line-clamp-2 font-serif text-[13.5px] leading-normal tracking-[0.02em] text-fg"
+            title={videoTitle}
+          >
+            {videoTitle}
           </div>
 
           <div
             data-testid="current-video-projects"
-            className="flex flex-wrap items-center gap-1.5 border-b border-neutral-100 bg-neutral-50/50 px-3 py-1.5 text-xs text-neutral-600 dark:border-neutral-800/60 dark:bg-neutral-800/30 dark:text-neutral-400"
+            className="mt-2 flex flex-wrap items-center gap-[5px]"
           >
-            <span className="text-[11px] text-neutral-400 dark:text-neutral-500">所属项目:</span>
+            <span className="mr-0.5 text-[11.5px] text-fg-subtle">所属项目</span>
             {hook.loadingMemberships ||
             (hook.loadingProjects &&
               memberProjectIds.size > 0 &&
               Array.from(memberProjectIds).some((id) => !projects.some((p) => p.id === id))) ? (
-              <span
-                data-testid="video-projects-loading"
-                className="text-[11px] text-neutral-400 dark:text-neutral-500"
-              >
+              <span data-testid="video-projects-loading" className="text-[11.5px] text-fg-faint">
                 项目加载中…
               </span>
             ) : memberProjectIds.size === 0 ? (
-              <span
-                data-testid="video-projects-unjoined"
-                className="text-[11px] text-neutral-400 dark:text-neutral-500"
-              >
+              <span data-testid="video-projects-unjoined" className="text-[11.5px] text-fg-faint">
                 未加入项目
               </span>
             ) : (
@@ -445,19 +431,18 @@ export function ProjectSelectDrawer({
                   <span
                     key={id}
                     data-testid="video-project-chip"
-                    className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-1.5 py-0.5 text-[11px] font-medium text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
+                    className="inline-flex h-5 max-w-[150px] items-center rounded-[3px] bg-accent-soft-hover px-[7px] text-[11.5px] text-accent-text"
                     title={name}
                   >
-                    <FolderIcon className="h-2.5 w-2.5 shrink-0 opacity-60" />
-                    <span className="truncate max-w-[120px]">{name}</span>
+                    <span className="truncate">{name}</span>
                   </span>
                 );
               })
             )}
           </div>
-        </>
+        </div>
       ) : (
-        <div className="flex items-center gap-1.5 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+        <div className="mx-4 mt-1 flex shrink-0 items-center gap-[7px] rounded-[4px] bg-[rgb(var(--vsub-warn-rgb)/0.08)] px-2.5 py-2 text-[12.5px] text-warn">
           <AlertCircleIcon className="h-3.5 w-3.5 shrink-0" />
           <span>当前标签页未检测到视频，无法将视频加入项目</span>
         </div>
@@ -467,14 +452,14 @@ export function ProjectSelectDrawer({
       {hasMultiParts && partsInfo && (
         <div
           data-testid="bilibili-part-selector"
-          className="border-b border-neutral-200/80 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-800/40"
+          className="mx-4 shrink-0 border-b border-subtle py-3"
         >
-          <div className="mb-2 flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-neutral-700 dark:text-neutral-200">
-              <span>分P选择</span>
+          <div className="flex items-baseline justify-between">
+            <div className="flex items-baseline gap-2">
+              <span className="text-[12.5px] font-semibold text-fg-muted">分P选择</span>
               <span
                 data-testid="bilibili-parts-selection-count"
-                className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-600 dark:bg-blue-950/60 dark:text-blue-300"
+                className="font-mono text-[11px] tabular-nums text-accent-text"
               >
                 已选 {selectedParts.length}/{partsInfo.parts.length}
               </span>
@@ -483,23 +468,21 @@ export function ProjectSelectDrawer({
               type="button"
               data-testid="bilibili-select-all-parts"
               onClick={toggleSelectAll}
-              className="text-[11px] font-medium text-blue-600 transition hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
+              className="text-[12px] text-accent-text hover:underline"
             >
               {allSelected ? '取消全选' : '全选'}
             </button>
           </div>
 
-          <div className="max-h-36 space-y-1 overflow-y-auto pr-1 text-xs">
+          <div className="mt-2 max-h-36 space-y-px overflow-y-auto pr-1">
             {partsInfo.parts.map((part) => {
               const isChecked = selectedPartVids.has(part.video.vid);
               const isCurrent = Boolean(stableVideo && part.video.vid === stableVideo.vid);
               return (
                 <label
                   key={part.video.vid}
-                  className={`group flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 transition ${
-                    isChecked
-                      ? 'bg-blue-50/80 dark:bg-blue-950/50'
-                      : 'hover:bg-neutral-100/70 dark:hover:bg-neutral-800/60'
+                  className={`flex h-[30px] cursor-pointer items-center gap-[9px] rounded-[4px] px-2 transition ${
+                    isChecked ? 'bg-accent-soft' : 'hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)]'
                   }`}
                 >
                   <input
@@ -507,21 +490,21 @@ export function ProjectSelectDrawer({
                     data-testid={`bilibili-part-checkbox-${part.index}`}
                     checked={isChecked}
                     onChange={() => togglePart(part.video.vid)}
-                    className="h-3.5 w-3.5 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 dark:border-neutral-700 dark:bg-neutral-800"
+                    className="h-[13px] w-[13px] shrink-0 accent-accent"
                   />
-                  <span className="shrink-0 rounded bg-neutral-200/80 px-1 py-0.5 text-[10px] font-semibold text-neutral-600 dark:bg-neutral-700 dark:text-neutral-300">
+                  <span className="w-[22px] shrink-0 font-mono text-[11px] text-fg-subtle">
                     P{part.index}
                   </span>
                   <span
-                    className="min-w-0 flex-1 truncate text-[11px] text-neutral-700 dark:text-neutral-200"
+                    className={`min-w-0 flex-1 truncate font-serif text-[12.5px] tracking-[0.02em] ${
+                      isChecked ? 'text-fg' : 'text-fg-body'
+                    }`}
                     title={part.title}
                   >
                     {part.title}
                   </span>
                   {isCurrent && (
-                    <span className="shrink-0 rounded bg-amber-50 px-1 py-0.5 text-[9px] font-medium text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
-                      当前
-                    </span>
+                    <span className="shrink-0 text-[11px] text-accent-text">✦ 当前</span>
                   )}
                 </label>
               );
@@ -534,10 +517,10 @@ export function ProjectSelectDrawer({
       {displayError && (
         <div
           role="alert"
-          className="flex items-center justify-between border-b border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200"
+          className="mx-4 mt-3 flex shrink-0 items-center justify-between gap-2 rounded-[4px] bg-[rgb(var(--vsub-danger-rgb)/0.08)] py-[7px] pl-2.5 pr-1.5 text-[12.5px] text-danger"
         >
-          <div className="flex items-center gap-1.5 truncate">
-            <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+          <div className="flex min-w-0 items-center gap-[7px]">
+            <AlertCircleIcon className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">{displayError}</span>
           </div>
           <button
@@ -546,7 +529,7 @@ export function ProjectSelectDrawer({
               clearError();
               setLocalError(null);
             }}
-            className="shrink-0 rounded p-0.5 text-rose-500 hover:bg-rose-100 dark:hover:bg-rose-900/50"
+            className="shrink-0 rounded-[4px] p-1 hover:bg-[rgb(var(--vsub-danger-rgb)/0.12)]"
             title="关闭提示"
           >
             <XIcon className="h-3 w-3" />
@@ -556,15 +539,18 @@ export function ProjectSelectDrawer({
 
       {/* Success Notification */}
       {successMessage && (
-        <div className="flex items-center justify-between border-b border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
-          <div className="flex items-center gap-1.5 truncate">
-            <CheckIcon className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+        <div
+          role="status"
+          className="mx-4 mt-3 flex shrink-0 items-center justify-between gap-2 text-[12.5px] text-ok"
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <CheckIcon className="h-3 w-3 shrink-0" />
             <span className="truncate">{successMessage}</span>
           </div>
           <button
             type="button"
             onClick={() => setSuccessMessage(null)}
-            className="shrink-0 rounded p-0.5 text-emerald-600 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
+            className="shrink-0 rounded-[4px] p-1 text-fg-subtle hover:bg-accent-soft hover:text-fg"
             title="关闭提示"
           >
             <XIcon className="h-3 w-3" />
@@ -576,22 +562,19 @@ export function ProjectSelectDrawer({
       {Boolean(importTarget || importJob) && (
         <div
           data-testid="bilibili-batch-import-panel"
-          className="border-b border-blue-200/80 bg-blue-50/80 px-3 py-2 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200"
+          className="mx-4 mt-3 shrink-0 rounded-[6px] border border-accent-soft bg-[rgb(var(--vsub-accent-rgb)/0.05)] px-3 py-[11px] text-[12.5px] text-fg-body"
         >
           {batchState.status === 'idle' && importTarget && (
             <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                <FolderIcon className="h-3.5 w-3.5 shrink-0 text-blue-500" />
-                <span className="truncate text-[11px]">
-                  已加入 {importTarget.sources.length} 个分P，可获取字幕并建立项目知识
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
+              <span className="min-w-0 flex-1 truncate">
+                已加入 {importTarget.sources.length} 个分P，可获取字幕并建立项目知识
+              </span>
+              <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
                   data-testid="start-batch-import-btn"
                   onClick={startImport}
-                  className="inline-flex items-center gap-1 rounded bg-blue-600 px-2 py-1 text-[11px] font-medium text-white transition hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600"
+                  className="inline-flex h-7 items-center gap-1 rounded-[4px] bg-accent px-2.5 text-[12px] font-medium text-accent-fg transition hover:bg-accent-hover"
                   title="导入所选分P的字幕与知识库"
                 >
                   <DownloadIcon className="h-3 w-3" />
@@ -600,7 +583,7 @@ export function ProjectSelectDrawer({
                 <button
                   type="button"
                   onClick={clearImport}
-                  className="rounded p-0.5 text-blue-400 hover:text-blue-600 dark:hover:text-blue-200"
+                  className="rounded-[4px] p-1 text-fg-subtle hover:bg-accent-soft hover:text-fg"
                   title="关闭提示"
                 >
                   <XIcon className="h-3 w-3" />
@@ -610,32 +593,38 @@ export function ProjectSelectDrawer({
           )}
 
           {batchState.status === 'running' && (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                  <RefreshIcon className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600 dark:text-blue-400" />
-                  <span
-                    data-testid="batch-import-status-text"
-                    className="truncate text-[11px] font-medium text-blue-800 dark:text-blue-200"
-                  >
-                    {batchState.cancelRequested
-                      ? `正在取消 (${batchState.currentIndex}/${batchState.total})…`
-                      : `正在导入 (${batchState.currentIndex}/${batchState.total})：${batchState.currentSourceTitle || '排队中…'}`}
-                  </span>
-                </div>
+            <div>
+              <div className="flex items-center justify-between gap-2.5">
+                <RefreshIcon className="h-3.5 w-3.5 shrink-0 animate-spin text-accent motion-reduce:animate-none" />
+                <span
+                  data-testid="batch-import-status-text"
+                  className="min-w-0 flex-1 truncate"
+                >
+                  {batchState.cancelRequested
+                    ? `正在取消 (${batchState.currentIndex}/${batchState.total})…`
+                    : `正在导入 (${batchState.currentIndex}/${batchState.total})：${batchState.currentSourceTitle || '排队中…'}`}
+                </span>
                 <button
                   type="button"
                   data-testid="cancel-batch-import-btn"
                   disabled={batchState.cancelRequested}
                   onClick={cancelImport}
-                  className="shrink-0 rounded border border-blue-300 bg-white px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:border-blue-800 dark:bg-neutral-800 dark:text-blue-300 dark:hover:bg-neutral-700"
+                  className={`${outlineButtonClass} h-6 text-[11.5px]`}
                 >
                   取消
                 </button>
               </div>
+              <div className="mt-[9px] h-0.5 overflow-hidden rounded-[1px] bg-[rgb(var(--vsub-accent-rgb)/0.14)]">
+                <div
+                  className="h-full bg-accent transition-[width]"
+                  style={{
+                    width: `${batchState.total > 0 ? Math.min(100, Math.round((Math.max(0, batchState.currentIndex - 1) / batchState.total) * 100)) : 0}%`,
+                  }}
+                />
+              </div>
               <p
                 data-testid="batch-import-background-hint"
-                className="text-[10px] text-blue-600/80 dark:text-blue-300/80"
+                className="mt-[7px] text-[11.5px] leading-relaxed text-fg-subtle"
               >
                 导入在后台进行，关闭面板不会中断；可在工作区查看进度。
               </p>
@@ -645,50 +634,41 @@ export function ProjectSelectDrawer({
           {(batchState.status === 'completed' ||
             batchState.status === 'cancelled' ||
             batchState.status === 'interrupted') && (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                  {batchState.status === 'completed' && batchState.failureCount === 0 ? (
-                    <CheckIcon className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  ) : (
-                    <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                  )}
+            <div>
+              <div className="flex items-center justify-between gap-2.5">
+                {batchState.status === 'completed' && batchState.failureCount === 0 ? (
+                  <CheckIcon className="h-3.5 w-3.5 shrink-0 text-ok" />
+                ) : (
+                  <AlertCircleIcon className="h-3.5 w-3.5 shrink-0 text-warn" />
+                )}
+                <div className="min-w-0 flex-1 truncate">
                   {batchState.status === 'completed' && (
-                    <span
-                      data-testid="batch-import-result-summary"
-                      className="truncate text-[11px] font-medium text-blue-900 dark:text-blue-100"
-                    >
+                    <span data-testid="batch-import-result-summary">
                       {batchState.failureCount === 0
                         ? `导入完成：全部 ${batchState.successCount} 个分P已导入知识库`
                         : `导入完成：成功 ${batchState.successCount} 个，失败 ${batchState.failureCount} 个`}
                     </span>
                   )}
                   {batchState.status === 'cancelled' && (
-                    <span
-                      data-testid="batch-import-cancelled-summary"
-                      className="truncate text-[11px] font-medium text-neutral-700 dark:text-neutral-300"
-                    >
+                    <span data-testid="batch-import-cancelled-summary">
                       {batchState.successCount > 0
                         ? `已取消导入（已完成 ${batchState.successCount} 个）`
                         : '已取消导入'}
                     </span>
                   )}
                   {batchState.status === 'interrupted' && (
-                    <span
-                      data-testid="batch-import-interrupted-summary"
-                      className="truncate text-[11px] font-medium text-amber-800 dark:text-amber-200"
-                    >
+                    <span data-testid="batch-import-interrupted-summary" className="text-warn">
                       导入被中断（已完成 {batchState.successCount}/{batchState.total}）
                     </span>
                   )}
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1">
                   {batchState.retryableCount > 0 && (
                     <button
                       type="button"
                       data-testid="retry-batch-import-btn"
                       onClick={retryImport}
-                      className="rounded border border-blue-300 bg-white px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-neutral-800 dark:text-blue-300 dark:hover:bg-neutral-700"
+                      className={`${outlineButtonClass} h-6 text-[11.5px]`}
                     >
                       {batchState.status === 'interrupted'
                         ? '继续导入'
@@ -698,7 +678,7 @@ export function ProjectSelectDrawer({
                   <button
                     type="button"
                     onClick={clearImport}
-                    className="rounded p-0.5 text-blue-400 hover:text-blue-600 dark:hover:text-blue-200"
+                    className="rounded-[4px] p-1 text-fg-subtle hover:bg-accent-soft hover:text-fg"
                     title="关闭提示"
                   >
                     <XIcon className="h-3 w-3" />
@@ -706,7 +686,7 @@ export function ProjectSelectDrawer({
                 </div>
               </div>
               {batchState.results.some((r) => r.status === 'failed') && (
-                <ul className="max-h-20 space-y-0.5 overflow-y-auto text-[10px] text-red-700 dark:text-red-300">
+                <ul className="mt-1.5 max-h-20 space-y-0.5 overflow-y-auto pl-6 text-[11.5px] leading-relaxed text-danger">
                   {batchState.results
                     .filter((r) => r.status === 'failed')
                     .map((r) => (
@@ -727,7 +707,7 @@ export function ProjectSelectDrawer({
           {importActionError && (
             <p
               data-testid="batch-import-action-error"
-              className="mt-1 text-[10px] text-red-600 dark:text-red-400"
+              className="mt-1.5 text-[11.5px] text-danger"
             >
               {importActionError}
             </p>
@@ -737,9 +717,9 @@ export function ProjectSelectDrawer({
 
       {/* Inline Create Form */}
       {isCreateOpen && (
-        <div className="border-b border-neutral-200/80 bg-neutral-50/90 p-3 dark:border-neutral-800 dark:bg-neutral-800/50">
+        <div className="mx-4 mt-3 shrink-0 rounded-[6px] border border-accent-soft p-3">
           <form onSubmit={handleCreateProject} className="space-y-2">
-            <div className="text-[11px] font-medium text-neutral-600 dark:text-neutral-300">
+            <div className="text-[12.5px] text-fg-muted">
               {!isDefaultCurrentOnly ? '新建项目并加入所选 P' : '新建项目并加入当前视频'}
             </div>
             <input
@@ -749,7 +729,7 @@ export function ProjectSelectDrawer({
               value={newProjectName}
               onChange={(e) => setNewProjectName(e.target.value)}
               disabled={isCreating}
-              className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100 dark:placeholder:text-neutral-500"
+              className={inputClass}
             />
             <input
               type="text"
@@ -757,9 +737,9 @@ export function ProjectSelectDrawer({
               value={newProjectDesc}
               onChange={(e) => setNewProjectDesc(e.target.value)}
               disabled={isCreating}
-              className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100 dark:placeholder:text-neutral-500"
+              className={inputClass}
             />
-            <div className="flex items-center justify-end gap-2 pt-1">
+            <div className="flex items-center justify-end gap-2 pt-0.5">
               <button
                 type="button"
                 onClick={() => {
@@ -770,7 +750,7 @@ export function ProjectSelectDrawer({
                   setLocalError(null);
                 }}
                 disabled={isCreating}
-                className="rounded px-2.5 py-1 text-xs text-neutral-600 hover:bg-neutral-200/60 dark:text-neutral-400 dark:hover:bg-neutral-700/60"
+                className="h-7 px-2 text-[12.5px] text-fg-muted transition hover:text-fg"
               >
                 取消
               </button>
@@ -783,11 +763,11 @@ export function ProjectSelectDrawer({
                   !video ||
                   (!isDefaultCurrentOnly && selectedVideos.length === 0)
                 }
-                className="inline-flex items-center gap-1 rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-blue-500 dark:hover:bg-blue-600"
+                className="inline-flex h-7 items-center gap-1 rounded-[4px] bg-accent px-3 text-[12.5px] font-medium text-accent-fg transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {isCreating ? (
                   <>
-                    <RefreshIcon className="h-3 w-3 animate-spin" />
+                    <RefreshIcon className="h-3 w-3 animate-spin motion-reduce:animate-none" />
                     <span>创建中…</span>
                   </>
                 ) : (
@@ -801,58 +781,54 @@ export function ProjectSelectDrawer({
 
       {/* Filter / Search if multiple projects exist */}
       {projects.length > 2 && (
-        <div className="border-b border-neutral-100 px-3 py-1.5 dark:border-neutral-800/80">
-          <div className="relative flex items-center">
-            <SearchIcon className="absolute left-2.5 h-3.5 w-3.5 text-neutral-400" />
-            <input
-              type="text"
-              placeholder="搜索项目…"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full rounded-md bg-neutral-100 py-1 pl-8 pr-7 text-xs text-neutral-800 placeholder:text-neutral-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-500 dark:bg-neutral-800 dark:text-neutral-200 dark:placeholder:text-neutral-500 dark:focus:bg-neutral-700"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200"
-                title="清空搜索"
-              >
-                <XIcon className="h-3 w-3" />
-              </button>
-            )}
-          </div>
+        <div className="relative mx-4 mt-3 flex shrink-0 items-center">
+          <SearchIcon className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-fg-subtle" />
+          <input
+            type="text"
+            placeholder="搜索项目…"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className={`${inputClass} pl-8 pr-7`}
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="absolute right-2 text-fg-subtle hover:text-fg"
+              title="清空搜索"
+            >
+              <XIcon className="h-3 w-3" />
+            </button>
+          )}
         </div>
       )}
 
       {/* Projects List */}
-      <div className="flex-1 space-y-1 overflow-y-auto p-2">
+      <div className="min-h-0 flex-1 space-y-px overflow-y-auto px-1.5 pb-3 pt-2">
         {loadingProjects ? (
-          <div className="flex flex-col items-center justify-center py-12 text-xs text-neutral-400 space-y-2">
-            <RefreshIcon className="h-4 w-4 animate-spin text-blue-500" />
+          <div className="flex flex-col items-center justify-center space-y-2 py-12 text-[12px] text-fg-subtle">
+            <RefreshIcon className="h-4 w-4 animate-spin text-accent motion-reduce:animate-none" />
             <span>加载项目列表中…</span>
           </div>
         ) : projects.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-10 text-center">
-            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-neutral-100 text-neutral-400 dark:bg-neutral-800">
-              <FolderIcon className="h-5 w-5" />
-            </div>
-            <p className="mt-2 text-xs font-medium text-neutral-700 dark:text-neutral-300">暂无项目</p>
-            <p className="mt-0.5 text-[11px] text-neutral-400">
+          <div className="flex flex-col items-center justify-center px-8 py-12 text-center">
+            <span aria-hidden="true" className="h-[9px] w-[9px] rotate-45 border border-accent" />
+            <p className="mt-3.5 font-serif text-[14px] tracking-[0.02em] text-fg">暂无项目</p>
+            <p className="mt-1.5 text-[12px] leading-relaxed text-fg-subtle">
               新建项目即可将当前视频放入其中整理与学习
             </p>
             <button
               type="button"
               disabled={isCreating || actionLoadingProjectId !== null}
               onClick={() => setIsCreateOpen(true)}
-              className="mt-3 inline-flex items-center gap-1 rounded-md bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-600 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-blue-950/60 dark:text-blue-300"
+              className={`${outlineButtonClass} mt-3.5`}
             >
               <PlusIcon className="h-3 w-3" />
               <span>新建第一个项目</span>
             </button>
           </div>
         ) : filteredProjects.length === 0 ? (
-          <div className="py-8 text-center text-xs text-neutral-400">
+          <div className="py-8 text-center text-[12px] text-fg-subtle">
             未找到名称匹配「{searchQuery}」的项目
           </div>
         ) : (
@@ -864,31 +840,26 @@ export function ProjectSelectDrawer({
             return (
               <div
                 key={p.id}
-                className="group flex items-center justify-between gap-2 rounded-lg border border-transparent px-2.5 py-2 text-xs transition hover:border-neutral-200/80 hover:bg-neutral-50/80 dark:hover:border-neutral-800 dark:hover:bg-neutral-800/60"
+                className="flex items-center justify-between gap-2.5 rounded-[4px] px-2.5 py-[9px] transition hover:bg-[rgb(var(--vsub-accent-rgb)/0.05)]"
               >
-                <div className="flex min-w-0 flex-1 items-start gap-2">
-                  <FolderIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-neutral-400 group-hover:text-blue-500" />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium text-neutral-800 dark:text-neutral-200">
-                      {p.name}
-                    </div>
-                    {p.description && (
-                      <div className="truncate text-[11px] text-neutral-400 dark:text-neutral-500">
-                        {p.description}
-                      </div>
-                    )}
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-serif text-[13.5px] tracking-[0.02em] text-fg">
+                    {p.name}
                   </div>
+                  {p.description && (
+                    <div className="mt-0.5 truncate text-[11.5px] text-fg-subtle">{p.description}</div>
+                  )}
                 </div>
 
                 <div className="shrink-0">
                   {showStaticMember ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                    <span className="inline-flex items-center gap-1 text-[12px] text-ok">
                       <CheckIcon className="h-3 w-3" />
                       <span>已加入</span>
                     </span>
                   ) : isActionLoading ? (
-                    <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-600 dark:bg-blue-950/60 dark:text-blue-300">
-                      <RefreshIcon className="h-3 w-3 animate-spin" />
+                    <span className="inline-flex items-center gap-[5px] text-[12px] text-accent-text">
+                      <RefreshIcon className="h-3 w-3 animate-spin motion-reduce:animate-none" />
                       <span>加入中…</span>
                     </span>
                   ) : (
@@ -901,7 +872,7 @@ export function ProjectSelectDrawer({
                         (!isDefaultCurrentOnly && selectedVideos.length === 0)
                       }
                       onClick={() => handleAddToProject(p)}
-                      className="inline-flex items-center gap-1 rounded-md bg-neutral-100 px-2 py-1 text-xs font-medium text-neutral-700 transition hover:bg-blue-50 hover:text-blue-600 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-blue-950/50 dark:hover:text-blue-300"
+                      className={outlineButtonClass}
                       title={
                         !video
                           ? '当前无视频'
@@ -925,3 +896,9 @@ export function ProjectSelectDrawer({
     </div>
   );
 }
+
+const outlineButtonClass =
+  'inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[4px] border border-accent-soft px-[9px] text-[12px] text-fg-body transition hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-40';
+
+const inputClass =
+  'h-8 w-full rounded-[4px] border border-input bg-surface px-2.5 text-[12.5px] text-fg placeholder:text-fg-faint transition focus:border-[rgb(var(--vsub-accent-rgb)/0.6)] focus:outline-none focus:ring-[3px] focus:ring-[rgb(var(--vsub-accent-rgb)/0.12)] disabled:opacity-60';
