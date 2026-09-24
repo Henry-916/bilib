@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>侧边栏 · 加入项目（新建）</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
+<style>
+body { margin: 0; background: #161514; }
+.serif { font-family: 'Newsreader', Georgia, 'Songti SC', 'Source Han Serif SC', 'Noto Serif SC', STSong, SimSun, serif; }
+.sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.uiserif { font-family: 'Newsreader', Georgia, 'Songti SC', 'Source Han Serif SC', 'Noto Serif SC', STSong, SimSun, serif; letter-spacing: 0.02em; }
+input::placeholder { color: #6e655a; }
+</style>
+</helmet>
+
+<div class="sans" style="width: 400px; height: 860px; box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden; background: #161514; color: #d6cec2;">
+  <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 14px 10px 10px 16px; flex-shrink: 0;">
+    <div style="display: flex; align-items: baseline; gap: 8px;">
+      <h2 class="uiserif" style="margin: 0; font-weight: 400; font-size: 16px; color: #f0e9df;">加入项目</h2>
+      <span class="mono" style="font-size: 11px; color: #8a8073;">5</span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 4px;">
+      <button type="button" class="sans" style="display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px; border: 1px solid rgba(196,154,108,0.22); border-radius: 4px; background: transparent; color: #d6cec2; font-size: 12px; cursor: pointer; flex-shrink: 0;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建项目</button>
+      <button type="button" aria-label="关闭" title="关闭" style="width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; border-radius: 4px; color: #8a8073; cursor: pointer; flex-shrink: 0;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+  </div>
+
+  <div style="margin: 0 16px; padding: 12px 0 14px 0; border-bottom: 1px solid rgba(196,154,108,0.12); flex-shrink: 0;">
+    <div class="serif" style="font-size: 10px; letter-spacing: 0.22em; text-transform: uppercase; color: #a08558;">Now Playing</div>
+    <div class="uiserif" style="margin-top: 6px; font-size: 13.5px; line-height: 1.5; color: #f0e9df; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;">Andrej Karpathy — Let's build the GPT Tokenizer</div>
+    <div style="margin-top: 9px; display: flex; flex-wrap: wrap; align-items: center; gap: 5px;">
+      <span class="sans" style="font-size: 11.5px; color: #8a8073; margin-right: 2px;">所属项目</span><span class="sans" style="display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 3px; background: rgba(196,154,108,0.12); color: #d3a978; font-size: 11.5px; max-width: 150px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;">机器学习核心实战</span>
+    </div>
+  </div>
+  <div role="status" style="margin: 12px 16px 0 16px; display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
+    <span style="display: flex; color: #9aae84;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+    <span class="sans" style="flex: 1; min-width: 0; font-size: 12.5px; color: #9aae84;">已将视频加入「机器学习核心实战」</span>
+    <button type="button" aria-label="关闭提示" title="关闭提示" style="width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; border-radius: 4px; color: #8a8073; cursor: pointer; flex-shrink: 0;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+  <form style="margin: 12px 16px 0 16px; padding: 12px; border-radius: 6px; border: 1px solid rgba(196,154,108,0.22); flex-shrink: 0; display: flex; flex-direction: column; gap: 8px;">
+    <div class="sans" style="font-size: 12.5px; color: #a29889;">新建项目并加入当前视频</div>
+    <input class="sans" value="机器学习核心实战" placeholder="项目名称（例如：机器学习核心实战）" style="width: 100%; box-sizing: border-box; height: 32px; padding: 0 10px; border: 1px solid rgba(196,154,108,0.2); border-radius: 4px; background: #1b1a18; color: #f0e9df; font-size: 12.5px; outline: none; border-color: rgba(196,154,108,0.6); box-shadow: 0 0 0 3px rgba(196,154,108,0.12);" />
+    <input class="sans" value="" placeholder="项目描述（选填）" style="width: 100%; box-sizing: border-box; height: 32px; padding: 0 10px; border: 1px solid rgba(196,154,108,0.2); border-radius: 4px; background: #1b1a18; color: #f0e9df; font-size: 12.5px; outline: none;" />
+    <div style="display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding-top: 2px;">
+      <button type="button" class="sans" style="height: 28px; padding: 0 8px; border: 0; background: transparent; color: #a29889; font-size: 12.5px; cursor: pointer;">取消</button>
+      <button type="button" class="sans" style="display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 12px; border: 0; border-radius: 4px; background: #c49a6c; color: #161514; font-size: 12.5px; font-weight: 500; cursor: pointer; flex-shrink: 0;">创建并加入</button>
+    </div>
+  </form>
+  <div style="margin: 12px 16px 0 16px; position: relative; flex-shrink: 0;">
+    <span style="position: absolute; left: 10px; top: 9px; display: flex; color: #8a8073;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/></svg></span>
+    <input class="sans" value="" placeholder="搜索项目…" style="width: 100%; box-sizing: border-box; height: 32px; padding: 0 10px; border: 1px solid rgba(196,154,108,0.2); border-radius: 4px; background: #1b1a18; color: #f0e9df; font-size: 12.5px; outline: none; padding-left: 30px;" />
+  </div>
+  <div style="flex: 1; min-height: 0; overflow: hidden; padding: 8px 6px 12px 6px; display: flex; flex-direction: column; gap: 1px;">
+    <div style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 4px;">
+        <div style="flex: 1; min-width: 0;">
+          <div class="uiserif" style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13.5px; color: #f0e9df;">机器学习核心实战</div>
+          <div class="sans" style="margin-top: 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11.5px; color: #8a8073;">吴恩达 + 李沐的课，按章节对照看</div>
+        </div>
+        <span class="sans" style="display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; font-size: 12px; color: #9aae84;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>已加入</span>
+      </div>
+    <div style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 4px;">
+        <div style="flex: 1; min-width: 0;">
+          <div class="uiserif" style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13.5px; color: #f0e9df;">深度学习论文精读</div>
+          <div class="sans" style="margin-top: 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11.5px; color: #8a8073;">李沐读论文系列</div>
+        </div>
+        <span class="sans" style="display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; font-size: 12px; color: #d3a978;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>加入中…</span>
+      </div>
+    <div style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 4px;">
+        <div style="flex: 1; min-width: 0;">
+          <div class="uiserif" style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13.5px; color: #f0e9df;">CUDA 与 GPU 编程</div>
+          
+        </div>
+        <button type="button" class="sans" style="display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px; border: 1px solid rgba(196,154,108,0.22); border-radius: 4px; background: transparent; color: #d6cec2; font-size: 12px; cursor: pointer; flex-shrink: 0;"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>加入</button>
+      </div>
+    <div style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 4px;">
+        <div style="flex: 1; min-width: 0;">
+          <div class="uiserif" style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13.5px; color: #f0e9df;">LLM 训练与对齐</div>
+          <div class="sans" style="margin-top: 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11.5px; color: #8a8073;">RLHF、DPO、scaling law 相关的演讲和播客</div>
+        </div>
+        <button type="button" class="sans" style="display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px; border: 1px solid rgba(196,154,108,0.22); border-radius: 4px; background: transparent; color: #d6cec2; font-size: 12px; cursor: pointer; flex-shrink: 0;"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>加入</button>
+      </div>
+    <div style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 4px;">
+        <div style="flex: 1; min-width: 0;">
+          <div class="uiserif" style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13.5px; color: #f0e9df;">Karpathy 全集</div>
+          <div class="sans" style="margin-top: 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11.5px; color: #8a8073;">Zero to Hero 与零散讲座</div>
+        </div>
+        <button type="button" class="sans" style="display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px; border: 1px solid rgba(196,154,108,0.22); border-radius: 4px; background: transparent; color: #d6cec2; font-size: 12px; cursor: pointer; flex-shrink: 0;"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>加入</button>
+      </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":400,"height":860}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
