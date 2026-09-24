@@ -184,7 +184,7 @@ describe('MarkdownMessage inline citations', () => {
   });
 });
 
-describe('MarkdownMessage skin and border-b boundary regression', () => {
+describe('MarkdownMessage borderless styling', () => {
   const sampleMarkdown = [
     '# 一级标题',
     '',
@@ -197,36 +197,10 @@ describe('MarkdownMessage skin and border-b boundary regression', () => {
     '```',
   ].join('\n');
 
-  it('renders h1, th, td, and code-card header containing border-b when skin is omitted (default)', () => {
+  it('omits border-b from h1, th, td, and code-card header', () => {
     let renderer!: ReactTestRenderer;
     act(() => {
       renderer = create(<MarkdownMessage content={sampleMarkdown} />);
-    });
-
-    const h1 = renderer.root.findByType('h1');
-    expect(h1.props.className).toContain('border-b');
-
-    const ths = renderer.root.findAllByType('th');
-    expect(ths.length).toBeGreaterThan(0);
-    for (const th of ths) {
-      expect(th.props.className).toContain('border-b');
-    }
-
-    const tds = renderer.root.findAllByType('td');
-    expect(tds.length).toBeGreaterThan(0);
-    for (const td of tds) {
-      expect(td.props.className).toContain('border-b');
-    }
-
-    const copyBtn = renderer.root.findByProps({ 'aria-label': '复制代码' });
-    const codeCardHeader = copyBtn.parent!;
-    expect(codeCardHeader.props.className).toContain('border-b');
-  });
-
-  it('omits border-b from h1, th, td, and code-card header when skin is "exlibris"', () => {
-    let renderer!: ReactTestRenderer;
-    act(() => {
-      renderer = create(<MarkdownMessage content={sampleMarkdown} skin="exlibris" />);
     });
 
     const h1 = renderer.root.findByType('h1');
@@ -249,20 +223,12 @@ describe('MarkdownMessage skin and border-b boundary regression', () => {
     expect(codeCardHeader.props.className).not.toContain('border-b');
   });
 
-  it('renders default vs exlibris classes for inline code, paragraphs, and tables', () => {
+  it('renders inline code as a square surface chip', () => {
     const md = '`inline_code`\n\n| H |\n| --- |\n| D |';
-
-    let rDefault!: ReactTestRenderer;
-    act(() => {
-      rDefault = create(<MarkdownMessage content={md} />);
-    });
-    const codeDefault = rDefault.root.findByType('code');
-    expect(codeDefault.props.className).toContain('rounded-md');
-    expect(codeDefault.props.className).toContain('bg-accent-soft');
 
     let rExlibris!: ReactTestRenderer;
     act(() => {
-      rExlibris = create(<MarkdownMessage content={md} skin="exlibris" />);
+      rExlibris = create(<MarkdownMessage content={md} />);
     });
     const codeExlibris = rExlibris.root.findByType('code');
     expect(codeExlibris.props.className).toContain('rounded-[4px]');

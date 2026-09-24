@@ -120,7 +120,6 @@ export function WorkspaceConversationChat({
               currentVideo={currentVideo ?? null}
               currentCues={currentCues}
               sourceLang={sourceLang}
-              skin="exlibris"
             />
           ))}
 

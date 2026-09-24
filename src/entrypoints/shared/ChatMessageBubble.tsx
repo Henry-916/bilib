@@ -10,7 +10,6 @@ import {
 } from '@/core/transcript';
 import { MarkdownMessage } from '@/entrypoints/sidepanel/MarkdownMessage';
 import {
-  ReferenceList,
   formatReferenceRange,
   handleReferenceTimeAction,
   isCurrentVideoReference,
@@ -52,7 +51,6 @@ export interface ChatMessageBubbleProps {
   onConfirm?: (id: string, ok: boolean) => void;
   onReferenceTime?: (reference: MessageReferenceWithVideo) => void;
   currentVideo?: VideoInfo | null;
-  skin?: 'default' | 'exlibris';
   currentCues?: Cue[];
   sourceLang?: string;
   targetLang?: string;
@@ -126,7 +124,6 @@ export function ChatMessageBubble({
   onConfirm,
   onReferenceTime,
   currentVideo,
-  skin = 'default',
   currentCues = [],
   sourceLang,
   targetLang = 'zh-CN',
@@ -140,13 +137,7 @@ export function ChatMessageBubble({
   if (entry.role === 'user') {
     return (
       <div className="flex justify-end text-right" data-testid="user-message-bubble">
-        <div
-          className={
-            skin === 'exlibris'
-              ? 'inline-block max-w-[85%] break-words rounded-[4px] border border-subtle bg-surface-hover px-3.5 py-2.5 text-left font-serif text-read text-fg'
-              : 'inline-block max-w-[85%] break-words rounded-2xl rounded-tr-sm bg-accent px-3.5 py-2.5 text-left text-body text-accent-fg shadow-pill'
-          }
-        >
+        <div className="inline-block max-w-[85%] break-words rounded-[4px] border border-subtle bg-surface-hover px-3.5 py-2.5 text-left font-serif text-read text-fg">
           {entry.attachments && entry.attachments.length > 0 ? (
             <>
               {entry.attachments.map((attachment, index) => (
@@ -154,7 +145,7 @@ export function ChatMessageBubble({
                   key={index}
                   src={attachment.dataUrl}
                   alt="截图"
-                  className="mb-1.5 max-h-32 rounded-lg border border-white/20 object-cover"
+                  className="mb-1.5 max-h-32 rounded-[3px] border border-subtle object-cover"
                 />
               ))}
               {entry.text}
@@ -171,10 +162,6 @@ export function ChatMessageBubble({
   const hasTools = tools.length > 0;
   const references = entry.references ?? [];
   const hasReferences = references.length > 0;
-  const hasCitationMarkers = /\[\[cite:[^\]]+\]\]/.test(entry.text || '');
-  // Fix 8: In Ex Libris skin, render trusted reference section independently of raw cite markers
-  const shouldShowLegacyReferenceList =
-    hasReferences && (skin === 'exlibris' || !hasCitationMarkers);
   const idle =
     Boolean(entry.pending) &&
     !entry.text &&
@@ -183,10 +170,9 @@ export function ChatMessageBubble({
     !hasReferences;
 
   // Genuine cues read annotation count
-  const annotationCueCount =
-    skin === 'exlibris' && hasReferences
-      ? getCoveredCueCount(references, currentVideo, currentCues)
-      : null;
+  const annotationCueCount = hasReferences
+    ? getCoveredCueCount(references, currentVideo, currentCues)
+    : null;
 
   return (
     <div className="space-y-2.5" data-testid="assistant-message-bubble">
@@ -200,12 +186,12 @@ export function ChatMessageBubble({
       ) : null}
 
       {entry.reasoning ? (
-        <Reasoning text={entry.reasoning} answering={Boolean(entry.text)} skin={skin} />
+        <Reasoning text={entry.reasoning} answering={Boolean(entry.text)} />
       ) : null}
 
       {hasTools
         ? tools.map((tool) => (
-            <ToolStep key={tool.id} tool={tool} onConfirm={onConfirm} skin={skin} />
+            <ToolStep key={tool.id} tool={tool} onConfirm={onConfirm} />
           ))
         : null}
 
@@ -214,11 +200,7 @@ export function ChatMessageBubble({
 
       {entry.text || hasReferences ? (
         <div
-          className={
-            skin === 'exlibris'
-              ? 'max-w-full break-words text-left font-serif text-read text-fg-body'
-              : 'max-w-full break-words text-left text-body text-fg-body'
-          }
+          className="max-w-full break-words text-left font-serif text-read text-fg-body"
           data-testid="assistant-message-body"
         >
           {entry.text ? (
@@ -228,27 +210,18 @@ export function ChatMessageBubble({
               onSeek={onSeek}
               references={references}
               onReferenceClick={effectiveOnReferenceTime}
-              skin={skin}
             />
           ) : null}
 
-          {shouldShowLegacyReferenceList ? (
-            skin === 'exlibris' ? (
-              <ExLibrisReferenceSection
-                references={references}
-                currentVideo={currentVideo}
-                currentCues={currentCues}
-                sourceLang={sourceLang}
-                targetLang={targetLang}
-                onReferenceTime={effectiveOnReferenceTime}
-              />
-            ) : (
-              <ReferenceList
-                references={references}
-                onReferenceTime={effectiveOnReferenceTime}
-                currentVideo={currentVideo}
-              />
-            )
+          {hasReferences ? (
+            <ExLibrisReferenceSection
+              references={references}
+              currentVideo={currentVideo}
+              currentCues={currentCues}
+              sourceLang={sourceLang}
+              targetLang={targetLang}
+              onReferenceTime={effectiveOnReferenceTime}
+            />
           ) : null}
         </div>
       ) : null}
@@ -548,49 +521,6 @@ function FootnotePill({
   );
 }
 
-export interface ChatMessageListProps {
-  entries: ChatEntryDisplay[];
-  onSeek?: (ms: number) => void;
-  onConfirm?: (id: string, ok: boolean) => void;
-  onReferenceTime?: (reference: MessageReferenceWithVideo) => void;
-  currentVideo?: VideoInfo | null;
-  skin?: 'default' | 'exlibris';
-  currentCues?: Cue[];
-  sourceLang?: string;
-  targetLang?: string;
-}
-
-export function ChatMessageList({
-  entries,
-  onSeek,
-  onConfirm,
-  onReferenceTime,
-  currentVideo,
-  skin = 'default',
-  currentCues = [],
-  sourceLang,
-  targetLang = 'zh-CN',
-}: ChatMessageListProps) {
-  return (
-    <>
-      {entries.map((entry, index) => (
-        <ChatMessageBubble
-          key={`${entry.role}-${index}`}
-          entry={entry}
-          onSeek={onSeek}
-          onConfirm={onConfirm}
-          onReferenceTime={onReferenceTime}
-          currentVideo={currentVideo}
-          skin={skin}
-          currentCues={currentCues}
-          sourceLang={sourceLang}
-          targetLang={targetLang}
-        />
-      ))}
-    </>
-  );
-}
-
 export function Waiting() {
   return (
     <div
@@ -607,15 +537,7 @@ export function Waiting() {
   );
 }
 
-export function Reasoning({
-  text,
-  answering,
-  skin = 'default',
-}: {
-  text: string;
-  answering: boolean;
-  skin?: 'default' | 'exlibris';
-}) {
+export function Reasoning({ text, answering }: { text: string; answering: boolean }) {
   const [override, setOverride] = useState<boolean | null>(null);
   const open = override ?? !answering;
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -626,11 +548,7 @@ export function Reasoning({
 
   return (
     <div
-      className={
-        skin === 'exlibris'
-          ? 'overflow-hidden rounded-[4px] bg-surface text-meta'
-          : 'overflow-hidden rounded-xl border border-subtle bg-accent-soft text-meta'
-      }
+      className="overflow-hidden rounded-[4px] bg-surface text-meta"
       data-testid="reasoning-block"
     >
       <button
@@ -648,11 +566,7 @@ export function Reasoning({
       {open && (
         <div
           ref={bodyRef}
-          className={
-            skin === 'exlibris'
-              ? 'max-h-40 overflow-y-auto whitespace-pre-wrap px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all text-fg-body'
-              : 'max-h-40 overflow-y-auto whitespace-pre-wrap border-t border-subtle px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all text-fg-body'
-          }
+          className="max-h-40 overflow-y-auto whitespace-pre-wrap px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all text-fg-body"
           data-testid="reasoning-body"
         >
           {text}
@@ -665,11 +579,9 @@ export function Reasoning({
 export function ToolStep({
   tool,
   onConfirm,
-  skin = 'default',
 }: {
   tool: ToolRunDisplay;
   onConfirm?: (id: string, ok: boolean) => void;
-  skin?: 'default' | 'exlibris';
 }) {
   const waiting = tool.status === 'confirm';
   const [open, setOpen] = useState(false);
@@ -689,18 +601,11 @@ export function ToolStep({
       <CheckIcon className="h-3.5 w-3.5 text-ok" />
     );
 
-  const containerClass =
-    skin === 'exlibris'
-      ? `overflow-hidden rounded-[4px] text-meta transition-colors ${
-          waiting
-            ? 'border border-[rgb(var(--vsub-warn-rgb)/0.35)] bg-[rgb(var(--vsub-warn-rgb)/0.08)]'
-            : 'bg-surface'
-        }`
-      : `overflow-hidden rounded-xl border text-meta transition-colors ${
-          waiting
-            ? 'border-amber-300 bg-amber-50/70 dark:border-amber-700/80 dark:bg-amber-950/40'
-            : 'border-subtle bg-accent-soft'
-        }`;
+  const containerClass = `overflow-hidden rounded-[4px] text-meta transition-colors ${
+    waiting
+      ? 'border border-[rgb(var(--vsub-warn-rgb)/0.35)] bg-[rgb(var(--vsub-warn-rgb)/0.08)]'
+      : 'bg-surface'
+  }`;
 
   return (
     <div className={containerClass} data-testid="tool-step">
@@ -723,11 +628,7 @@ export function ToolStep({
       </button>
       {open && (
         <div
-          className={
-            skin === 'exlibris'
-              ? 'space-y-1.5 px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all'
-              : 'space-y-1.5 border-t border-subtle px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all'
-          }
+          className="space-y-1.5 px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all"
           data-testid="tool-step-details"
         >
           <Snippet label="参数" body={prettyJson(tool.args)} />
@@ -736,11 +637,7 @@ export function ToolStep({
       )}
       {waiting && (
         <div
-          className={
-            skin === 'exlibris'
-              ? 'p-2'
-              : 'border-t border-amber-200/80 p-2 dark:border-amber-800/80'
-          }
+          className="p-2"
           data-testid="tool-confirm-section"
         >
           <p className="text-meta leading-snug text-warn">

@@ -3,10 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MessageReference } from '@/core/references';
 import type { Cue, VideoInfo } from '@/core/transcript';
 import { computeTranscriptFingerprint } from '@/core/transcript';
-import { MarkdownMessage } from '@/entrypoints/sidepanel/MarkdownMessage';
 import {
   ChatMessageBubble,
-  ChatMessageList,
   Progress,
   Reasoning,
   ToolStep,
@@ -37,7 +35,7 @@ describe('ChatMessageBubble & display helpers', () => {
       expect(bubble.children.some((n: any) => n.props?.children === '你好，请帮我分析架构')).toBe(true);
     });
 
-    it('renders user bubble with bg-surface-hover and rounded-[4px] without bg-accent when skin="exlibris"', () => {
+    it('renders the user bubble as a plain square surface, not an accent pill', () => {
       const entry: ChatEntryDisplay = {
         role: 'user',
         text: '这是中古藏书票风格的用户提问',
@@ -45,7 +43,7 @@ describe('ChatMessageBubble & display helpers', () => {
 
       let renderer!: ReactTestRenderer;
       act(() => {
-        renderer = create(<ChatMessageBubble entry={entry} skin="exlibris" />);
+        renderer = create(<ChatMessageBubble entry={entry} />);
       });
 
       const bubble = renderer.root.findByProps({ 'data-testid': 'user-message-bubble' });
@@ -148,27 +146,17 @@ describe('ChatMessageBubble & display helpers', () => {
       expect(renderer.root.findAllByProps({ 'data-testid': 'reasoning-body' })).toHaveLength(0);
     });
 
-    it('Fix 5: Reasoning body retains border-t border-subtle in default skin and removes it in exlibris', () => {
+    it('Reasoning body has no top border', () => {
       const entry: ChatEntryDisplay = {
         role: 'assistant',
         text: '',
         reasoning: '思考中',
       };
 
-      // 1. Default skin: exact string equality check
-      let rDefault!: ReactTestRenderer;
-      act(() => {
-        rDefault = create(<ChatMessageBubble entry={entry} skin="default" />);
-      });
-      const bodyDefault = rDefault.root.findByProps({ 'data-testid': 'reasoning-body' });
-      expect(bodyDefault.props.className).toBe(
-        'max-h-40 overflow-y-auto whitespace-pre-wrap border-t border-subtle px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all text-fg-body',
-      );
-
       // 2. Ex Libris skin: exact string equality check
       let rExlibris!: ReactTestRenderer;
       act(() => {
-        rExlibris = create(<ChatMessageBubble entry={entry} skin="exlibris" />);
+        rExlibris = create(<ChatMessageBubble entry={entry} />);
       });
       const bodyExlibris = rExlibris.root.findByProps({ 'data-testid': 'reasoning-body' });
       expect(bodyExlibris.props.className).toBe(
@@ -219,7 +207,7 @@ describe('ChatMessageBubble & display helpers', () => {
       expect(onConfirm).toHaveBeenCalledWith('tool-call-1', false);
     });
 
-    it('Fix 5: ToolStep details and confirm-section retain exact classes in default skin and removes top border in exlibris', () => {
+    it('ToolStep details and confirm section have no top border', () => {
       const toolWaiting: ToolRunDisplay = {
         id: 'tool-call-1',
         name: 'test_tool',
@@ -233,25 +221,10 @@ describe('ChatMessageBubble & display helpers', () => {
         tools: [toolWaiting],
       };
 
-      // 1. Default skin: exact string equality checks
-      let rDefault!: ReactTestRenderer;
-      act(() => {
-        rDefault = create(<ChatMessageBubble entry={entry} skin="default" />);
-      });
-      // status='confirm' sets waiting=true which auto-opens details via useEffect
-      const detailsDefault = rDefault.root.findByProps({ 'data-testid': 'tool-step-details' });
-      expect(detailsDefault.props.className).toBe(
-        'space-y-1.5 border-t border-subtle px-3 pb-2 pt-1.5 font-mono text-meta leading-normal break-all',
-      );
-      const confirmDefault = rDefault.root.findByProps({ 'data-testid': 'tool-confirm-section' });
-      expect(confirmDefault.props.className).toBe(
-        'border-t border-amber-200/80 p-2 dark:border-amber-800/80',
-      );
-
       // 2. Ex Libris skin: exact string equality check
       let rExlibris!: ReactTestRenderer;
       act(() => {
-        rExlibris = create(<ChatMessageBubble entry={entry} skin="exlibris" />);
+        rExlibris = create(<ChatMessageBubble entry={entry} />);
       });
       const detailsExlibris = rExlibris.root.findByProps({ 'data-testid': 'tool-step-details' });
       expect(detailsExlibris.props.className).toBe(
@@ -478,7 +451,7 @@ describe('ChatMessageBubble & display helpers', () => {
       });
     });
 
-    it('renders inline citation pill and hides legacy ReferenceList when [[cite:...]] is present in text', () => {
+    it('renders an inline citation pill when [[cite:...]] is present in text', () => {
       const onReferenceTime = vi.fn();
       const ref: MessageReference = {
         id: 'knowledge:chunk-inline',
@@ -512,90 +485,11 @@ describe('ChatMessageBubble & display helpers', () => {
       expect(pill).toBeDefined();
       expect(pill.props.children).toBe('P3 · 04:12');
 
-      // Legacy standalone ReferenceList is NOT rendered
-      const refSection = renderer.root.findAllByProps({ 'data-testid': 'reference-section' });
-      expect(refSection).toHaveLength(0);
-
       // Clicking pill invokes onReferenceTime
       act(() => {
         pill.props.onClick({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
       });
       expect(onReferenceTime).toHaveBeenCalledWith(ref);
-    });
-
-    it('renders legacy ReferenceList fallback when references exist but text has no [[cite:...]] markers', () => {
-      const ref: MessageReference = {
-        id: 'legacy-ref',
-        sourceId: 'source:video:legacy',
-        kind: 'video',
-        title: '旧会话视频来源',
-        url: 'https://example.com/legacy',
-        fromMs: 10000,
-        toMs: 20000,
-      };
-
-      const entry: ChatEntryDisplay = {
-        role: 'assistant',
-        text: '这是旧会话回复，没有任何行内标记。',
-        references: [ref],
-      };
-
-      let renderer!: ReactTestRenderer;
-      act(() => {
-        renderer = create(<ChatMessageBubble entry={entry} />);
-      });
-
-      // Legacy reference-section MUST be rendered for backward compatibility
-      const refSection = renderer.root.findByProps({ 'data-testid': 'reference-section' });
-      expect(refSection).toBeDefined();
-
-      // No inline citation pills rendered
-      const pills = renderer.root.findAllByProps({ 'data-testid': 'citation-pill' });
-      expect(pills).toHaveLength(0);
-    });
-  });
-
-  describe('ChatMessageList', () => {
-    it('renders multiple entries correctly', () => {
-      const entries: ChatEntryDisplay[] = [
-        { role: 'user', text: '问题一' },
-        { role: 'assistant', text: '回答一' },
-      ];
-
-      let renderer!: ReactTestRenderer;
-      act(() => {
-        renderer = create(<ChatMessageList entries={entries} />);
-      });
-
-      expect(renderer.root.findAllByProps({ 'data-testid': 'user-message-bubble' })).toHaveLength(1);
-      expect(renderer.root.findAllByProps({ 'data-testid': 'assistant-message-bubble' })).toHaveLength(1);
-    });
-
-    it('threads skin prop from ChatMessageList and ChatMessageBubble to MarkdownMessage', () => {
-      const entries: ChatEntryDisplay[] = [
-        { role: 'assistant', text: '回答内容' },
-      ];
-
-      let rendererDefault!: ReactTestRenderer;
-      act(() => {
-        rendererDefault = create(<ChatMessageBubble entry={entries[0]!} />);
-      });
-      const mdDefault = rendererDefault.root.findByType(MarkdownMessage);
-      expect(mdDefault.props.skin).toBe('default');
-
-      let rendererExlibris!: ReactTestRenderer;
-      act(() => {
-        rendererExlibris = create(<ChatMessageBubble entry={entries[0]!} skin="exlibris" />);
-      });
-      const mdExlibris = rendererExlibris.root.findByType(MarkdownMessage);
-      expect(mdExlibris.props.skin).toBe('exlibris');
-
-      let listRenderer!: ReactTestRenderer;
-      act(() => {
-        listRenderer = create(<ChatMessageList entries={entries} skin="exlibris" />);
-      });
-      const mdList = listRenderer.root.findByType(MarkdownMessage);
-      expect(mdList.props.skin).toBe('exlibris');
     });
   });
 
@@ -658,7 +552,7 @@ describe('ChatMessageBubble & display helpers', () => {
         renderer = create(
           <ChatMessageBubble
             entry={entry}
-            skin="exlibris"
+           
             currentVideo={videoCurrent}
             currentCues={cuesSample}
           />
@@ -712,7 +606,7 @@ describe('ChatMessageBubble & display helpers', () => {
         renderer = create(
           <ChatMessageBubble
             entry={entry}
-            skin="exlibris"
+           
             currentVideo={videoCurrent}
             currentCues={cuesSample}
             onReferenceTime={onRefTime}
@@ -774,7 +668,7 @@ describe('ChatMessageBubble & display helpers', () => {
         renderer = create(
           <ChatMessageBubble
             entry={entry}
-            skin="exlibris"
+           
             currentVideo={videoCurrent}
             currentCues={cuesSample}
           />
@@ -838,7 +732,7 @@ describe('ChatMessageBubble & display helpers', () => {
         renderer = create(
           <ChatMessageBubble
             entry={entry}
-            skin="exlibris"
+           
             currentVideo={videoCurrent}
             currentCues={cuesSample}
             onReferenceTime={onRefTime}
@@ -905,7 +799,7 @@ describe('ChatMessageBubble & display helpers', () => {
         renderer = create(
           <ChatMessageBubble
             entry={entry}
-            skin="exlibris"
+           
             currentVideo={videoCurrent}
             currentCues={cuesSample}
             targetLang="zh-CN"
@@ -960,7 +854,7 @@ describe('ChatMessageBubble & display helpers', () => {
         renderer = create(
           <ChatMessageBubble
             entry={entry}
-            skin="exlibris"
+           
             currentVideo={videoCurrent}
             currentCues={cuesSample}
             onReferenceTime={onRefTime}
@@ -1015,7 +909,7 @@ describe('ChatMessageBubble & display helpers', () => {
         create(
           <ChatMessageBubble
             entry={entry}
-            skin="exlibris"
+           
             currentVideo={videoCurrent}
             currentCues={cuesSample}
             sourceLang="en"
@@ -1080,7 +974,7 @@ describe('ChatMessageBubble & display helpers', () => {
         renderer = create(
           <ChatMessageBubble
             entry={entry}
-            skin="exlibris"
+           
             currentVideo={videoCurrent}
             currentCues={cuesSample}
             sourceLang="en"
@@ -1098,7 +992,7 @@ describe('ChatMessageBubble & display helpers', () => {
         renderer.update(
           <ChatMessageBubble
             entry={entry}
-            skin="exlibris"
+           
             currentVideo={videoCurrent}
             currentCues={cuesSample}
             sourceLang="en"
@@ -1159,7 +1053,7 @@ describe('ChatMessageBubble & display helpers', () => {
         renderer = create(
           <ChatMessageBubble
             entry={entry}
-            skin="exlibris"
+           
             currentVideo={videoCurrent}
             currentCues={cuesSample}
           />
@@ -1207,7 +1101,7 @@ describe('ChatMessageBubble & display helpers', () => {
         renderer = create(
           <ChatMessageBubble
             entry={entry}
-            skin="exlibris"
+           
             currentVideo={videoCurrent}
             currentCues={cuesSample}
           />
@@ -1269,7 +1163,7 @@ describe('ChatMessageBubble & display helpers', () => {
         renderer = create(
           <ChatMessageBubble
             entry={entry}
-            skin="exlibris"
+           
             currentVideo={videoCurrent}
             currentCues={cuesSample}
             onReferenceTime={onRefTime}
@@ -1336,13 +1230,13 @@ describe('ChatMessageBubble & display helpers', () => {
           <div>
             <ChatMessageBubble
               entry={entry1}
-              skin="exlibris"
+             
               currentVideo={videoCurrent}
               currentCues={cuesSample}
             />
             <ChatMessageBubble
               entry={entry2}
-              skin="exlibris"
+             
               currentVideo={videoCurrent}
               currentCues={cuesSample}
             />
@@ -1405,7 +1299,7 @@ describe('ChatMessageBubble & display helpers', () => {
         renderer = create(
           <ChatMessageBubble
             entry={entryForged}
-            skin="exlibris"
+           
             currentVideo={videoCurrent}
             currentCues={cuesSample}
           />
@@ -1426,7 +1320,7 @@ describe('ChatMessageBubble & display helpers', () => {
         renderer.update(
           <ChatMessageBubble
             entry={entryValid}
-            skin="exlibris"
+           
             currentVideo={videoCurrent}
             currentCues={cuesSample}
           />
@@ -1459,7 +1353,7 @@ describe('ChatMessageBubble & display helpers', () => {
         rA = create(
           <ChatMessageBubble
             entry={{ role: 'assistant', text: 'A', references: [refCross] }}
-            skin="exlibris"
+           
             currentVideo={videoCurrent}
             currentCues={cuesSample}
           />
@@ -1473,7 +1367,7 @@ describe('ChatMessageBubble & display helpers', () => {
         rB = create(
           <ChatMessageBubble
             entry={{ role: 'assistant', text: 'B', references: [refBase] }}
-            skin="exlibris"
+           
             currentVideo={videoCurrent}
             currentCues={[]}
           />
@@ -1492,7 +1386,7 @@ describe('ChatMessageBubble & display helpers', () => {
         rC = create(
           <ChatMessageBubble
             entry={{ role: 'assistant', text: 'C', references: [refNoOverlap] }}
-            skin="exlibris"
+           
             currentVideo={videoCurrent}
             currentCues={cuesSample}
           />

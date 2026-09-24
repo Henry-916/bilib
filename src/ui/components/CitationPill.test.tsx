@@ -157,11 +157,9 @@ describe('CitationPill component', () => {
     expect(pill.props.children).toBe('P3 · 04:12');
     expect(pill.props.title).toContain('P3 · 深度学习');
     expect(pill.props.title).toContain('04:12 - 04:30');
-    // Default skin has rounded-full
-    expect(pill.props.className).toContain('rounded-full');
   });
 
-  it('renders exlibris skin classes when skin="exlibris"', () => {
+  it('renders as a square mono capsule', () => {
     const ref: MessageReference = testRef({
       id: 'ref-exlibris',
       title: 'Ex Libris Ref',
@@ -170,7 +168,7 @@ describe('CitationPill component', () => {
 
     let renderer!: ReactTestRenderer;
     act(() => {
-      renderer = create(<CitationPill reference={ref} skin="exlibris" />);
+      renderer = create(<CitationPill reference={ref} />);
     });
 
     const pill = renderer.root.findByProps({ 'data-testid': 'citation-pill' });

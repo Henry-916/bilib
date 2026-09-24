@@ -15,7 +15,6 @@ export interface MarkdownMessageProps {
   onSeek?: (ms: number) => void;
   references?: MessageReference[];
   onReferenceClick?: (reference: MessageReference) => void;
-  skin?: 'default' | 'exlibris';
 }
 
 export function MarkdownMessage({
@@ -24,7 +23,6 @@ export function MarkdownMessage({
   onSeek,
   references,
   onReferenceClick,
-  skin = 'default',
 }: MarkdownMessageProps) {
   const { status: copyStatus, copy: copyMessage } = useCopyTimeout();
 
@@ -55,7 +53,6 @@ export function MarkdownMessage({
                 reference={ref}
                 shortLabel={shortLabel}
                 onClick={onReferenceClick ? () => onReferenceClick(ref) : undefined}
-                skin={skin}
               />
             );
           }
@@ -114,18 +111,14 @@ export function MarkdownMessage({
         rawCode = extractText(children).replace(/\n$/, '');
       }
 
-      return <CodeCard language={language} rawCode={rawCode} skin={skin} />;
+      return <CodeCard language={language} rawCode={rawCode} />;
     },
 
     // Standalone inline code: rendered as a subtle pill badge
     code: ({ children, className }) => {
       return (
         <code
-          className={
-            skin === 'exlibris'
-              ? `rounded-[4px] bg-surface px-1 py-0.5 font-mono text-[12px] text-accent-text ${className ?? ''}`
-              : `rounded-md bg-accent-soft px-1 py-0.5 font-mono text-[12px] text-accent-text ${className ?? ''}`
-          }
+          className={`rounded-[4px] bg-surface px-1 py-0.5 font-mono text-[12px] text-accent-text ${className ?? ''}`}
         >
           {children}
         </code>
@@ -134,11 +127,7 @@ export function MarkdownMessage({
 
     p: ({ children }) => (
       <p
-        className={
-          skin === 'exlibris'
-            ? 'my-3 first:mt-0 last:mb-0 font-serif text-read text-fg'
-            : 'my-2 first:mt-0 last:mb-0 text-body text-fg'
-        }
+        className="my-3 first:mt-0 last:mb-0 font-serif text-read text-fg"
       >
         {children}
       </p>
@@ -146,11 +135,7 @@ export function MarkdownMessage({
 
     h1: ({ children }) => (
       <h1
-        className={
-          skin === 'exlibris'
-            ? 'mt-3.5 mb-1.5 pb-1 font-serif text-[15px] font-semibold leading-snug text-fg'
-            : 'mt-3.5 mb-1.5 border-b border-subtle pb-1 text-[15px] font-semibold leading-snug text-fg'
-        }
+        className="mt-3.5 mb-1.5 pb-1 font-serif text-[15px] font-semibold leading-snug text-fg"
       >
         {children}
       </h1>
@@ -158,11 +143,7 @@ export function MarkdownMessage({
 
     h2: ({ children }) => (
       <h2
-        className={
-          skin === 'exlibris'
-            ? 'mt-3 mb-1 font-serif text-title font-semibold text-fg'
-            : 'mt-3 mb-1 text-title font-semibold text-fg'
-        }
+        className="mt-3 mb-1 font-serif text-title font-semibold text-fg"
       >
         {children}
       </h2>
@@ -170,11 +151,7 @@ export function MarkdownMessage({
 
     h3: ({ children }) => (
       <h3
-        className={
-          skin === 'exlibris'
-            ? 'mt-2.5 mb-0.5 font-serif text-body font-semibold text-fg'
-            : 'mt-2.5 mb-0.5 text-body font-semibold text-fg'
-        }
+        className="mt-2.5 mb-0.5 font-serif text-body font-semibold text-fg"
       >
         {children}
       </h3>
@@ -182,11 +159,7 @@ export function MarkdownMessage({
 
     ul: ({ children }) => (
       <ul
-        className={
-          skin === 'exlibris'
-            ? 'my-2 list-disc space-y-1.5 pl-[18px] font-serif text-read text-fg-body marker:text-accent'
-            : 'my-2 list-disc space-y-1.5 pl-[18px] text-body text-fg-body marker:text-accent'
-        }
+        className="my-2 list-disc space-y-1.5 pl-[18px] font-serif text-read text-fg-body marker:text-accent"
       >
         {children}
       </ul>
@@ -194,11 +167,7 @@ export function MarkdownMessage({
 
     ol: ({ children }) => (
       <ol
-        className={
-          skin === 'exlibris'
-            ? 'my-2 list-decimal space-y-1.5 pl-[18px] font-serif text-read text-fg-body marker:text-accent'
-            : 'my-2 list-decimal space-y-1.5 pl-[18px] text-body text-fg-body marker:text-accent'
-        }
+        className="my-2 list-decimal space-y-1.5 pl-[18px] font-serif text-read text-fg-body marker:text-accent"
       >
         {children}
       </ol>
@@ -208,11 +177,7 @@ export function MarkdownMessage({
 
     blockquote: ({ children }) => (
       <blockquote
-        className={
-          skin === 'exlibris'
-            ? 'my-2 border-l-2 border-accent-soft pl-3 font-serif text-read italic text-fg-muted'
-            : 'my-2 border-l-2 border-accent-soft pl-3 text-body italic text-fg-muted'
-        }
+        className="my-2 border-l-2 border-accent-soft pl-3 font-serif text-read italic text-fg-muted"
       >
         {children}
       </blockquote>
@@ -220,11 +185,7 @@ export function MarkdownMessage({
 
     table: ({ children }) => (
       <div
-        className={
-          skin === 'exlibris'
-            ? 'my-2.5 max-w-full overflow-x-auto rounded-[4px] bg-surface p-1'
-            : 'my-2.5 max-w-full overflow-x-auto rounded-lg border border-subtle'
-        }
+        className="my-2.5 max-w-full overflow-x-auto rounded-[4px] bg-surface p-1"
       >
         <table className="w-full border-collapse text-left text-meta">{children}</table>
       </div>
@@ -238,11 +199,7 @@ export function MarkdownMessage({
 
     th: ({ children }) => (
       <th
-        className={
-          skin === 'exlibris'
-            ? 'px-2.5 py-1.5 font-semibold'
-            : 'border-b border-subtle px-2.5 py-1.5 font-semibold'
-        }
+        className="px-2.5 py-1.5 font-semibold"
       >
         {children}
       </th>
@@ -250,11 +207,7 @@ export function MarkdownMessage({
 
     td: ({ children }) => (
       <td
-        className={
-          skin === 'exlibris'
-            ? 'px-2.5 py-1.5'
-            : 'border-b border-subtle px-2.5 py-1.5 last:border-b-0'
-        }
+        className="px-2.5 py-1.5"
       >
         {children}
       </td>
@@ -302,11 +255,11 @@ export function MarkdownMessage({
           >
             {copyStatus === 'copied' ? (
               <>
-                <CheckIcon className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                <span className="text-emerald-600 dark:text-emerald-400">已复制</span>
+                <CheckIcon className="w-3 h-3 text-ok" />
+                <span className="text-ok">已复制</span>
               </>
             ) : copyStatus === 'error' ? (
-              <span className="text-red-500">复制失败</span>
+              <span className="text-danger">复制失败</span>
             ) : (
               <>
                 <CopyIcon className="w-3 h-3" />
@@ -320,31 +273,15 @@ export function MarkdownMessage({
   );
 }
 
-function CodeCard({
-  language,
-  rawCode,
-  skin = 'default',
-}: {
-  language: string;
-  rawCode: string;
-  skin?: 'default' | 'exlibris';
-}) {
+function CodeCard({ language, rawCode }: { language: string; rawCode: string }) {
   const { status, copy } = useCopyTimeout();
 
   return (
     <div
-      className={
-        skin === 'exlibris'
-          ? 'my-2.5 overflow-hidden rounded-[4px] bg-surface'
-          : 'my-2.5 overflow-hidden rounded-xl border border-subtle bg-accent-soft'
-      }
+      className="my-2.5 overflow-hidden rounded-[4px] bg-surface"
     >
       <div
-        className={
-          skin === 'exlibris'
-            ? 'flex items-center justify-between px-3 py-1 font-mono text-meta text-fg-muted'
-            : 'flex items-center justify-between border-b border-subtle px-3 py-1 font-mono text-meta text-fg-muted'
-        }
+        className="flex items-center justify-between px-3 py-1 font-mono text-meta text-fg-muted"
       >
         <span className="lowercase">{language}</span>
         <button
@@ -356,11 +293,11 @@ function CodeCard({
         >
           {status === 'copied' ? (
             <>
-              <CheckIcon className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-              <span className="text-emerald-600 dark:text-emerald-400">已复制</span>
+              <CheckIcon className="w-3 h-3 text-ok" />
+              <span className="text-ok">已复制</span>
             </>
           ) : status === 'error' ? (
-            <span className="text-red-500">复制失败</span>
+            <span className="text-danger">复制失败</span>
           ) : (
             <>
               <CopyIcon className="w-3 h-3" />

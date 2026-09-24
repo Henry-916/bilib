@@ -18,7 +18,6 @@ export {
   type OverflowMenuProps,
   type OverflowMenuItem,
 } from './OverflowMenu';
-export { TreeNode, type TreeNodeProps } from './TreeNode';
 export {
   CitationPill,
   shortSourceLabel,
@@ -28,7 +27,3 @@ export {
   PlateCard,
   type PlateCardProps,
 } from './PlateCard';
-export {
-  CollapsibleSection,
-  type CollapsibleSectionProps,
-} from './CollapsibleSection';
