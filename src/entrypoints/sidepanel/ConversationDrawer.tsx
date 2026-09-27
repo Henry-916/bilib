@@ -53,7 +53,7 @@ export function ConversationDrawer({
     <>
       <div className="fixed inset-0 z-30" onClick={onClose} aria-hidden="true" />
       <div
-        className="absolute left-0 right-0 top-full z-40 mt-1 flex max-h-[55vh] flex-col overflow-hidden rounded-[6px] border border-subtle bg-popover shadow-pop"
+        className="absolute left-3 right-3 top-full z-40 mt-1 flex max-h-[55vh] flex-col overflow-hidden rounded-[6px] border border-subtle bg-popover shadow-pop"
         role="dialog"
         aria-label="历史会话"
         data-testid="conversation-history-panel"
@@ -190,7 +190,7 @@ export function ConversationDrawer({
                     >
                       <div className="truncate font-serif text-[13px] tracking-[0.02em]">{c.title}</div>
                       <div className="mt-0.5 font-mono text-[10.5px] text-fg-faint">
-                        {new Date(c.updatedAt).toLocaleString()}
+                        {formatConversationTime(c.updatedAt)}
                       </div>
                     </button>
                     <div className="flex items-center gap-px opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100">
@@ -246,3 +246,20 @@ export function ConversationDrawer({
   );
 }
 
+
+/**
+ * 今天 14:32 / 昨天 22:18 / 9月20日 09:12 / 2025年12月3日.
+ */
+export function formatConversationTime(at: number, now: Date = new Date()): string {
+  const date = new Date(at);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dayMs = 24 * 60 * 60 * 1000;
+  if (at >= startOfToday && at < startOfToday + dayMs) return `今天 ${time}`;
+  if (at >= startOfToday - dayMs && at < startOfToday) return `昨天 ${time}`;
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${date.getMonth() + 1}月${date.getDate()}日 ${time}`;
+  }
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+}
