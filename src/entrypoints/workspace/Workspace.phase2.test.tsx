@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import { create, act, type ReactTestRenderer, type ReactTestInstance } from 'react-test-renderer';
 import { Workspace } from './Workspace';
 import type { Conversation, Project, ChatPortCommand } from '@/core/messaging';
@@ -23,7 +23,7 @@ describe('Phase 2 — Middle Column (Project Overview, Pure Scope Row, Top-Align
   let mockConversations: Conversation[];
   let mockSources: Record<string, Source[]>;
   let mockMessages: Record<string, { role: 'user' | 'assistant'; content: string }[]>;
-  let sendMock: ReturnType<typeof vi.fn>;
+  let sendMock: Mock<(message: { type: string; [key: string]: unknown }) => Promise<any>>;
   let storageData: Record<string, unknown> = {};
   let ports: {
     name: string;

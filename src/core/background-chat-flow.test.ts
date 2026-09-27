@@ -433,6 +433,9 @@ describe('background chat Port flow with real Agent and ReadableStream', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    // Since Vitest 3, restoreAllMocks only touches spies; plain vi.fn() mocks keep
+    // their mockResolvedValue across tests unless reset (e.g. a stored transcript).
+    vi.resetAllMocks();
   });
 
   it('successful turn emits done, persists complete status and triggers auto-titling', async () => {

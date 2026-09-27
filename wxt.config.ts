@@ -5,6 +5,8 @@ export default defineConfig({
   // WXT hardwires the `@` alias to srcDir, so the source lives under src/
   // rather than fighting it with a custom alias.
   srcDir: 'src',
+  // WXT 0.20 resolves public/ from the project root; the icons live under src/.
+  publicDir: 'src/public',
   manifest: {
     name: 'vSub Agent',
     description: 'AI agent for video subtitles — ask, summarize, and jump around any video.',

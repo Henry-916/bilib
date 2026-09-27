@@ -1,7 +1,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { ASR_PORT, type AsrPortCommand } from '@/core/messaging';
 import type { Transcript } from '@/core/transcript';
 import { useAsr, type ExtendedAsrPortEvent, type UseAsrReturn } from './useAsr';
@@ -68,7 +68,7 @@ describe('useAsr hook lifecycle and armed state', () => {
   let container: HTMLElement;
   let current: UseAsrReturn | undefined;
   let ports: FakePort[];
-  let onFinishedSpy: ReturnType<typeof vi.fn>;
+  let onFinishedSpy: Mock<() => void>;
 
   const render = async () => {
     await act(async () => {

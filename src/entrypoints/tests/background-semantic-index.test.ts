@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import {
   DEFAULT_SETTINGS,
   type EmbeddingTestResult,
@@ -69,7 +69,7 @@ type EmbeddingBody = { model: string; input: string[] };
 
 describe('background semantic index lifecycle', () => {
   let stored: Settings & { schemaVersion: number };
-  let fetchMock: ReturnType<typeof vi.fn>;
+  let fetchMock: Mock<(url: RequestInfo | URL, init?: RequestInit) => Promise<Response>>;
   let embeddingBodies: EmbeddingBody[];
   let failEmbeddings: boolean;
   let project: { id: string };
