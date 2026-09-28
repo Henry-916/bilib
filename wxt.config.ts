@@ -9,6 +9,10 @@ export default defineConfig({
   publicDir: 'src/public',
   manifest: {
     name: 'Bilib',
+    // Public key only: pins the extension ID to gmeccmnimnphcgephhejabeipgedcejc so it
+    // no longer depends on the folder the unpacked build is loaded from. Renaming
+    // or moving the checkout keeps the ID, and with it chrome.storage and IndexedDB.
+    key: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyzLXhfSUJQDeKjHGf1pXolJZB5vstNWFNx3fXjsyeLhpkZkcY776Efki+yLX8f8JZBLW1LONDg7Go4oL3KF2ClWlp76Oam3Ogt/KPzzEnDUyuHTV9rGKiYOasi/aMqme6P/BdQbAV/PtiN9n6+oXAWBposAyKf+dlq5PggCsiuRArKDcFagyuWLcsAN3DZ8oMweMpnXdm1bUZCisupEPG1T3vXdZZGuWP6xyqnFuJBQ56w/pePsT8SR3l8hE/prlXTL8uqcLCIaDrmpxkWP7eOt0O9fpgoUWYO/zDswuqV3LZr+4MRb46UiZJXn3KUwupOzdPDyDOpo5Awe+uJ+szQIDAQAB',
     description: '深度集成 B 站的视频 AI 助手：对着字幕提问、总结、跳转，把视频整理成知识库。',
     permissions: [
       'storage',

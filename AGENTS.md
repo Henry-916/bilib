@@ -25,6 +25,7 @@
 
 ## Extension Gotchas
 
+- The manifest `key` in `wxt.config.ts` pins the extension ID (`gmeccmnimnphcgephhejabeipgedcejc`) regardless of the checkout folder; do not remove or regenerate it, or the extension loses its stored data.
 - Changes to manifest inputs in `wxt.config.ts`, including permissions or entrypoint options, require removing and re-adding the unpacked extension in Chrome; Chrome reload does not re-read the generated manifest.
 - Provider, ASR, and MCP settings are configured through the extension UI; no `.env` or process-environment setup is defined in the repository. No provider key is bundled.
 - Keep page-level network interception scoped to the supported sites plus user-configured extra sites; the MAIN-world hook deliberately is not registered for every page.
