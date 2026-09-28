@@ -378,7 +378,7 @@ export function NavTree({
               );
             })}
 
-            {/* Bottom ＋ 新建项目 row */}
+            {/* Bottom 新建项目 row */}
             <button
               type="button"
               data-testid="nav-create-project-row"
@@ -398,7 +398,7 @@ export function NavTree({
               >
                 <path d="M12 5v14M5 12h14" />
               </svg>
-              <span>＋ 新建项目</span>
+              <span>新建项目</span>
             </button>
           </nav>
         )}

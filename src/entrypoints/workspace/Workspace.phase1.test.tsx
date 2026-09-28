@@ -282,7 +282,7 @@ describe('Phase 1 — Workspace Visual Hierarchy Tokens & Left Navigation', () =
       })
     );
 
-    // Fixed '＋ 新建项目' row exists at the end of the project list
+    // Fixed '新建项目' row exists at the end of the project list
     const createProjectRow = byTestId(renderer.root, 'nav-create-project-row');
     expect(createProjectRow).toBeDefined();
 

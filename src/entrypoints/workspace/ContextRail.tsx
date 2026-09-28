@@ -902,7 +902,7 @@ export function ContextRail({
         )}
       </div>
 
-      {/* Rail Bottom: ＋ 导入来源 button */}
+      {/* Rail Bottom: 导入来源 button */}
       <div className="p-[12px_16px_14px_16px] shrink-0">
         <button
           type="button"
@@ -910,7 +910,7 @@ export function ContextRail({
           className="w-full h-[34px] flex items-center justify-center gap-1.5 border border-dashed border-[rgb(var(--vsub-accent-rgb)/0.26)] bg-transparent rounded text-fg-muted hover:text-fg hover:border-[rgb(var(--vsub-accent-rgb)/0.4)] text-[12.5px] font-sans transition-colors cursor-pointer"
         >
           <PlusIcon className="h-3.5 w-3.5" />
-          <span>＋ 导入来源</span>
+          <span>导入来源</span>
         </button>
         <div className="flex items-center gap-3 mt-2.5 text-[11px] text-fg-faint font-sans">
           <span className="flex items-center gap-1.5">
