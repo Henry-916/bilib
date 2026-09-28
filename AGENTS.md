@@ -21,7 +21,7 @@
 - Run focused tests with `npx vitest run path/to/file.test.ts`; Vitest includes `src/**/*.test.ts` and `src/**/*.test.tsx`, using the Node environment rather than a browser/E2E environment.
 - The repository's available checks are `npm run compile` (`tsc --noEmit`), `npm test` (`vitest run`), and `npm run build` (`wxt build`). Run compile and tests before the production build when validating a change.
 - Use `npm run zip` only when a distributable WXT archive is needed.
-- Regenerate committed extension icons with `node scripts/make-icons.mjs`; do not hand-edit the generated PNGs under `src/public/icon`.
+- The icon is drawn in `scripts/icon.svg` (and `scripts/icon-small.svg`, a heavier version for 16/32px). Regenerate the committed PNGs with `node scripts/make-icons.mjs`; do not hand-edit the PNGs under `src/public/icon`.
 
 ## Extension Gotchas
 

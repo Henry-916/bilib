@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- Bilib: the Bilibili TV with two lines of subtitles on its screen. -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#1b1a18"/>
+  <path d="M44 22 L56 36 M84 22 L72 36" stroke="#c49a6c" stroke-width="7" stroke-linecap="round"/>
+  <rect x="20" y="36" width="88" height="66" rx="14" fill="none" stroke="#c49a6c" stroke-width="7"/>
+  <rect x="36" y="60" width="56" height="8" rx="4" fill="#f0e9df"/>
+  <rect x="36" y="76" width="36" height="8" rx="4" fill="#f0e9df"/>
+  <rect x="78" y="76" width="14" height="8" rx="4" fill="#c49a6c"/>
+</svg>

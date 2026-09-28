@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!--
+    The same drawing for 16 and 32px: at that scale a 7-unit stroke is under a
+    pixel and the thin subtitle bars vanish, so everything is heavier and the
+    copper accent bar is folded into the second line.
+  -->
+  <rect x="0" y="0" width="128" height="128" rx="26" fill="#1b1a18"/>
+  <path d="M40 14 L54 32 M88 14 L74 32" stroke="#c49a6c" stroke-width="12" stroke-linecap="round"/>
+  <rect x="14" y="32" width="100" height="78" rx="16" fill="none" stroke="#c49a6c" stroke-width="12"/>
+  <rect x="34" y="56" width="60" height="12" rx="6" fill="#f0e9df"/>
+  <rect x="34" y="78" width="40" height="12" rx="6" fill="#f0e9df"/>
+</svg>
