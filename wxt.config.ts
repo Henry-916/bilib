@@ -20,6 +20,8 @@ export default defineConfig({
       'tabCapture',
       'offscreen',
       'declarativeNetRequestWithHostAccess',
+      // 工具栏图标右键菜单里的「打开工作区」。
+      'contextMenus',
     ],
     host_permissions: ['https://*/*', 'http://*/*'],
     side_panel: { default_path: 'sidepanel.html' },

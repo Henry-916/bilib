@@ -1,5 +1,10 @@
 # Repository Instructions
 
+## Product Scope
+
+- The product is being narrowed to a deep Bilibili integration. New features, fixes, and design work target Bilibili first.
+- YouTube and generic-site capture stay in the codebase and must keep compiling and passing tests, but are not being developed further: do not add YouTube-specific features or spend effort fixing YouTube-only capture issues unless explicitly asked.
+
 ## Project Shape
 
 - This is a single-root npm project for a WXT React Chrome MV3 extension; there are no workspace packages.

@@ -102,6 +102,7 @@ import {
   type VideoInfo,
   type VideoRef,
 } from '@/core/transcript';
+import { OPEN_WORKSPACE_MENU_ID, openWorkspaceTab, registerActionMenu } from '@/core/workspace-tab';
 
 /**
  * Service worker: message router, capture orchestrator, and agent host.
@@ -114,6 +115,11 @@ import {
 export default defineBackground(() => {
   chrome.runtime?.onInstalled?.addListener?.(() => {
     void registerInjectedScript();
+    registerActionMenu();
+  });
+
+  chrome.contextMenus?.onClicked?.addListener?.((info) => {
+    if (info.menuItemId === OPEN_WORKSPACE_MENU_ID) void openWorkspaceTab();
   });
 
   chrome.runtime?.onStartup?.addListener?.(() => {
