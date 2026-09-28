@@ -10,7 +10,7 @@ import { deadline, MCP_REQUEST_TIMEOUT_MS } from '@/core/net';
  */
 
 const PROTOCOL_VERSION = '2025-06-18';
-const CLIENT_INFO = { name: 'vSub Agent', version: '0.1.0' };
+const CLIENT_INFO = { name: 'Bilib', version: '0.1.0' };
 
 const sessionIds: Record<string, string> = {};
 const handshaken: Record<string, boolean> = {};

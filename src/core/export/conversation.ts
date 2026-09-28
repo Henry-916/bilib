@@ -20,7 +20,7 @@ export function exportConversationMarkdown(
       lines.push(m.content);
       lines.push('');
     } else if (m.role === 'assistant') {
-      lines.push(`### 🤖 vSub Agent`);
+      lines.push(`### 🤖 Bilib`);
       lines.push(m.content);
       lines.push('');
     }

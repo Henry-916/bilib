@@ -435,7 +435,7 @@ export function Options() {
             className="h-[7px] w-[7px] rotate-45 border border-accent shrink-0"
           />
           <span className="font-serif text-[11.5px] uppercase tracking-[0.22em] text-accent">
-            EX LIBRIS
+            Bilib
           </span>
           <span className="font-serif text-[12px] text-fg-subtle">设置</span>
         </div>

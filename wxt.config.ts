@@ -8,8 +8,8 @@ export default defineConfig({
   // WXT 0.20 resolves public/ from the project root; the icons live under src/.
   publicDir: 'src/public',
   manifest: {
-    name: 'vSub Agent',
-    description: 'AI agent for video subtitles — ask, summarize, and jump around any video.',
+    name: 'Bilib',
+    description: '深度集成 B 站的视频 AI 助手：对着字幕提问、总结、跳转，把视频整理成知识库。',
     permissions: [
       'storage',
       'sidePanel',

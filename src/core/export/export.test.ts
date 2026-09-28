@@ -106,7 +106,7 @@ describe('export formatters', () => {
     const md = exportConversationMarkdown(conversation, messages, { title: '系统设计教程' });
     expect(md).toContain('# 会话记录: 关于架构的探讨');
     expect(md).toContain('### 👤 用户\n解释一下架构设计');
-    expect(md).toContain('### 🤖 vSub Agent\n这是分层架构...');
+    expect(md).toContain('### 🤖 Bilib\n这是分层架构...');
 
     const json = exportConversationJson(conversation, messages);
     const parsed = JSON.parse(json);

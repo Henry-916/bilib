@@ -137,7 +137,7 @@ export function NavTree({
             className="h-[7px] w-[7px] border border-accent rotate-45 shrink-0"
           />
           <span className="font-serif text-[11.5px] tracking-[0.22em] uppercase text-accent">
-            Ex Libris
+            Bilib
           </span>
           <span className="font-serif text-xs text-fg-subtle tracking-[0.02em]">
             工作区

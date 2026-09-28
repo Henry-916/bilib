@@ -490,7 +490,7 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     expect(alertText).toContain('抓取字幕');
   });
 
-  it('验收 6: 外壳结构 — 菱形 7x7、EX LIBRIS 恒定字样、右上新会话与更多、视频行及非 button 会话标题', async () => {
+  it('验收 6: 外壳结构 — 菱形 7x7、Bilib 恒定字样、右上新会话与更多、视频行及非 button 会话标题', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<App />);
@@ -506,10 +506,10 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     expect(diamond?.props.className).toContain('h-[7px]');
     expect(diamond?.props.className).toContain('w-[7px]');
 
-    // EX LIBRIS 恒定字样
+    // Bilib 恒定字样
     const wordmark = renderer.root
       .findAllByType('span')
-      .find((s) => s.props.children === 'EX LIBRIS');
+      .find((s) => s.props.children === 'Bilib');
     expect(wordmark).toBeDefined();
     expect(wordmark?.props.className).toContain('font-serif');
 

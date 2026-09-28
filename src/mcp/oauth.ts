@@ -7,7 +7,7 @@ import type { McpServer } from './types';
  * keep one.
  */
 
-const CLIENT_NAME = 'vSub Agent';
+const CLIENT_NAME = 'Bilib';
 
 /** Fixed tail of the redirect URI; also the cheap test in the tab listener. */
 export const CALLBACK_PATH = '/vsub-mcp-oauth';

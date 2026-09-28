@@ -18,7 +18,7 @@ import {
   resolveSemanticIndexReadiness,
 } from './semantic-index';
 
-export const EMBEDDING_TEST_TEXT = 'vSub Agent embedding connection test';
+export const EMBEDDING_TEST_TEXT = 'Bilib embedding connection test';
 /** Coalesces bursts of Knowledge writes (batch imports) into one incremental build. */
 export const SEMANTIC_REFRESH_DELAY_MS = 3_000;
 

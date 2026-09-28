@@ -1102,7 +1102,7 @@ export function App() {
               aria-hidden="true"
             />
             <span className="font-serif text-[11.5px] uppercase tracking-[0.22em] text-accent font-normal">
-              EX LIBRIS
+              Bilib
             </span>
           </div>
 

@@ -2374,7 +2374,7 @@ export function attachAsrPort(port: chrome.runtime.Port): void {
         setActionBadge(command.tabId, 'ASR');
         portState.emitPortMessage({
           type: 'armed',
-          text: '请在视频标签页点击扩展工具栏中的 vSub 图标以开始录制（若未固定图标，请点击右上角拼图图标在扩展列表中点击 vSub）',
+          text: '请在视频标签页点击扩展工具栏中的 Bilib 图标以开始录制（若未固定图标，请点击右上角拼图图标在扩展列表中点击 vSub）',
         });
       } catch (error: unknown) {
         if (portState.generation === requestGen && portState.pendingStartRunId === runId) {
