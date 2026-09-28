@@ -1,9 +1,9 @@
 {
-  "name": "vsub-agent",
+  "name": "bilib",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Browser-extension AI agent for video subtitles",
+  "description": "深度集成 B 站的视频 AI 助手（浏览器扩展）",
   "scripts": {
     "dev": "wxt",
     "build": "wxt build",

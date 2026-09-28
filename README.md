@@ -1,4 +1,4 @@
-# vSub Agent
+# Bilib
 
 A Chrome MV3 extension that extracts subtitles with built-in support for
 YouTube and Bilibili, plus generic `<track>` and network-sniffing fallbacks on
