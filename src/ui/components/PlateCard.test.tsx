@@ -4,12 +4,11 @@ import React from 'react';
 import { PlateCard } from './PlateCard';
 
 describe('PlateCard component', () => {
-  it('renders label, children, and footer with accessible attributes', () => {
+  it('renders children and footer with accessible attributes', () => {
     let renderer!: ReactTestRenderer;
     act(() => {
       renderer = create(
         <PlateCard
-          label="CITED PASSAGE"
           footer={<button type="button">✦ 01:26:41 — 跳到这里</button>}
         >
           <blockquote>“Post-training is where it takes on a personality.”</blockquote>
@@ -25,9 +24,8 @@ describe('PlateCard component', () => {
     const corners = card.findAll((n) => n.type === 'span' && n.props['aria-hidden'] === 'true');
     expect(corners).toHaveLength(4);
 
-    // Label rendered
-    const label = renderer.root.findByProps({ 'data-testid': 'plate-card-label' });
-    expect(label.children).toContain('CITED PASSAGE');
+    // No decorative label
+    expect(renderer.root.findAllByProps({ 'data-testid': 'plate-card-label' })).toHaveLength(0);
 
     // Children rendered
     const content = renderer.root.findByProps({ 'data-testid': 'plate-card-content' });
@@ -40,11 +38,11 @@ describe('PlateCard component', () => {
     expect(jumpBtn.children).toContain('✦ 01:26:41 — 跳到这里');
   });
 
-  it('supports custom testId and optional label/footer', () => {
+  it('supports custom testId and optional footer', () => {
     let renderer!: ReactTestRenderer;
     act(() => {
       renderer = create(
-        <PlateCard testId="custom-plate" label="">
+        <PlateCard testId="custom-plate">
           <div>纯正文内容</div>
         </PlateCard>
       );

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { BrandMark } from '@/ui/components/BrandMark';
 import {
   DEFAULT_SETTINGS,
   send,
@@ -85,50 +86,6 @@ export const CATEGORY_GROUPS: CategoryGroupDef[] = [
 
 export const CATEGORIES: CategoryDef[] = CATEGORY_GROUPS.flatMap((group) => group.categories);
 
-export const PAGE_META: Record<CategoryId, { description: ReactNode }> = {
-  providers: {
-    description: '支持任何兼容 OpenAI /chat/completions 协议的模型，可在保存前测试连接。',
-  },
-  asr: {
-    description:
-      '针对完全没有自带字幕的视频。接入阿里云百炼（Model Studio）Qwen Audio 语音识别服务，扩展将自动请求固定的 /api/v1/services/aigc/multimodal-generation/generation 端点。',
-  },
-  mcp: {
-    description: '为 Agent 挂载外部工具，写操作会在执行前请求确认。',
-  },
-  sites: {
-    description: 'YouTube 与 Bilibili 默认已开启。填入其他视频站点域名即可允许网络字幕嗅探。',
-  },
-  subtitle: {
-    description: '配置首选字幕语言、自动抓取行为、双语对照展示与翻译目标语言及排版字号。',
-  },
-  knowledge: {
-    description:
-      'Agent 回答时检索已抓取的字幕和外部来源。词法模式使用浏览器自带的分词与倒排索引；混合模式额外调用 Embedding 模型计算语义相似度，并在保存后后台建立向量索引。Workspace 中的知识浏览与统一搜索始终使用关键词检索。',
-  },
-  prompts: {
-    description: (
-      <>
-        在侧栏一键发送的高频分析指令。支持模板变量 <code>{'{{selection}}'}</code>。
-      </>
-    ),
-  },
-  sessions: {
-    description: '管理会话持久化与标题生成，以及导出默认格式与时间戳设置。',
-  },
-  appearance: {
-    description: '配置界面明暗主题显示模式。',
-  },
-  storage: {
-    description: '查看本地数据占用情况，支持安全清理。',
-  },
-};
-
-function getCategoryGroupLabel(categoryId: CategoryId): string {
-  const group = CATEGORY_GROUPS.find((g) => g.categories.some((c) => c.id === categoryId));
-  return group?.label ?? '';
-}
-
 /** 几个常用起点，每个字段都还能改。 */
 const PRESETS: Array<Pick<Provider, 'name' | 'baseURL' | 'model'>> = [
   { name: 'OpenAI', baseURL: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
@@ -136,10 +93,10 @@ const PRESETS: Array<Pick<Provider, 'name' | 'baseURL' | 'model'>> = [
   { name: 'Groq', baseURL: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
 ];
 
-const THEME_OPTIONS: Array<{ id: Theme; label: string; description: string }> = [
-  { id: 'system', label: '跟随系统', description: '跟随浏览器 / 操作系统' },
-  { id: 'light', label: '浅色', description: '暖白纸 · 墨色正文' },
-  { id: 'dark', label: '深色', description: '暖黑 · 铜色' },
+const THEME_OPTIONS: Array<{ id: Theme; label: string }> = [
+  { id: 'system', label: '跟随系统' },
+  { id: 'light', label: '浅色' },
+  { id: 'dark', label: '深色' },
 ];
 
 type CleanupTarget = 'transcripts' | 'conversations' | 'knowledge' | 'all';
@@ -333,6 +290,11 @@ export function Options() {
     setAskingTarget(target);
   };
 
+  // Storage figures are read fresh whenever that page is opened.
+  useEffect(() => {
+    if (activeCategory === 'storage') void refreshStats();
+  }, [activeCategory]);
+
   useEffect(() => {
     if (askingTarget) {
       cancelButtonRef.current?.focus?.();
@@ -430,10 +392,7 @@ export function Options() {
       <aside className="sticky top-0 hidden h-screen w-[232px] shrink-0 overflow-y-auto bg-shelf p-[18px_12px] md:block">
         {/* 顶部字标 */}
         <div className="flex items-center gap-2 px-2 text-accent">
-          <span
-            aria-hidden="true"
-            className="h-[7px] w-[7px] rotate-45 border border-accent shrink-0"
-          />
+          <BrandMark className="h-4 w-4" />
           <span className="font-serif text-[11.5px] uppercase tracking-[0.22em] text-accent">
             Bilib
           </span>
@@ -529,10 +488,7 @@ export function Options() {
           <div className="sticky top-0 z-10 -mt-4 bg-panel pb-3 pt-4">
             <div className="flex items-start justify-between gap-6">
               <div className="min-w-0">
-                <span className="font-serif text-[10px] uppercase tracking-[0.22em] text-accent-label">
-                  Settings · {getCategoryGroupLabel(activeCategory)}
-                </span>
-                <h1 className="mt-2 font-serif text-[26px] font-normal leading-[1.3] text-fg">
+                <h1 className="font-serif text-[26px] font-normal leading-[1.3] text-fg">
                   {currentCategoryDef?.label}
                 </h1>
               </div>
@@ -577,11 +533,6 @@ export function Options() {
             </div>
           </div>
 
-          {/* 说明文字（不粘顶） */}
-          <p className="mt-2 max-w-[600px] text-[13px] leading-[1.7] text-fg-muted">
-            {PAGE_META[activeCategory].description}
-          </p>
-
           {/* 1. 模型提供商 */}
           <section
             role="tabpanel"
@@ -619,7 +570,7 @@ export function Options() {
                         </span>
                         {isActive ? (
                           <span className="inline-flex items-center h-5 px-1.5 rounded-[3px] bg-accent-soft-hover text-accent-text text-[11.5px] shrink-0 font-sans">
-                            ✦ 当前使用
+                            当前使用
                           </span>
                         ) : (
                           <button
@@ -744,7 +695,6 @@ export function Options() {
             </div>
 
             <div className="mt-5 flex flex-wrap items-center gap-2">
-              <span className="text-fg-subtle text-[12px]">快速添加预设：</span>
               {PRESETS.map((preset) => (
                 <button
                   type="button"
@@ -781,10 +731,7 @@ export function Options() {
             {settings.asr.enabled && (
               <div className="space-y-4 pt-2">
                 {/* 长 URL 整行 */}
-                <Field
-                  label="ASR Base URL"
-                  hint="请输入阿里云百炼工作空间根地址（例如 https://<WorkspaceId>.cn-beijing.maas.aliyuncs.com）。扩展会自动请求固定的 Qwen Audio 端点 /api/v1/services/aigc/multimodal-generation/generation，请勿输入任何 /audio/transcriptions 路径或接口后缀。"
-                >
+                <Field label="Base URL" hint="阿里云百炼工作空间的根地址，不要带接口路径。">
                   <input
                     id="asr-base-url"
                     name="asr-base-url"
@@ -796,7 +743,7 @@ export function Options() {
                 </Field>
 
                 {/* 长密钥整行 */}
-                <Field label="ASR API 密钥">
+                <Field label="API 密钥">
                   <SecretInput
                     id="asr-api-key"
                     name="asr-api-key"
@@ -807,10 +754,7 @@ export function Options() {
                 </Field>
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <Field
-                    label="ASR 模型"
-                    hint="默认推荐使用 qwen-audio-3.0-asr-flash 模型。"
-                  >
+                  <Field label="模型">
                     <input
                       id="asr-model"
                       name="asr-model"
@@ -821,10 +765,7 @@ export function Options() {
                     />
                   </Field>
 
-                  <Field
-                    label="识别语言"
-                    hint="「自动检测」不向接口发送语言提示，由模型自主判断语种；选择「中文」或「English」将作为识别提示发送。"
-                  >
+                  <Field label="识别语言">
                     <select
                       id="asr-language"
                       name="asr-language"
@@ -901,7 +842,7 @@ export function Options() {
                     update({ subtitle: { ...settings.subtitle, bilingual: event.target.checked } })
                   }
                   label="默认双语字幕"
-                  description="有有效译文时默认以双语对照展示；在面板中手动切换后，当前视频与语言内保留选择；无译文时显示原文，不自动发起付费翻译。"
+                  description="有译文时默认原文、译文对照显示。"
                 />
               </div>
             </div>
@@ -910,10 +851,7 @@ export function Options() {
             <div>
               <SectionTitle>语言与排版</SectionTitle>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
-                <Field
-                  label="首选字幕语言"
-                  hint="视频提供多条字幕轨时优先抓取哪一条；没有匹配的就用第一条。界面始终是中文。"
-                >
+                <Field label="首选字幕语言" hint="视频有多条字幕时优先抓取的语言。">
                   <select
                     id="preferred-language"
                     name="preferred-language"
@@ -925,10 +863,7 @@ export function Options() {
                     <option value="en">English</option>
                   </select>
                 </Field>
-                <Field
-                  label="字幕翻译目标语言"
-                  hint="驱动 AI 翻译请求与译文缓存匹配，同时作为导出时的目标语言标注。"
-                >
+                <Field label="翻译成">
                   <select
                     id="subtitle-target-lang"
                     name="subtitle-target-lang"
@@ -938,10 +873,10 @@ export function Options() {
                       update({ subtitle: { ...settings.subtitle, targetLang: event.target.value } })
                     }
                   >
-                    <option value="zh-CN">中文 (zh-CN)</option>
-                    <option value="en">English (en)</option>
-                    <option value="ja">日本語 (ja)</option>
-                    <option value="ko">한국어 (ko)</option>
+                    <option value="zh-CN">中文</option>
+                    <option value="en">English</option>
+                    <option value="ja">日本語</option>
+                    <option value="ko">한국어</option>
                   </select>
                 </Field>
               </div>
@@ -967,9 +902,6 @@ export function Options() {
                     ]}
                   />
                 </div>
-                <span className="block text-[11.5px] leading-relaxed text-fg-subtle">
-                  实时改变侧栏字幕正文及译文字号（小 / 中 / 大），保持排版可读。
-                </span>
               </div>
             </div>
           </section>
@@ -1062,7 +994,6 @@ export function Options() {
                       className={monoInputClass}
                       value={preset.prompt}
                       onChange={(event) => patchPreset(preset.id, { prompt: event.target.value })}
-                      placeholder="指令内容..."
                     />
                   </Field>
                 </div>
@@ -1090,7 +1021,7 @@ export function Options() {
                   onChange={(event) =>
                     update({ chat: { ...settings.chat, saveHistory: event.target.checked } })
                   }
-                  label="开启会话持久化（自动保存对话记录到本地）"
+                  label="保存对话记录"
                 />
                 <Switch
                   id="chat-auto-title"
@@ -1099,7 +1030,7 @@ export function Options() {
                   onChange={(event) =>
                     update({ chat: { ...settings.chat, autoTitle: event.target.checked } })
                   }
-                  label="自动根据首次提问生成简短会话标题"
+                  label="自动命名会话"
                 />
               </div>
             </div>
@@ -1108,10 +1039,7 @@ export function Options() {
             <div>
               <SectionTitle>导出设置</SectionTitle>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Field
-                  label="默认导出格式"
-                  hint="导出入口提供明确的默认格式快捷操作，同时保留其他格式选择。"
-                >
+                <Field label="默认导出格式">
                   <select
                     id="export-default-format"
                     name="export-default-format"
@@ -1133,23 +1061,16 @@ export function Options() {
                     <option value="json">JSON 结构数据 (.json)</option>
                   </select>
                 </Field>
-                <div className="space-y-1.5 pt-1 sm:pt-0">
-                  <Field
-                    label="时间戳设置"
-                    hint="应用于字幕 TXT、Markdown 及双语版本；SRT/VTT 必须保留时轴，JSON 保留结构化时间字段。"
-                  >
-                    <div className="pt-1">
-                      <Switch
-                        id="export-include-timestamps"
-                        name="export-include-timestamps"
-                        checked={settings.export.includeTimestamps}
-                        onChange={(event) =>
-                          update({ export: { ...settings.export, includeTimestamps: event.target.checked } })
-                        }
-                        label="导出时包含时间戳"
-                      />
-                    </div>
-                  </Field>
+                <div className="flex items-end pb-2">
+                  <Switch
+                    id="export-include-timestamps"
+                    name="export-include-timestamps"
+                    checked={settings.export.includeTimestamps}
+                    onChange={(event) =>
+                      update({ export: { ...settings.export, includeTimestamps: event.target.checked } })
+                    }
+                    label="导出时包含时间戳"
+                  />
                 </div>
               </div>
             </div>
@@ -1166,7 +1087,6 @@ export function Options() {
             className={activeCategory === 'appearance' ? 'mt-8 space-y-6' : 'hidden'}
           >
             <div>
-              <SectionTitle first>界面主题</SectionTitle>
               <div
                 role="radiogroup"
                 aria-label="界面主题"
@@ -1377,10 +1297,6 @@ export function Options() {
                         )}
                       </div>
 
-                      {/* 说明 */}
-                      <div className="mt-0.5 text-[11.5px] text-fg-subtle text-left">
-                        {t.description}
-                      </div>
                     </button>
                   );
                 })}
@@ -1401,27 +1317,6 @@ export function Options() {
               <SectionTitle first className="!mb-0">
                 占用
               </SectionTitle>
-              <button
-                type="button"
-                className={`inline-flex items-center gap-1.5 ${linkButtonClass}`}
-                onClick={() => void refreshStats()}
-              >
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.7"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
-                  <path d="M21 3v5h-5" />
-                </svg>
-                刷新统计
-              </button>
             </div>
 
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

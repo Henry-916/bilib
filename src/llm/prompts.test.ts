@@ -124,13 +124,16 @@ describe('buildSystemPrompt — project lane', () => {
     expect(out).toContain('[[cite:<chunk_id>]]');
   });
 
-  it('without knowledge scope, tells the model no project tools exist', () => {
+  it('without knowledge scope, is a general assistant with no project tools', () => {
     const out = buildSystemPrompt(projectCtx({ hasKnowledgeScope: false }));
 
+    expect(out).toContain('free-standing conversation that belongs to no project');
     expect(out).toContain('No knowledge projects are authorized');
+    expect(out).toContain('general assistant');
     expect(out).not.toContain('search_knowledge');
     expect(out).not.toContain('get_knowledge_chunk');
-    expect(out).toContain('Do not claim knowledge beyond');
+    // Still no pretending there is a video.
+    expect(out).toContain('There is no active video');
   });
 
   it('never embeds project identifiers in the prompt text', () => {

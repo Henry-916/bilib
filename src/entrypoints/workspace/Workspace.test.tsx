@@ -156,6 +156,15 @@ const mockSourcesP2: Source[] = [
   },
 ];
 
+
+/** Simulates the reader coming back to the workspace tab (window focus). */
+async function returnToTab() {
+  const calls = (window.addEventListener as unknown as { mock: { calls: Array<[string, () => void]> } }).mock.calls;
+  await act(async () => {
+    for (const [type, listener] of calls) if (type === 'focus') listener();
+  });
+}
+
 describe('Workspace Entrypoint Component', () => {
   let sendMock: ReturnType<typeof vi.fn>;
   let nextCreatedConvId = 100;
@@ -410,7 +419,7 @@ describe('Workspace Entrypoint Component', () => {
   it('renders two-column layout with project and conversation nav lists and empty detail placeholder initially', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // Header is removed per §3.1; wordmark in left nav and search in main pane
@@ -443,7 +452,7 @@ describe('Workspace Entrypoint Component', () => {
   it('does not render ThemeToggle or theme switching controls', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     const themeButtons = renderer.root.findAll((node) => {
@@ -460,7 +469,7 @@ describe('Workspace Entrypoint Component', () => {
   it('nav selection: clicking a project shows project detail and triggers source loading', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // Click on Project 1
@@ -497,7 +506,7 @@ describe('Workspace Entrypoint Component', () => {
   it('nav selection: clicking a conversation shows conversation basic details and chat', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // Click on Conversation 1
@@ -513,9 +522,8 @@ describe('Workspace Entrypoint Component', () => {
     const titleHeading = detail.findByType('h2');
     expect(titleHeading.children).toContain('架构设计讨论');
 
-    // Scoped project name should be resolved from allProjects (p-1 -> 全栈架构演进)
-    const textNodes = detail.findAll((node) => node.children.includes('全栈架构演进'));
-    expect(textNodes.length).toBeGreaterThan(0);
+    // The header is just the title — no project pill repeating the nav
+    expect(detail.findAllByProps({ 'data-testid': 'context-pill' })).toHaveLength(0);
 
     // Chat container should be rendered
     const chatContainer = renderer.root.findByProps({ 'data-testid': 'workspace-chat-container' });
@@ -527,7 +535,7 @@ describe('Workspace Entrypoint Component', () => {
   it('single project scope chat: selects C1, restores history, sends prompt omitting tabId, and renders stream delta/done bubbles', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // Select C1
@@ -637,7 +645,7 @@ describe('Workspace Entrypoint Component', () => {
 
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // 1. Select C1 (history load fails)
@@ -705,7 +713,7 @@ describe('Workspace Entrypoint Component', () => {
   it('switch conversation: begins real C1 stream, captures turnId, switches C2, restores C2 history, and late C1 delta cannot affect C2', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // 1. Select C1
@@ -793,10 +801,10 @@ describe('Workspace Entrypoint Component', () => {
 
   /* ------------------------------------------------ P5B: Empty Scope Validation */
 
-  it('empty scope: disabled input and send, prompts user to select a project, emits no port command', async () => {
+  it('empty scope: a conversation outside any project stays open and sends like any other', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // Select c-empty (projectIds is []) from the unassociated conversation group.
@@ -808,29 +816,26 @@ describe('Workspace Entrypoint Component', () => {
     // Assert chat-scope-prompt is removed per §3.5
     expect(renderer.root.findAllByProps({ 'data-testid': 'chat-scope-prompt' })).toHaveLength(0);
 
-    // Assert read-only scope row shows view-only message
-    const scopeRow = renderer.root.findByProps({ 'data-testid': 'conversation-context-pills' });
-    expect(scopeRow.findAll((n) => Array.isArray(n.children) && n.children.join('').includes('这段对话没有归入项目，只能查看')).length).toBeGreaterThan(0);
-
-    // Assert textarea is disabled with updated placeholder
+    // A conversation outside any project is a general chat: open for follow-ups
     const textarea = renderer.root.findByProps({ 'data-testid': 'workspace-chat-textarea' });
-    expect(textarea.props.disabled).toBe(true);
-    expect(textarea.props.placeholder).toBe('这段对话没有归入项目，只能查看');
+    expect(textarea.props.disabled).toBe(false);
+    expect(textarea.props.placeholder).toBe('继续追问…');
 
-    // Assert send button is disabled
-    const sendBtn = renderer.root.findByProps({ 'data-testid': 'chat-send-btn' });
-    expect(sendBtn.props.disabled).toBe(true);
-
-    // Try clicking send
     const port = ports[ports.length - 1]!;
     port.postMessage.mockClear();
-
+    act(() => {
+      textarea.props.onChange({ target: { value: '不在项目里也能问吗？' } });
+    });
+    const sendBtn = renderer.root.findByProps({ 'data-testid': 'chat-send-btn' });
+    expect(sendBtn.props.disabled).toBe(false);
     await act(async () => {
       sendBtn.props.onClick();
     });
 
-    // No send command emitted
-    expect(port.postMessage).not.toHaveBeenCalled();
+    const sendCmd = port.postMessage.mock.calls
+      .map(([c]) => c as ChatPortCommand)
+      .find((c) => c?.type === 'send');
+    expect(sendCmd).toMatchObject({ type: 'send', sessionId: 'c-empty', text: '不在项目里也能问吗？' });
   });
 
   /* ------------------------------------------------ Review Requirement 3b: turn-revoked code-specific error */
@@ -838,7 +843,7 @@ describe('Workspace Entrypoint Component', () => {
   it('stream handling: emits turn-revoked code-specific error, stops streaming, preserves prior bubbles and rejects late delta', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // Select C1
@@ -963,7 +968,7 @@ describe('Workspace Entrypoint Component', () => {
 
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // Select Project 1
@@ -972,13 +977,21 @@ describe('Workspace Entrypoint Component', () => {
       p1Btn.props.onClick();
     });
 
-    const createBtn = renderer.root.findByProps({ 'data-testid': 'create-project-conversation-btn' });
+    const createBtn = renderer.root.findByProps({ 'data-testid': 'project-new-conversation-p-1' });
     await act(async () => {
       createBtn.props.onClick();
     });
+    await act(async () => {
+      renderer.root
+        .findByProps({ 'data-testid': 'draft-conversation-composer' })
+        .props.onChange({ target: { value: '第一问' } });
+    });
+    await act(async () => {
+      renderer.root.findByProps({ 'data-testid': 'draft-conversation-send-btn' }).props.onClick();
+    });
 
-    // 1. Project detail remains selected (no conversation-detail or chat selected)
-    expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' })).toHaveLength(1);
+    // 1. The draft stays open (no conversation-detail or chat selected)
+    expect(renderer.root.findAllByProps({ 'data-testid': 'draft-conversation' })).toHaveLength(1);
     expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-detail' })).toHaveLength(0);
     expect(renderer.root.findAllByProps({ 'data-testid': 'workspace-chat-container' })).toHaveLength(0);
 
@@ -998,7 +1011,7 @@ describe('Workspace Entrypoint Component', () => {
   it('project detail: creates a single Project-scoped durable conversation via atomic CREATE_CONVERSATION with no UPDATE_CONVERSATION', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // Select Project 1
@@ -1007,13 +1020,23 @@ describe('Workspace Entrypoint Component', () => {
       p1Btn.props.onClick();
     });
 
-    // Find the create project conversation button
-    const createBtn = renderer.root.findByProps({ 'data-testid': 'create-project-conversation-btn' });
-    expect(createBtn).toBeDefined();
-
-    // Click to create
+    // 新会话 opens a draft; nothing is created until the first message
+    const createBtn = renderer.root.findByProps({ 'data-testid': 'project-new-conversation-p-1' });
     await act(async () => {
       createBtn.props.onClick();
+    });
+    expect(renderer.root.findByProps({ 'data-testid': 'draft-conversation' })).toBeDefined();
+    expect(
+      sendMock.mock.calls.filter(([msg]) => (msg as { type?: string })?.type === 'CREATE_CONVERSATION'),
+    ).toHaveLength(0);
+
+    await act(async () => {
+      renderer.root
+        .findByProps({ 'data-testid': 'draft-conversation-composer' })
+        .props.onChange({ target: { value: '第一问' } });
+    });
+    await act(async () => {
+      renderer.root.findByProps({ 'data-testid': 'draft-conversation-send-btn' }).props.onClick();
     });
 
     // 1. Assert exact atomic create payload
@@ -1024,7 +1047,7 @@ describe('Workspace Entrypoint Component', () => {
     expect(createCalls).toHaveLength(1);
     const call = createCalls[0]!;
     expect(call.type).toBe('CREATE_CONVERSATION');
-    expect(call.title).toBe('全栈架构演进 会话');
+    expect(call.title).toBe('新会话');
     expect(call.projectIds).toEqual(['p-1']);
     expect(Object.prototype.hasOwnProperty.call(call, 'video')).toBe(false);
     expect('video' in call).toBe(false);
@@ -1040,10 +1063,10 @@ describe('Workspace Entrypoint Component', () => {
     expect(convDetail).toBeDefined();
 
     const titleHeading = convDetail.findByType('h2');
-    expect(titleHeading.children).toContain('全栈架构演进 会话');
+    expect(titleHeading.children).toContain('新会话');
 
-    const projectTag = convDetail.findAll((node) => node.children.includes('全栈架构演进'));
-    expect(projectTag.length).toBeGreaterThan(0);
+    // Scope is not restated in the header; the nav shows it under its project.
+    expect(convDetail.findAllByProps({ 'data-testid': 'context-pill' })).toHaveLength(0);
   });
 
   it('atomic create failure: leaves no additional unscoped local navigation entry and emits no UPDATE_CONVERSATION', async () => {
@@ -1061,7 +1084,7 @@ describe('Workspace Entrypoint Component', () => {
 
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     const allConvSections = renderer.root.findAllByProps({ 'data-testid': 'nav-conversations-section' });
@@ -1083,9 +1106,17 @@ describe('Workspace Entrypoint Component', () => {
       p1Btn.props.onClick();
     });
 
-    const createBtn = renderer.root.findByProps({ 'data-testid': 'create-project-conversation-btn' });
+    const createBtn = renderer.root.findByProps({ 'data-testid': 'project-new-conversation-p-1' });
     await act(async () => {
       createBtn.props.onClick();
+    });
+    await act(async () => {
+      renderer.root
+        .findByProps({ 'data-testid': 'draft-conversation-composer' })
+        .props.onChange({ target: { value: '第一问' } });
+    });
+    await act(async () => {
+      renderer.root.findByProps({ 'data-testid': 'draft-conversation-send-btn' }).props.onClick();
     });
 
     const errorAlert = renderer.root.findByProps({ role: 'alert' });
@@ -1096,8 +1127,8 @@ describe('Workspace Entrypoint Component', () => {
       .filter((msg) => msg?.type === 'UPDATE_CONVERSATION');
     expect(updateCalls).toHaveLength(0);
 
-    const projectDetail = renderer.root.findByProps({ 'data-testid': 'project-detail' });
-    expect(projectDetail).toBeDefined();
+    // The draft stays open with the error; nothing was added to the list
+    expect(renderer.root.findByProps({ 'data-testid': 'draft-conversation' })).toBeDefined();
 
     const finalConvCount = getConvCount();
     expect(finalConvCount).toBe(initialConvCount);
@@ -1121,7 +1152,7 @@ describe('Workspace Entrypoint Component', () => {
 
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // 1. User clicks Project 1 (P1 in flight)
@@ -1181,7 +1212,7 @@ describe('Workspace Entrypoint Component', () => {
 
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     const p1Btn = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' });
@@ -1234,7 +1265,7 @@ describe('Workspace Entrypoint Component', () => {
 
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     const p1Btn = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' });
@@ -1272,7 +1303,7 @@ describe('Workspace Entrypoint Component', () => {
   it('source loader: manual refresh of selected project updates sources', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     const p1Btn = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' });
@@ -1282,14 +1313,10 @@ describe('Workspace Entrypoint Component', () => {
 
     expect(sendMock).toHaveBeenCalledWith({ type: 'GET_PROJECT_SOURCES', projectId: 'p-1' });
 
-    const refreshBtn = renderer.root
-      .findByProps({ 'data-testid': 'context-rail' })
-      .findByProps({ title: '刷新来源列表' });
-
+    // No ⟳ in the rail: coming back to the tab re-reads the open project's sources.
+    expect(renderer.root.findAllByProps({ title: '刷新来源列表' })).toHaveLength(0);
     sendMock.mockClear();
-    await act(async () => {
-      refreshBtn.props.onClick();
-    });
+    await returnToTab();
 
     expect(sendMock).toHaveBeenCalledWith({ type: 'GET_PROJECT_SOURCES', projectId: 'p-1' });
   });
@@ -1308,7 +1335,7 @@ describe('Workspace Entrypoint Component', () => {
 
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     const p1Btn = renderer.root.findByProps({ 'data-testid': 'project-nav-item-p-1' });
@@ -1322,27 +1349,18 @@ describe('Workspace Entrypoint Component', () => {
     expect(errorAlert.findAll((n) => n.children.includes('数据库读取失败')).length).toBeGreaterThan(0);
   });
 
-  it('refresh buttons: project and conversation sections trigger refresh calls', async () => {
+  it('no ⟳ buttons in the nav: returning to the tab refreshes projects and conversations', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
-    const refreshProjectsBtn = renderer.root.findByProps({ 'aria-label': '刷新项目列表' });
-    const refreshConvsBtn = renderer.root.findByProps({ 'aria-label': '刷新会话列表' });
+    expect(renderer.root.findAllByProps({ 'aria-label': '刷新项目列表' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'aria-label': '刷新会话列表' })).toHaveLength(0);
 
     sendMock.mockClear();
-
-    await act(async () => {
-      refreshProjectsBtn.props.onClick();
-    });
+    await returnToTab();
     expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({ type: 'GET_PROJECTS' }));
-
-    sendMock.mockClear();
-
-    await act(async () => {
-      refreshConvsBtn.props.onClick();
-    });
     expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({ type: 'GET_CONVERSATIONS' }));
   });
 
@@ -1371,7 +1389,7 @@ describe('Workspace Entrypoint Component', () => {
 
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     const optionsBtn = renderer.root.findByProps({ 'data-testid': 'nav-options-btn' });
@@ -1389,7 +1407,7 @@ describe('Workspace Entrypoint Component', () => {
   it('P5C: workspace renders markdown, toggles reasoning, shows pending/waiting, and confirm tool calls answerConfirm', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     const c1Btn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-1' })[0]!;
@@ -1567,7 +1585,7 @@ describe('Workspace Entrypoint Component', () => {
 
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // Select c-with-refs
@@ -1678,7 +1696,7 @@ describe('Workspace Entrypoint Component', () => {
 
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     const convBtn = renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-click-test' })[0]!;
@@ -1720,7 +1738,7 @@ describe('Workspace Entrypoint Component', () => {
       window.location.hash = '#/p/p-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
       // Allow async initial effects / fetch to settle
       await act(async () => {
@@ -1734,7 +1752,7 @@ describe('Workspace Entrypoint Component', () => {
       // 2. Conversation initial hash
       window.location.hash = '#/c/c-1';
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
       await act(async () => {
         await Promise.resolve();
@@ -1753,28 +1771,28 @@ describe('Workspace Entrypoint Component', () => {
       window.location.hash = '#/';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
       expect(renderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
 
       // Source route (Phase 3 keeps middle chat and shows source detail in right rail)
       window.location.hash = `#/p/p-1/s/${encodeURIComponent('source:video:youtube:vid-1')}`;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
       expect(renderer.root.findAllByProps({ 'data-testid': 'reading-chat-pane' }).length).toBe(1);
 
       // Stale source route falls back safely to project draft #/p/p-1
       window.location.hash = '#/p/p-1/s/s-nonexistent';
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
       expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
 
       // Search route
       window.location.hash = '#/search?q=test';
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
       expect(renderer.root.findAllByProps({ 'data-testid': 'empty-detail-placeholder' }).length).toBe(1);
     });
@@ -1783,7 +1801,7 @@ describe('Workspace Entrypoint Component', () => {
       window.location.hash = '#/';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       // Click project p-2
@@ -1807,7 +1825,7 @@ describe('Workspace Entrypoint Component', () => {
       window.location.hash = '#/p/p-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
       expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
 
@@ -1828,7 +1846,7 @@ describe('Workspace Entrypoint Component', () => {
       window.location.hash = '#/p/p-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
       expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
 
@@ -1854,11 +1872,14 @@ describe('Workspace Entrypoint Component', () => {
       window.location.hash = '#/c/c-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
       expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(1);
 
-      // Delete conversation c-1
+      // Delete conversation c-1 from its row's ⋯ menu in the left nav
+      await act(async () => {
+        renderer.root.findAllByProps({ 'data-testid': 'conversation-menu-btn-c-1' })[0]!.props.onClick();
+      });
       const deleteBtn = renderer.root.findByProps({ 'data-testid': 'delete-conversation-btn' });
       await act(async () => {
         deleteBtn.props.onClick();
@@ -1876,7 +1897,7 @@ describe('Workspace Entrypoint Component', () => {
       window.location.hash = '#/c/c-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       // Switch hash to c-2 via hashchange
@@ -1893,7 +1914,7 @@ describe('Workspace Entrypoint Component', () => {
       window.location.hash = '#/';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       const openCreateBtn = renderer.root.findByProps({ 'data-testid': 'open-create-project-btn' });
@@ -1942,7 +1963,7 @@ describe('Workspace Entrypoint Component', () => {
       window.location.hash = '#/p/p-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       // Pending state: hash unchanged
@@ -1958,7 +1979,7 @@ describe('Workspace Entrypoint Component', () => {
       window.location.hash = '#/c/c-1';
       let convRenderer!: ReactTestRenderer;
       await act(async () => {
-        convRenderer = create(<Workspace />);
+        convRenderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       expect(window.location.hash).toBe('#/c/c-1');
@@ -2006,17 +2027,14 @@ describe('Workspace Entrypoint Component', () => {
       window.location.hash = '#/p/p-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
       expect(window.location.hash).toBe('#/p/p-1');
       expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(0);
 
-      // Subsequent successful refresh in same mount restores detail
+      // Subsequent successful refresh in same mount (on return to the tab) restores detail
       failProjects = false;
-      const refreshProjectBtn = renderer.root.findByProps({ 'aria-label': '刷新项目列表' });
-      await act(async () => {
-        refreshProjectBtn.props.onClick();
-      });
+      await returnToTab();
       expect(window.location.hash).toBe('#/p/p-1');
       expect(renderer.root.findAllByProps({ 'data-testid': 'project-detail' }).length).toBe(1);
 
@@ -2024,17 +2042,14 @@ describe('Workspace Entrypoint Component', () => {
       window.location.hash = '#/c/c-1';
       let convRenderer!: ReactTestRenderer;
       await act(async () => {
-        convRenderer = create(<Workspace />);
+        convRenderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
       expect(window.location.hash).toBe('#/c/c-1');
       expect(convRenderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(0);
 
-      // Subsequent successful refresh in same mount restores detail
+      // Subsequent successful refresh in same mount (on return to the tab) restores detail
       failConversations = false;
-      const refreshConvBtn = convRenderer.root.findByProps({ 'aria-label': '刷新会话列表' });
-      await act(async () => {
-        refreshConvBtn.props.onClick();
-      });
+      await returnToTab();
       expect(window.location.hash).toBe('#/c/c-1');
       expect(convRenderer.root.findAllByProps({ 'data-testid': 'conversation-detail' }).length).toBe(1);
     });
@@ -2057,7 +2072,7 @@ describe('Workspace Entrypoint Component', () => {
       window.location.hash = '#/p/non-existent-p';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
       expect(window.location.hash).toBe('#/');
       expect(renderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
@@ -2066,7 +2081,7 @@ describe('Workspace Entrypoint Component', () => {
       window.location.hash = '#/c/non-existent-c';
       let convRenderer!: ReactTestRenderer;
       await act(async () => {
-        convRenderer = create(<Workspace />);
+        convRenderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
       expect(window.location.hash).toBe('#/');
       expect(convRenderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
@@ -2076,7 +2091,7 @@ describe('Workspace Entrypoint Component', () => {
       window.location.hash = '#/';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       const getProjectsCalls = sendMock.mock.calls.filter(([msg]) => msg.type === 'GET_PROJECTS');
@@ -2090,13 +2105,12 @@ describe('Workspace Entrypoint Component', () => {
     it('Phase 2 persistent 3-column shell classes (§3.1): nav is 248px, rail is 360px on project and hidden on home', async () => {
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
-      const navAside = renderer.root.findAllByType('aside').find((a) => a.props['data-testid'] !== 'context-rail');
-      expect(navAside).toBeDefined();
-      expect(navAside!.props.className).toContain('w-[248px]');
-      expect(navAside!.props.className).toContain('shrink-0');
+      const navPane = renderer.root.findByProps({ 'data-testid': 'nav-rail' });
+      expect(navPane.props.style.width).toBe(248);
+      expect(navPane.props.className).toContain('shrink-0');
 
       const mainCenter = renderer.root.findByProps({ 'data-testid': 'workspace-detail-pane' });
       expect(mainCenter.props.className).toContain('flex-1');
@@ -2111,17 +2125,17 @@ describe('Workspace Entrypoint Component', () => {
       // Project route renders the 360px rail.
       window.location.hash = '#/p/p-1';
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
-      const rail = renderer.root.findByProps({ 'data-testid': 'context-rail' });
-      expect(rail.props.className).toContain('w-[360px]');
+      expect(renderer.root.findAllByProps({ 'data-testid': 'context-rail' })).toHaveLength(1);
+      expect(renderer.root.findByProps({ 'data-testid': 'context-rail-pane' }).props.style.width).toBe(360);
     });
 
     it('Project draft does not create an independent scroll container', async () => {
       window.location.hash = '#/p/p-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       const draftRoot = renderer.root.findByProps({ 'data-testid': 'project-detail' });
@@ -2162,7 +2176,7 @@ describe('Workspace Entrypoint Component', () => {
 
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       // Select P1 (its source request is held by p1Gate)
@@ -2203,7 +2217,7 @@ describe('Workspace Entrypoint Component', () => {
     it('selected source identity resets when switching project focus so shared ID cannot falsely highlight', async () => {
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       // Select P1
@@ -2236,7 +2250,7 @@ describe('Workspace Entrypoint Component', () => {
       const spy = vi.spyOn(themeModule, 'useTheme');
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
       expect(spy).toHaveBeenCalled();
       expect(document.documentElement.setAttribute).toHaveBeenCalledWith('data-theme-ready', '');
@@ -2249,14 +2263,12 @@ describe('Workspace Entrypoint Component', () => {
     it('applies serif typography with tracking-[0.02em] to named NavTree items per §4', async () => {
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
-      // 1. Wordmark "工作区"
+      // 1. Wordmark carries only the brand, no "工作区" label
       const wordmark = renderer.root.findByProps({ 'data-testid': 'nav-wordmark-btn' });
-      const workspaceWord = wordmark.findAll((n) => n.children?.includes('工作区'))[0]!;
-      expect(workspaceWord.props.className).toContain('font-serif');
-      expect(workspaceWord.props.className).toContain('tracking-[0.02em]');
+      expect(wordmark.findAll((n) => n.children?.includes('工作区'))).toHaveLength(0);
 
       // 2. "项目" heading
       const projectsSection = renderer.root.findByProps({ 'data-testid': 'nav-projects-section' });
@@ -2281,10 +2293,10 @@ describe('Workspace Entrypoint Component', () => {
       expect(c1NameSpan.props.className).toContain('font-serif');
       expect(c1NameSpan.props.className).toContain('tracking-[0.02em]');
 
-      // 6. "新会话" button
+      // 6. New conversation is a bare ＋ icon beside the project name, no text row
       const newConvBtn = projectsSection.findByProps({ 'data-testid': 'project-new-conversation-p-1' });
-      expect(newConvBtn.props.className).toContain('font-serif');
-      expect(newConvBtn.props.className).toContain('tracking-[0.02em]');
+      expect(newConvBtn.findAll((n) => n.children.includes('新会话'))).toHaveLength(0);
+      expect(newConvBtn.props['aria-label']).toBe('在「全栈架构演进」里新建会话');
 
       // 7. "设置" button
       const optionsBtn = renderer.root.findByProps({ 'data-testid': 'nav-options-btn' });

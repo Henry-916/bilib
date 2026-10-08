@@ -270,7 +270,7 @@ describe('Phase 2 — Middle Column (Project Overview, Pure Scope Row, Top-Align
     expect(mockConversations).toHaveLength(3);
   });
 
-  it('2. Three stats cards display correct counts and provide retry path for non-ready sources', async () => {
+  it('2. No stats line on the project page; a failed source still offers its retry', async () => {
     window.location.hash = '#/p/p-1';
     let renderer!: ReactTestRenderer;
     await act(async () => {
@@ -282,17 +282,10 @@ describe('Phase 2 — Middle Column (Project Overview, Pure Scope Row, Top-Align
       await Promise.resolve();
     });
 
-    // 1. Sources stat
-    const sourcesStat = byTestId(renderer.root, 'project-overview-stat-sources');
-    expect(sourcesStat.findByProps({ children: 2 })).toBeDefined();
-
-    // 2. Indexed stat
-    const indexedStat = byTestId(renderer.root, 'project-overview-stat-indexed');
-    expect(indexedStat.findByProps({ children: 1 })).toBeDefined();
-
-    // 3. Pending stat with retry button for s-2
-    const pendingStat = byTestId(renderer.root, 'project-overview-stat-pending');
-    expect(pendingStat.findAll((n) => Array.isArray(n.children) && n.children.join('').includes('未就绪')).length).toBeGreaterThan(0);
+    // Readiness lives in the rail; the page does not restate it
+    for (const id of ['project-overview-stat-sources', 'project-overview-stat-indexed', 'project-overview-stat-pending']) {
+      expect(renderer.root.findAllByProps({ 'data-testid': id })).toHaveLength(0);
+    }
 
     const retryBtn = byTestId(renderer.root, 'project-overview-retry-s-2');
     expect(retryBtn).toBeDefined();
@@ -312,7 +305,7 @@ describe('Phase 2 — Middle Column (Project Overview, Pure Scope Row, Top-Align
     );
   });
 
-  it('3. Neutral all-ready state when pending count is zero', async () => {
+  it('3. Nothing to report when no source failed', async () => {
     window.location.hash = '#/p/p-2'; // p-2 has 0 sources, 0 pending
     let renderer!: ReactTestRenderer;
     await act(async () => {
@@ -323,9 +316,7 @@ describe('Phase 2 — Middle Column (Project Overview, Pure Scope Row, Top-Align
       await Promise.resolve();
     });
 
-    const pendingStat = byTestId(renderer.root, 'project-overview-stat-pending');
-    expect(pendingStat.findByProps({ children: 0 })).toBeDefined();
-    expect(pendingStat.findAll((n) => Array.isArray(n.children) && n.children.join('').includes('未就绪')).length).toBeGreaterThan(0);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'project-overview-stat-pending' })).toHaveLength(0);
     expect(renderer.root.findAll((n) => typeof n.props['data-testid'] === 'string' && n.props['data-testid'].startsWith('project-overview-retry-'))).toHaveLength(0);
   });
 
@@ -391,7 +382,7 @@ describe('Phase 2 — Middle Column (Project Overview, Pure Scope Row, Top-Align
       expect.objectContaining({
         type: 'CREATE_CONVERSATION',
         projectIds: ['p-1'],
-        title: '请问如何评估高并发系统的扩展性？',
+        title: '新会话',
       })
     );
 
@@ -420,52 +411,20 @@ describe('Phase 2 — Middle Column (Project Overview, Pure Scope Row, Top-Align
     expect(byTestId(renderer.root, 'project-detail').findByType('h2').children).toContain('全栈架构演进');
   });
 
-  it('7. Scope row is read-only (§3.5), shows project scope without remove or add controls, and unscoped shows view-only message', async () => {
-    // Open project conversation c-1 (scoped to p-1)
+  it('7. Conversation header is just the title: no date, project pill or retrieval-scope line', async () => {
     window.location.hash = '#/c/c-1';
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<Workspace />);
     });
 
-    const scopeBar = byTestId(renderer.root, 'conversation-context-pills');
-    expect(scopeBar).toBeDefined();
-
-    // Read-only project pill and retrieval range text
-    const pills = scopeBar.findAllByProps({ 'data-testid': 'context-pill' });
-    expect(pills.length).toBe(1);
-    expect(pills[0]?.props.title).toBe('全栈架构演进');
-    expect(scopeBar.findAll((n) => Array.isArray(n.children) && n.children.join('').includes('检索这一卷的全部')).length).toBeGreaterThan(0);
-
-    // No remove button exists on pills
-    expect(scopeBar.findAllByProps({ 'data-testid': 'context-pill-remove' })).toHaveLength(0);
-
-    // No add project button exists
-    expect(scopeBar.findAll((n) => typeof n.children?.[0] === 'string' && n.children[0].includes('添加项目'))).toHaveLength(0);
-
-    // Unscoped conversation shows view-only guidance
-    const unassociatedConv: Conversation = {
-      id: 'c-viewonly',
-      title: '未关联项目会话',
-      scope: 'global',
-      video: null,
-      videoKey: null,
-      projectIds: [],
-      status: 'active',
-      createdAt: NOW,
-      updatedAt: NOW,
-    };
-    mockConversations = [unassociatedConv, ...mockConversations];
-    window.location.hash = '#/c/c-viewonly';
-    await act(async () => {
-      renderer = create(<Workspace />);
-    });
-    const unassocScope = byTestId(renderer.root, 'conversation-context-pills');
-    expect(unassocScope.findAll((n) => Array.isArray(n.children) && n.children.join('').includes('这段对话没有归入项目，只能查看')).length).toBeGreaterThan(0);
-    const textarea = byTestId(renderer.root, 'workspace-chat-textarea');
-    expect(textarea.props.disabled).toBe(true);
-    expect(textarea.props.placeholder).toBe('这段对话没有归入项目，只能查看');
-    expect(renderer.root.findAllByProps({ 'data-testid': 'chat-scope-prompt' })).toHaveLength(0);
+    const detail = byTestId(renderer.root, 'conversation-detail');
+    expect(detail.findAllByProps({ 'data-testid': 'conversation-context-pills' })).toHaveLength(0);
+    expect(detail.findAllByProps({ 'data-testid': 'context-pill' })).toHaveLength(0);
+    const text = (n: { children: unknown[] }) => n.children.filter((c) => typeof c === 'string').join('');
+    expect(detail.findAll((n) => text(n).includes('检索这一卷的全部'))).toHaveLength(0);
+    expect(detail.findAll((n) => /\d{2}-\d{2} \d{2}:\d{2}/.test(text(n)))).toHaveLength(0);
+    expect(byTestId(detail, 'conversation-title')).toBeDefined();
   });
 
   it('8. Chat messages container is top-aligned and auto-scrolls to bottom', async () => {
@@ -518,7 +477,7 @@ describe('Phase 2 — Middle Column (Project Overview, Pure Scope Row, Top-Align
     });
     expect(byTestId(renderer.root, 'edit-project-form')).toBeDefined();
     expect(byTestId(renderer.root, 'edit-project-form-name')).toBeDefined();
-    expect(byTestId(renderer.root, 'edit-project-form-description')).toBeDefined();
+    expect(renderer.root.findAllByProps({ 'data-testid': 'edit-project-form-description' })).toHaveLength(0);
     expect(byTestId(renderer.root, 'edit-project-form-submit')).toBeDefined();
   });
 

@@ -283,6 +283,117 @@
 @keyframes tip-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 .tip-in { animation: tip-in .14s cubic-bezier(.2, 0, 0, 1) both; }
 
+/*
+ * Thinking TV: while the model works, the little TV's two subtitle lines type
+ * themselves out, a copper cursor blinks, the screen clears, and the antenna
+ * twitches as the next line starts. One 2.4s loop.
+ */
+@keyframes tv-line-1 {
+  0% { transform: scaleX(0); }
+  28%, 82% { transform: scaleX(1); }
+  94%, 100% { transform: scaleX(0); }
+}
+@keyframes tv-line-2 {
+  0%, 30% { transform: scaleX(0); }
+  56%, 82% { transform: scaleX(1); }
+  94%, 100% { transform: scaleX(0); }
+}
+@keyframes tv-cursor {
+  0%, 57% { opacity: 0; }
+  58%, 66% { opacity: 1; }
+  67%, 73% { opacity: 0; }
+  74%, 82% { opacity: 1; }
+  83%, 100% { opacity: 0; }
+}
+@keyframes tv-antenna {
+  0%, 14%, 100% { transform: rotate(0); }
+  4% { transform: rotate(-9deg); }
+  9% { transform: rotate(6deg); }
+}
+.tv-line-1,
+.tv-line-2,
+.tv-antenna {
+  transform-box: fill-box;
+}
+.tv-line-1,
+.tv-line-2 {
+  transform-origin: left center;
+}
+.tv-line-1 { animation: tv-line-1 2.4s cubic-bezier(.3, 0, .2, 1) infinite; }
+.tv-line-2 { animation: tv-line-2 2.4s cubic-bezier(.3, 0, .2, 1) infinite; }
+.tv-cursor { animation: tv-cursor 2.4s steps(1, end) infinite; }
+.tv-antenna {
+  transform-origin: 50% 100%;
+  animation: tv-antenna 2.4s ease-in-out infinite;
+}
+
+/*
+ * Arrivals: a conversation that has just become real (first answer landed and
+ * named) or a project just created glows copper in the list and fades back,
+ * while its title wipes in left to right. No fill-mode on the glow, so a
+ * selected row gets its own background back the moment the glow ends.
+ */
+@keyframes arrival-glow {
+  0% { background-color: rgb(var(--vsub-accent-rgb) / 0.24); }
+  100% { background-color: rgb(var(--vsub-accent-rgb) / 0); }
+}
+.fresh-arrival { animation: arrival-glow 1.8s cubic-bezier(.3, 0, .2, 1); }
+@keyframes title-wipe {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
+.title-reveal { animation: title-wipe .7s cubic-bezier(.3, 0, .2, 1) backwards; }
+
+/* A newly created project's name rises into its page, the rest settles after. */
+@keyframes title-rise {
+  from { opacity: 0; transform: translateY(40px); }
+  to { opacity: 1; transform: none; }
+}
+.title-rise { animation: title-rise .6s cubic-bezier(.2, .8, .2, 1) backwards; }
+@keyframes fade-rise {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+.fade-rise { animation: fade-rise .5s cubic-bezier(.2, .8, .2, 1) .2s backwards; }
+
+/*
+ * Page turn: switching 原文 / 译文 / 双语 turns each subtitle line in like a
+ * book page swinging shut on its left edge. Lines nearest the reader's place
+ * go first (--turn-i, 26ms apart, capped), so the change ripples outward.
+ */
+@keyframes page-turn {
+  0% { opacity: 0; transform: perspective(700px) rotateY(-75deg); }
+  55% { opacity: 1; }
+  100% { opacity: 1; transform: perspective(700px) rotateY(0); }
+}
+.page-turn {
+  transform-origin: left center;
+  backface-visibility: hidden;
+  animation: page-turn .46s cubic-bezier(.2, .75, .25, 1) backwards;
+  animation-delay: calc(var(--turn-i, 0) * 26ms);
+}
+
+/*
+ * The workspace's middle column is centred on the window, not on whatever room
+ * the side rails leave, so folding or opening a rail never moves it. Its left
+ * margin makes up exactly for the left rail's width (--nav-w, set by the
+ * workspace) and eases on the same 280ms curve as the rail, so the two changes
+ * cancel frame by frame. The right rail sits past the column's right edge and
+ * does not touch it. Where the window is too narrow for that, the clamp falls
+ * back to the column's nearest fitting place.
+ */
+.stage-column {
+  --stage-col: min(var(--stage-w, 760px), 100%);
+  width: var(--stage-col);
+  margin-left: clamp(
+    0px,
+    calc(50vw - var(--stage-w, 760px) / 2 - var(--nav-w, 0px) - var(--stage-pad, 40px)),
+    calc(100% - var(--stage-col))
+  );
+  margin-right: 0;
+  transition: margin-left .28s cubic-bezier(.32, .72, 0, 1);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-dot-1,
   .animate-dot-2,
@@ -293,7 +404,25 @@
 
   .cue-marker-playing::before,
   .chip-in,
-  .tip-in {
+  .tip-in,
+  .tv-antenna,
+  .tv-cursor,
+  .fresh-arrival,
+  .title-reveal,
+  .title-rise,
+  .fade-rise,
+  .page-turn {
     animation: none;
+  }
+
+  .stage-column {
+    transition: none;
+  }
+
+  /* A still TV with both subtitle lines showing. */
+  .tv-line-1,
+  .tv-line-2 {
+    animation: none;
+    transform: none;
   }
 }

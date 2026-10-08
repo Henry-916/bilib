@@ -42,11 +42,16 @@ const deleteKnowledgeDocument = vi.fn(async () => {});
 // scope read. An entry in `durableSessionIds` exists; `durableProjectIds`
 // overrides its projectIds (absent override -> legacy record without field).
 const durableProjectIds = new Map<string, string[]>();
+// Sessions whose record is still a draft (first exchange not yet succeeded).
+const draftSessionIds = new Set<string>();
 const getConversation = vi.fn(async (id: string) => {
   if (!durableSessionIds.has(id)) return null;
   const scoped = durableProjectIds.get(id);
-  return scoped === undefined ? { id } : { id, projectIds: [...scoped] };
+  const draft = draftSessionIds.has(id) ? { draft: true } : {};
+  return scoped === undefined ? { id, ...draft } : { id, projectIds: [...scoped], ...draft };
 });
+const promoteDraftConversation = vi.fn(async (id: string, title: string | null) => ({ id, title }));
+const generateConversationTitle = vi.fn(async (): Promise<string | null> => '模型起的标题');
 const modelHistorySnapshots: ChatMessage[][] = [];
 const runTurn = vi.fn(
   async (
@@ -78,6 +83,7 @@ vi.mock('@/core/db', () => ({
   dbClear: vi.fn(),
 }));
 vi.mock('@/core/repositories/conversations', () => ({
+  deleteUnansweredConversations: vi.fn(async () => []),
   createConversation: vi.fn(),
   deleteConversation,
   getConversation,
@@ -89,7 +95,10 @@ vi.mock('@/core/repositories/conversations', () => ({
   setConversationProjects,
   updateConversation,
   updateConversationTitleIfDefault,
+  promoteDraftConversation,
+  deleteStaleDraftConversations: vi.fn(async () => []),
 }));
+vi.mock('@/llm/title', () => ({ generateConversationTitle }));
 vi.mock('@/core/repositories/projects', () => ({
   createProject: vi.fn(),
   deleteProject,
@@ -317,8 +326,10 @@ describe('background chat port', () => {
     durableSessionIds.clear();
     durableSessionIds.add('session-1');
     durableProjectIds.clear();
+    draftSessionIds.clear();
     persistedMessageStore.length = 0;
     getSettings.mockResolvedValue(settings(true));
+    generateConversationTitle.mockResolvedValue('模型起的标题');
     listMessages.mockResolvedValue([]);
     updateConversationTitleIfDefault.mockResolvedValue(null);
     removeSourceFromProject.mockResolvedValue(undefined);
@@ -403,6 +414,112 @@ describe('background chat port', () => {
 
     await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
     expect(updateConversation).not.toHaveBeenCalled();
+  });
+
+  it('promotes a draft once, named by the model from the question it was asked', async () => {
+    getSettings.mockResolvedValue(settings(true, true));
+    durableSessionIds.add('draft-1');
+    draftSessionIds.add('draft-1');
+    const chat = connectChatPort();
+
+    chat.send({ type: 'send', tabId: 1, sessionId: 'draft-1', text: '什么是 RAG？' });
+
+    await vi.waitFor(() => expect(promoteDraftConversation).toHaveBeenCalledOnce());
+    expect(promoteDraftConversation).toHaveBeenCalledWith('draft-1', '模型起的标题');
+    // Requested with the turn, from the question alone — one request per draft.
+    expect(generateConversationTitle).toHaveBeenCalledOnce();
+    expect(generateConversationTitle).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'provider' }),
+      '什么是 RAG？',
+      '',
+    );
+    // The default-title claim is for pre-existing conversations only.
+    expect(updateConversationTitleIfDefault).not.toHaveBeenCalled();
+  });
+
+  it('promotes the draft as soon as the model starts answering, not when the answer ends', async () => {
+    getSettings.mockResolvedValue(settings(true, true));
+    durableSessionIds.add('draft-1');
+    draftSessionIds.add('draft-1');
+    let finishAnswer!: () => void;
+    const answering = new Promise<void>((resolve) => {
+      finishAnswer = resolve;
+    });
+    runTurn.mockImplementationOnce(async (history, text, deps) => {
+      history.push({ role: 'user', content: text });
+      deps.emit({ type: 'delta', text: '检索增强生成是' });
+      await answering;
+      deps.emit({ type: 'done' });
+      return { status: 'complete' as const };
+    });
+    const chat = connectChatPort();
+
+    chat.send({ type: 'send', tabId: 1, sessionId: 'draft-1', text: '什么是 RAG？' });
+
+    // Still streaming, already listed.
+    await vi.waitFor(() => expect(promoteDraftConversation).toHaveBeenCalledWith('draft-1', '模型起的标题'));
+    finishAnswer();
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+    expect(promoteDraftConversation).toHaveBeenCalledOnce();
+  });
+
+  it('leaves a draft unpromoted when the request fails before the model says anything', async () => {
+    getSettings.mockResolvedValue(settings(true, true));
+    durableSessionIds.add('draft-1');
+    draftSessionIds.add('draft-1');
+    runTurn.mockImplementationOnce(async () => {
+      throw new Error('401 Unauthorized');
+    });
+    const chat = connectChatPort();
+
+    chat.send({ type: 'send', tabId: 1, sessionId: 'draft-1', text: '你好' });
+
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(promoteDraftConversation).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the question text when the model cannot name the draft', async () => {
+    getSettings.mockResolvedValue(settings(true, true));
+    generateConversationTitle.mockResolvedValue(null);
+    durableSessionIds.add('draft-1');
+    draftSessionIds.add('draft-1');
+    const chat = connectChatPort();
+
+    chat.send({ type: 'send', tabId: 1, sessionId: 'draft-1', text: '什么是 RAG？' });
+
+    await vi.waitFor(() => expect(promoteDraftConversation).toHaveBeenCalledWith('draft-1', '什么是 RAG？'));
+  });
+
+  it('promotes without renaming when auto-title is off', async () => {
+    getSettings.mockResolvedValue(settings(true, false));
+    durableSessionIds.add('draft-1');
+    draftSessionIds.add('draft-1');
+    const chat = connectChatPort();
+
+    chat.send({ type: 'send', tabId: 1, sessionId: 'draft-1', text: '什么是 RAG？' });
+
+    await vi.waitFor(() => expect(promoteDraftConversation).toHaveBeenCalledWith('draft-1', null));
+    expect(generateConversationTitle).not.toHaveBeenCalled();
+  });
+
+  it('leaves a draft unpromoted when its first turn fails (no model configured)', async () => {
+    getSettings.mockResolvedValue({ ...settings(true, true), providers: [], activeProviderId: null });
+    durableSessionIds.add('draft-1');
+    draftSessionIds.add('draft-1');
+    const chat = connectChatPort();
+
+    chat.send({ type: 'send', tabId: 1, sessionId: 'draft-1', text: '你好' });
+
+    await vi.waitFor(() =>
+      expect(chat.port.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'error', message: '还没有配置模型，请到设置页加一个。' }),
+      ),
+    );
+    await vi.waitFor(() => expect(saveMessage).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(promoteDraftConversation).not.toHaveBeenCalled();
+    expect(updateConversationTitleIfDefault).not.toHaveBeenCalled();
   });
 
   it('does not overwrite a manually titled conversation', async () => {
@@ -538,35 +655,32 @@ describe('background chat port', () => {
     expect(deps.tools).toEqual({ conversationId: 'project-session', projectIds: ['p1'] });
   });
 
-  it('emits a no-available-context error without a tab or project scope and never reaches the model', async () => {
+  it('runs a conversation outside any project, with no tab, as a general chat with no knowledge tools', async () => {
     durableProjectIds.set('session-1', []);
     const chat = connectChatPort();
 
     chat.send({ type: 'send', sessionId: 'session-1', text: 'hello' });
 
-    await vi.waitFor(() => expect(chat.port.postMessage).toHaveBeenCalled());
+    await waitForRunTurnCount(1);
+    const deps = lastRunTurnDeps();
+    expect(deps.prompt).toEqual({ kind: 'project', hasKnowledgeScope: false });
+    expect(deps.tools).toEqual({ conversationId: 'session-1', projectIds: [] });
     const events = emittedEvents(chat.port);
-    expect(
-      events.some((event) => event.type === 'error' && event.message.includes('没有可用的上下文')),
-    ).toBe(true);
-    expect(events.some((event) => event.type === 'done')).toBe(false);
-    expect(runTurn).not.toHaveBeenCalled();
+    expect(events.some((event) => event.type === 'error')).toBe(false);
     expect(chromeMock.tabs.sendMessage).not.toHaveBeenCalled();
   });
 
-  it('fails a legacy conversation without projectIds closed to no scope, never a global one', async () => {
-    // `session-1` is durable but its record carries no `projectIds` field.
-    // With no video either there is nothing to run on: error, no model.
+  it('reads a legacy conversation without projectIds as no scope, never a global one', async () => {
+    // `session-1` is durable but its record carries no `projectIds` field. It
+    // runs as a general chat — with an empty scope, so no knowledge tool.
     const chat = connectChatPort();
 
     chat.send({ type: 'send', sessionId: 'session-1', text: 'hello' });
 
-    await vi.waitFor(() => expect(chat.port.postMessage).toHaveBeenCalled());
-    expect(runTurn).not.toHaveBeenCalled();
-    const events = emittedEvents(chat.port);
-    expect(
-      events.some((event) => event.type === 'error' && event.message.includes('没有可用的上下文')),
-    ).toBe(true);
+    await waitForRunTurnCount(1);
+    const deps = lastRunTurnDeps();
+    expect(deps.tools.projectIds).toEqual([]);
+    expect(deps.prompt).toEqual({ kind: 'project', hasKnowledgeScope: false });
   });
 
   it('runs project-only when the supplied tab has no page but the durable scope is valid', async () => {

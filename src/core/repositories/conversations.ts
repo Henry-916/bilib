@@ -183,6 +183,7 @@ export async function createConversation(data: {
   title?: string;
   scope?: 'video' | 'global';
   projectIds?: string[];
+  draft?: boolean;
 }): Promise<Conversation> {
   const now = Date.now();
   const vKey = data.video ? makeVideoKey(data.video.tid, data.video.vid) : null;
@@ -197,6 +198,7 @@ export async function createConversation(data: {
     updatedAt: now,
     status: 'active',
     projectIds,
+    ...(data.draft ? { draft: true } : {}),
   };
   return dbTransaction<Conversation>([STORES.conversations, STORES.projects], 'readwrite', (transaction, complete, fail) => {
     const projects = transaction.objectStore(STORES.projects);
@@ -321,6 +323,43 @@ export function updateConversationTitleIfDefault(
           return;
         }
 
+        const updated: Conversation = normalizeConversation({
+          ...conversation,
+          title: nextTitle,
+          updatedAt: Date.now(),
+        });
+        store.put(updated);
+        complete(updated);
+      };
+    },
+  );
+}
+
+/**
+ * Replaces a title only while it still reads `expected` — the model-written
+ * title that follows the first-turn claim must never clobber a manual rename
+ * made in the meantime.
+ */
+export function replaceConversationTitleIf(
+  id: string,
+  expected: string,
+  title: string,
+): Promise<Conversation | null> {
+  const nextTitle = title.trim();
+  if (!nextTitle) return Promise.resolve(null);
+
+  return dbTransaction<Conversation | null>(
+    STORES.conversations,
+    'readwrite',
+    (transaction, complete) => {
+      const store = transaction.objectStore(STORES.conversations);
+      const request = store.get(id);
+      request.onsuccess = () => {
+        const conversation = request.result as StoredConversation | undefined;
+        if (!conversation || conversation.status === 'deleted' || conversation.title !== expected) {
+          complete(null);
+          return;
+        }
         const updated: Conversation = normalizeConversation({
           ...conversation,
           title: nextTitle,
@@ -639,4 +678,121 @@ export async function getConversationStats(): Promise<{
   const conversationsCount = await dbCount(STORES.conversations);
   const messagesCount = await dbCount(STORES.messages);
   return { conversationsCount, messagesCount };
+}
+
+/**
+ * Deletes conversations that never got an answer: no messages at all, or only
+ * questions whose replies failed. Under the old "create on click" flow these
+ * piled up as 「新会话」 rows; a conversation now only becomes real once a turn
+ * succeeds. An interrupted reply with some text counts as an answer and is
+ * kept. Anything younger than `olderThanMs` is left alone. Returns the ids
+ * removed (their messages go with them).
+ */
+export function deleteUnansweredConversations(olderThanMs: number, now = Date.now()): Promise<string[]> {
+  return dbTransaction<string[]>(
+    [STORES.conversations, STORES.messages],
+    'readwrite',
+    (transaction, complete) => {
+      const conversations = transaction.objectStore(STORES.conversations);
+      const messages = transaction.objectStore(STORES.messages);
+      const byConversation = messages.index('by_conversationId');
+      const removed: string[] = [];
+      const request = conversations.getAll();
+      request.onsuccess = () => {
+        const candidates = ((request.result as StoredConversation[]) ?? []).filter(
+          (c) => c && typeof c.id === 'string' && (c.createdAt ?? 0) < now - olderThanMs,
+        );
+        let remaining = candidates.length;
+        if (remaining === 0) {
+          complete(removed);
+          return;
+        }
+        const settle = () => {
+          if (--remaining === 0) complete(removed);
+        };
+        for (const conversation of candidates) {
+          const rows = byConversation.getAll(conversation.id);
+          rows.onsuccess = () => {
+            const answered = ((rows.result as ConversationMessage[]) ?? []).some(
+              (m) => m.role === 'assistant' && m.status !== 'failed' && m.content.trim().length > 0,
+            );
+            if (answered) {
+              settle();
+              return;
+            }
+            conversations.delete(conversation.id);
+            removed.push(conversation.id);
+            deleteMessagesInTransaction(messages, conversation.id, settle);
+          };
+        }
+      };
+    },
+  );
+}
+
+/**
+ * Turns a draft into a real conversation after its first successful exchange,
+ * optionally naming it in the same write. Returns null when the conversation
+ * is gone or was already promoted, so concurrent turns promote it only once.
+ */
+export function promoteDraftConversation(id: string, title: string | null): Promise<Conversation | null> {
+  const nextTitle = title?.trim() ?? '';
+  return dbTransaction<Conversation | null>(
+    STORES.conversations,
+    'readwrite',
+    (transaction, complete) => {
+      const store = transaction.objectStore(STORES.conversations);
+      const request = store.get(id);
+      request.onsuccess = () => {
+        const conversation = request.result as StoredConversation | undefined;
+        if (!conversation || conversation.status === 'deleted' || conversation.draft !== true) {
+          complete(null);
+          return;
+        }
+        const { draft: _draft, ...rest } = conversation;
+        const promoted: Conversation = normalizeConversation({
+          ...rest,
+          ...(nextTitle ? { title: nextTitle } : {}),
+          updatedAt: Date.now(),
+        });
+        store.put(promoted);
+        complete(promoted);
+      };
+    },
+  );
+}
+
+/**
+ * Removes drafts nobody finished: a first message that failed and was then
+ * left, or a tab closed mid-draft. Drafts touched within `olderThanMs` are
+ * kept — their first turn may still be running or about to be retried.
+ */
+export function deleteStaleDraftConversations(olderThanMs: number, now = Date.now()): Promise<string[]> {
+  return dbTransaction<string[]>(
+    [STORES.conversations, STORES.messages],
+    'readwrite',
+    (transaction, complete) => {
+      const conversations = transaction.objectStore(STORES.conversations);
+      const messages = transaction.objectStore(STORES.messages);
+      const removed: string[] = [];
+      const request = conversations.getAll();
+      request.onsuccess = () => {
+        const stale = ((request.result as StoredConversation[]) ?? []).filter(
+          (c) => c && c.draft === true && (c.updatedAt ?? 0) < now - olderThanMs,
+        );
+        let remaining = stale.length;
+        if (remaining === 0) {
+          complete(removed);
+          return;
+        }
+        for (const conversation of stale) {
+          conversations.delete(conversation.id);
+          removed.push(conversation.id);
+          deleteMessagesInTransaction(messages, conversation.id, () => {
+            if (--remaining === 0) complete(removed);
+          });
+        }
+      };
+    },
+  );
 }

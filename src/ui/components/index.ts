@@ -27,3 +27,4 @@ export {
   PlateCard,
   type PlateCardProps,
 } from './PlateCard';
+export { BrandMark } from './BrandMark';

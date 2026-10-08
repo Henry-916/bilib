@@ -101,17 +101,17 @@ describe('ContextRail Component (Phase 2)', () => {
     sources: mockSources,
     loadingSources: false,
     sourcesError: null,
-    onRefreshSources: vi.fn(),
     knowledge: createMockKnowledge(),
     importJob: createMockImportJob(),
     isStreaming: false,
   };
 
-  it('renders rail shell with 360px width class and header title', () => {
+  it('renders rail shell filling its pane, with header title', () => {
     const renderer = create(<ContextRail {...defaultProps} />);
     const aside = renderer.root.findByProps({ 'data-testid': 'context-rail' });
     expect(aside).toBeDefined();
-    expect(aside.props.className).toContain('w-[360px]');
+    // The CollapsiblePane around it owns the 360px width.
+    expect(aside.props.className).toContain('w-full');
 
     const header = renderer.root.findByProps({ 'data-testid': 'context-rail-header' });
     expect(header).toBeDefined();

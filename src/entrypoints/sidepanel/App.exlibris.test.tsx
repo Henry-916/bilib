@@ -486,11 +486,11 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     expect(alertBar.props.className).not.toContain('border-b');
 
     const alertText = getNodeText(alertBar);
-    expect(alertText).toContain('当前视频暂无字幕，对话将基于无字幕模式降级运行。');
+    expect(alertText).toContain('这个视频还没有字幕');
     expect(alertText).toContain('抓取字幕');
   });
 
-  it('验收 6: 外壳结构 — 菱形 7x7、Bilib 恒定字样、右上新会话与更多、视频行及非 button 会话标题', async () => {
+  it('验收 6: 外壳结构 — 无左上字标、右上新会话与更多、视频行及非 button 会话标题', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<App />);
@@ -498,20 +498,15 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
       await Promise.resolve();
     });
 
-    // 菱形 7x7，rotate-45，aria-hidden="true"
+    // 左上不再有菱形与 Bilib 字标（浏览器侧边栏标题栏已显示图标和名字）
     const diamond = renderer.root
       .findAllByType('span')
-      .find((s) => s.props['aria-hidden'] === 'true' && s.props.className?.includes('rotate-45'));
-    expect(diamond).toBeDefined();
-    expect(diamond?.props.className).toContain('h-[7px]');
-    expect(diamond?.props.className).toContain('w-[7px]');
-
-    // Bilib 恒定字样
+      .find((s) => s.props.className?.includes('rotate-45'));
+    expect(diamond).toBeUndefined();
     const wordmark = renderer.root
       .findAllByType('span')
       .find((s) => s.props.children === 'Bilib');
-    expect(wordmark).toBeDefined();
-    expect(wordmark?.props.className).toContain('font-serif');
+    expect(wordmark).toBeUndefined();
 
     // 右上只显示新建会话（＋）与更多（⋯）
     const headerActions = renderer.root.findByProps({ 'data-testid': 'sidepanel-header-actions' });
@@ -615,9 +610,8 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     expect(userInner.props.className).toContain('bg-surface-hover');
     expect(userInner.props.className).not.toContain('bg-accent');
 
-    // 4. Annotation cue count
-    const annotation = renderer.root.findByProps({ 'data-testid': 'assistant-annotation-count' });
-    expect(annotation.props.children.join('')).toBe('ANNOTATION · 2 CUES READ');
+    // 4. No decorative annotation line
+    expect(renderer.root.findAllByProps({ 'data-testid': 'assistant-annotation-count' })).toHaveLength(0);
 
     // 5. Total border-b class count in DOM remains strictly 0
     expect(countBorderBClasses(renderer.toJSON())).toBe(0);
@@ -796,7 +790,7 @@ describe('Ex Libris 组 2 · 外壳（header / tabs / 上下文 / 无视频态�
     expect(noVideoRenderer.root.findAllByProps({ 'data-testid': 'chat-time-anchor' })).toHaveLength(0);
     expect(noVideoRenderer.root.findAllByProps({ 'data-testid': 'chat-time-anchor-restore' })).toHaveLength(0);
     const noVideoTextarea = noVideoRenderer.root.findByType('textarea');
-    expect(noVideoTextarea.props.placeholder).toBe('先打开一个视频，再回来问我');
+    expect(noVideoTextarea.props.placeholder).toBe('问点什么…');
   });
 
   it('验收 9: 侧边栏 App 挂载时调用 useTheme 接入主题', async () => {

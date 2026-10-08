@@ -18,6 +18,15 @@ function allByTestId(root: ReactTestInstance, id: string): ReactTestInstance[] {
   return root.findAllByProps({ 'data-testid': id });
 }
 
+
+/** Simulates the reader coming back to the workspace tab (window focus). */
+async function returnToTab() {
+  const calls = (window.addEventListener as unknown as { mock: { calls: Array<[string, () => void]> } }).mock.calls;
+  await act(async () => {
+    for (const [type, listener] of calls) if (type === 'focus') listener();
+  });
+}
+
 describe('Phase 1 — Workspace Visual Hierarchy Tokens & Left Navigation', () => {
   let mockProjects: Project[];
   let mockConversations: Conversation[];
@@ -93,6 +102,7 @@ describe('Phase 1 — Workspace Visual Hierarchy Tokens & Left Navigation', () =
             status: 'active',
             createdAt: Date.now(),
             updatedAt: Date.now(),
+            ...(message.draft ? { draft: true } : {}),
           };
           mockConversations = [newConv, ...mockConversations];
           return newConv;
@@ -197,7 +207,7 @@ describe('Phase 1 — Workspace Visual Hierarchy Tokens & Left Navigation', () =
 
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // Unassociated conversations appear in the Recent list with conversation-nav-item-{id}
@@ -214,7 +224,7 @@ describe('Phase 1 — Workspace Visual Hierarchy Tokens & Left Navigation', () =
   it('2. Retired recent collapsible section (nav-recent-section, nav-recent-toggle, RECENT_OPEN_STORAGE_KEY) is completely removed', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // Verify deleted testids per §3.2
@@ -229,7 +239,7 @@ describe('Phase 1 — Workspace Visual Hierarchy Tokens & Left Navigation', () =
     window.location.hash = '#/';
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // Home route must NOT render ContextRail per §3.1
@@ -238,32 +248,32 @@ describe('Phase 1 — Workspace Visual Hierarchy Tokens & Left Navigation', () =
     // Navigating to project route mounts ContextRail
     window.location.hash = '#/p/p-1';
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
     expect(renderer.root.findAllByProps({ 'data-testid': 'context-rail' })).toHaveLength(1);
   });
 
-  it('4. Project counts represent conversation counts, not source counts', async () => {
+  it('4. Project rows carry just the name, with a ＋ for a new conversation instead of a count', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
-    // p-1 has 3 sources in mockSources, but 5 conversations in mockConversations (even indices: c-1, c-3, c-5, c-7, c-9)
-    const p1Item = byTestId(renderer.root, 'project-nav-item-p-1');
-    const p1CountBadge = p1Item.findByProps({ children: 5 });
-    expect(p1CountBadge).toBeDefined();
-
-    // p-2 has 0 sources, and 5 conversations (odd indices: c-2, c-4, c-6, c-8, c-10)
-    const p2Item = byTestId(renderer.root, 'project-nav-item-p-2');
-    const p2CountBadge = p2Item.findByProps({ children: 5 });
-    expect(p2CountBadge).toBeDefined();
+    // Both projects hold 5 conversations; no count is shown next to the name.
+    for (const id of ['p-1', 'p-2']) {
+      const item = byTestId(renderer.root, `project-nav-item-${id}`);
+      expect(item.findAll((n) => n.children.includes(5 as never) || n.children.includes('5'))).toHaveLength(0);
+      const plus = byTestId(renderer.root, `project-new-conversation-${id}`);
+      expect(plus.props['aria-label']).toContain('新建会话');
+      // Always visible on every project row, not only on hover.
+      expect(plus.props.className).not.toMatch(/opacity-0/);
+    }
   });
 
   it('5. New conversation action under expanded project is project-scoped, and new project row exists', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // Fixed '＋ 新会话' row exists under p-1
@@ -275,55 +285,117 @@ describe('Phase 1 — Workspace Visual Hierarchy Tokens & Left Navigation', () =
       p1NewConvBtn.props.onClick();
     });
 
+    // A draft opens; nothing is stored yet
+    expect(byTestId(renderer.root, 'draft-conversation')).toBeDefined();
+    expect(sendMock.mock.calls.filter(([m]) => m?.type === 'CREATE_CONVERSATION')).toHaveLength(0);
+
+    await act(async () => {
+      byTestId(renderer.root, 'draft-conversation-composer').props.onChange({ target: { value: '第一问' } });
+    });
+    await act(async () => {
+      byTestId(renderer.root, 'draft-conversation-send-btn').props.onClick();
+    });
+
     expect(sendMock).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'CREATE_CONVERSATION',
+        title: '新会话',
         projectIds: ['p-1'],
       })
     );
 
-    // Fixed '新建项目' row exists at the end of the project list
-    const createProjectRow = byTestId(renderer.root, 'nav-create-project-row');
-    expect(createProjectRow).toBeDefined();
+    // No '＋ 新建项目' row under the list; the ＋ on the 项目 header creates one
+    expect(allByTestId(renderer.root, 'nav-create-project-row')).toHaveLength(0);
+    const createProjectBtn = byTestId(renderer.root, 'open-create-project-btn');
 
     await act(async () => {
-      createProjectRow.props.onClick();
+      createProjectBtn.props.onClick();
     });
 
     // Project form opens
     expect(byTestId(renderer.root, 'create-project-form')).toBeDefined();
   });
 
-  it('6. Collapsed nav rail behavior is preserved with project and conversation counts and navigation', async () => {
+  it('5b. ＋ on the 最近 header opens a draft that becomes a project-less conversation on first send', async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
+    });
+
+    const newConvBtn = byTestId(renderer.root, 'nav-new-conversation-btn');
+    await act(async () => {
+      newConvBtn.props.onClick();
+    });
+
+    // A draft opens; nothing is stored yet
+    expect(byTestId(renderer.root, 'draft-conversation')).toBeDefined();
+    expect(sendMock.mock.calls.filter(([m]) => m?.type === 'CREATE_CONVERSATION')).toHaveLength(0);
+
+    await act(async () => {
+      byTestId(renderer.root, 'draft-conversation-composer').props.onChange({ target: { value: '第一问' } });
+    });
+    await act(async () => {
+      byTestId(renderer.root, 'draft-conversation-send-btn').props.onClick();
+    });
+
+    const calls = sendMock.mock.calls.filter(([m]) => m?.type === 'CREATE_CONVERSATION');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![0]).toEqual({ type: 'CREATE_CONVERSATION', title: '新会话', draft: true });
+
+    // The draft's page is open, but no list shows it and it has no title yet.
+    const draftId = mockConversations[0]!.id;
+    expect(byTestId(renderer.root, 'conversation-detail')).toBeDefined();
+    expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-title' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ 'data-testid': `conversation-nav-item-${draftId}` })).toHaveLength(0);
+
+    // The worker promotes it after the first answer; the next refresh lists it with its title.
+    mockConversations = mockConversations.map((c) =>
+      c.id === draftId ? { ...c, draft: undefined, title: '模型起的标题' } : c,
+    );
+    await returnToTab();
+    const arrived = renderer.root.findAllByProps({ 'data-testid': `conversation-nav-item-${draftId}` });
+    expect(arrived.length).toBeGreaterThan(0);
+    // Its arrival plays: the row glows, and both titles wipe open.
+    expect(arrived[0]!.props.className).toContain('fresh-arrival');
+    const title = byTestId(renderer.root, 'conversation-title');
+    expect(title.children).toContain('模型起的标题');
+    expect(title.props.className).toContain('title-reveal');
+  });
+
+  it('6. Collapsed nav leaves only the expand toggle, and the toggle never moves', async () => {
     (window as unknown as { innerWidth: number }).innerWidth = 900;
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
-    // Collapsed rail renders
-    expect(allByTestId(renderer.root, 'nav-rail-collapsed')).toHaveLength(1);
+    const rail = byTestId(renderer.root, 'nav-rail-collapsed');
+    expect(rail.props.style.width).toBe(48);
+    expect(rail.findAllByType('button')).toHaveLength(1);
+    expect(allByTestId(renderer.root, 'nav-projects-section')).toHaveLength(0);
 
-    const railProjectsBtn = byTestId(renderer.root, 'nav-collapsed-projects-btn');
-    expect(railProjectsBtn.findByType('span').children).toContain('2'); // 2 projects
-
-    const railConvsBtn = byTestId(renderer.root, 'nav-collapsed-conversations-btn');
-    expect(railConvsBtn.findByType('span').children).toContain('10'); // 10 total conversations
-
-    // Clicking conversation button in collapsed rail navigates to first conversation
+    const toggle = byTestId(rail, 'toggle-nav-btn');
+    const collapsedToggleClass = toggle.props.className;
     await act(async () => {
-      railConvsBtn.props.onClick();
+      toggle.props.onClick();
     });
+    expect(allByTestId(renderer.root, 'nav-rail-collapsed')).toHaveLength(0);
+    expect(byTestId(renderer.root, 'nav-rail').props.style.width).toBe(248);
+    expect(allByTestId(renderer.root, 'nav-projects-section')).toHaveLength(1);
 
-    expect(window.location.hash).toBe('#/c/c-1');
-    expect(allByTestId(renderer.root, 'conversation-detail')).toHaveLength(1);
+    // One toggle element, pinned to the same corner in both states.
+    const openToggle = byTestId(renderer.root, 'toggle-nav-btn');
+    expect(openToggle.props.className).toBe(collapsedToggleClass);
+    expect(openToggle.props.className).toContain('left-4');
+    expect(openToggle.props.className).toContain('top-[18px]');
+    expect(openToggle.props['aria-label']).toBe('折叠导航栏');
   });
 
   it('7. NavTree hierarchy visual tokens (§3.2): parent text-[13.5px], child text-[12.5px], selected bg-accent-soft text-fg, with no neutral/blue/purple classes', async () => {
     window.location.hash = '#/c/c-1';
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // Parent item tokens
@@ -367,7 +439,7 @@ describe('Phase 1 — Workspace Visual Hierarchy Tokens & Left Navigation', () =
 
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // 1. Semantic left-nav entry exists under Recent section
@@ -440,7 +512,7 @@ describe('Phase 1 — Workspace Visual Hierarchy Tokens & Left Navigation', () =
 
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
 
     // 1. Projects section must NOT have shrink-0, and must be bounded (min-h-0, max-h-*)
@@ -454,10 +526,9 @@ describe('Phase 1 — Workspace Visual Hierarchy Tokens & Left Navigation', () =
     expect(projectNav.props.className).toContain('overflow-y-auto');
     expect(projectNav.props.className).toContain('min-h-0');
 
-    // 3. Project entries, expanded sessions, and create-project row are all housed in projectNav
+    // 3. Project entries and expanded sessions are all housed in projectNav
     expect(projectNav.findByProps({ 'data-testid': 'project-nav-item-p-bulk-1' })).toBeDefined();
     expect(projectNav.findByProps({ 'data-testid': 'project-nav-item-p-bulk-12' })).toBeDefined();
-    expect(projectNav.findByProps({ 'data-testid': 'nav-create-project-row' })).toBeDefined();
 
     // 4. Recent section remains independently scrollable
     const recentNav = renderer.root.findByProps({ 'aria-label': '最近的会话' });

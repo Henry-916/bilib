@@ -128,12 +128,11 @@ export function WorkspaceSearchResults({
     : 0;
 
   return (
-    <div className="max-w-[760px] mx-auto space-y-6" data-testid="workspace-search-panel">
+    <div className="stage-column space-y-6 [--stage-pad:0px]" data-testid="workspace-search-panel">
       {/* Search Header */}
       <div className="flex items-end justify-between gap-4">
         <div>
-          <span className="font-serif text-[10px] tracking-[0.22em] uppercase text-accent-label">Search</span>
-          <h2 className="font-serif font-normal text-[24px] text-fg m-0 mt-2.5">
+          <h2 className="font-serif font-normal text-[24px] text-fg m-0">
             {`搜索「${state.query}」`}
           </h2>
         </div>
@@ -345,7 +344,7 @@ export function WorkspaceSearchResults({
                       title="在视频里打开这一段"
                       className="shrink-0 inline-flex items-center gap-1.5 h-[22px] px-2 rounded-[3px] border border-[rgb(var(--vsub-accent-rgb)/0.22)] bg-[rgb(var(--vsub-accent-rgb)/0.08)] font-mono text-[10.5px] text-accent-text hover:bg-[rgb(var(--vsub-accent-rgb)/0.14)] transition-colors cursor-pointer disabled:opacity-50"
                     >
-                      <span>✦ {range ?? '打开'}</span>
+                      <span>{range ? `✦ ${range}` : '打开'}</span>
                       <ExternalLinkIcon className="h-2.5 w-2.5" />
                     </button>
                   </div>

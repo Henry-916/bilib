@@ -16,8 +16,7 @@ export type EmptyStateAction = EmptyStateActionConfig;
 
 export interface EmptyStateCardProps {
   icon?: React.ReactNode;
-  kicker?: string;
-  title: string;
+  title?: string;
   description?: string;
   primaryAction?: EmptyStateActionConfig;
   secondaryAction?: EmptyStateActionConfig;
@@ -78,7 +77,6 @@ function renderAction(
 
 export function EmptyStateCard({
   icon,
-  kicker,
   title,
   description,
   primaryAction,
@@ -93,14 +91,6 @@ export function EmptyStateCard({
       data-testid={containerTestId}
       className="flex flex-col items-center justify-center p-6 text-center"
     >
-      {kicker && (
-        <div
-          data-testid={`${containerTestId}-kicker`}
-          className="mb-2 font-mono text-[9.5px] uppercase tracking-[0.18em] text-fg-subtle"
-        >
-          {kicker}
-        </div>
-      )}
       {icon && (
         <div
           data-testid={`${containerTestId}-icon`}
@@ -109,16 +99,18 @@ export function EmptyStateCard({
           {icon}
         </div>
       )}
-      <h3
-        data-testid={`${containerTestId}-title`}
-        className="font-serif text-[20px] font-normal leading-[1.55] text-fg"
-      >
-        {title}
-      </h3>
+      {title && (
+        <h3
+          data-testid={`${containerTestId}-title`}
+          className="font-serif text-[20px] font-normal leading-[1.55] text-fg"
+        >
+          {title}
+        </h3>
+      )}
       {description && (
         <p
           data-testid={`${containerTestId}-description`}
-          className="mt-2.5 max-w-sm font-serif text-[14px] leading-[1.8] text-fg-muted"
+          className={`${title ? 'mt-2.5' : ''} max-w-sm font-serif text-[14px] leading-[1.8] text-fg-muted`}
         >
           {description}
         </p>

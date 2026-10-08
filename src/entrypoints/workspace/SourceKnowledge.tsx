@@ -45,14 +45,21 @@ export function ProjectKnowledgeSummaryLine({
   );
 }
 
-/** Readiness badge, detail and the matching recovery action for one Source row. */
+/**
+ * Readiness badge, detail and the matching recovery action for one Source row.
+ * `compact` drops the badge and chunk count for rows that already show the
+ * readiness beside the title, keeping only what adds something: the recovery
+ * action, sharing, and errors.
+ */
 export function SourceKnowledgeStatusView({
+  compact = false,
   sourceId,
   status,
   retryPending,
   retryError,
   onRetry,
 }: {
+  compact?: boolean;
   sourceId: string;
   status: SourceKnowledgeStatus | undefined;
   retryPending: boolean;
@@ -71,6 +78,7 @@ export function SourceKnowledgeStatusView({
   return (
     <div className="mt-1.5 space-y-1" data-testid={`knowledge-status-${sourceId}`}>
       <div className="flex flex-wrap items-center gap-1.5">
+        {!compact && (
         <span
           data-testid={`knowledge-badge-${sourceId}`}
           data-readiness={readiness}
@@ -79,7 +87,8 @@ export function SourceKnowledgeStatusView({
           {readiness === 'indexing' && <RefreshIcon className="h-2.5 w-2.5 animate-spin" />}
           {KNOWLEDGE_READINESS_LABEL[readiness]}
         </span>
-        {readiness === 'ready' && (
+        )}
+        {!compact && readiness === 'ready' && (
           <span className="text-[10px] text-fg-subtle">
             {status.chunksCount} 个片段
           </span>

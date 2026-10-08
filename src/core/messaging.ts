@@ -80,7 +80,7 @@ export type Request =
   | { type: 'GET_CONVERSATIONS'; videoKey?: string }
   | { type: 'GET_CONVERSATION'; conversationId: string }
   | { type: 'GET_CONVERSATION_MESSAGES'; conversationId: string }
-  | { type: 'CREATE_CONVERSATION'; video?: VideoRef; title?: string; projectIds?: string[] }
+  | { type: 'CREATE_CONVERSATION'; video?: VideoRef; title?: string; projectIds?: string[]; draft?: boolean }
   | { type: 'UPDATE_CONVERSATION'; conversationId: string; patch: ConversationUpdatePatch }
   | { type: 'DELETE_CONVERSATION'; conversationId: string }
   | { type: 'GET_TRANSLATION'; videoRef: VideoRef; targetLang?: string; originalFingerprint?: string }
@@ -750,6 +750,12 @@ export interface Conversation {
   updatedAt: number;
   status: 'active' | 'archived' | 'deleted';
   projectIds: string[];
+  /**
+   * A conversation whose first exchange has not succeeded yet. It exists so
+   * the turn can persist against it, but no list shows it; the worker clears
+   * the flag (and names it) once a turn completes.
+   */
+  draft?: boolean;
 }
 
 export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'scope' | 'video' | 'videoKey'>>;

@@ -368,7 +368,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     expect(renderer.root.findAllByProps({ 'data-testid': 'chat-toolbar' }).length).toBe(0);
   });
 
-  it('2. State Matrix: renders no-video EmptyStateCard in main area with "打开工作区" and "支持的站点"', async () => {
+  it('2. State Matrix: renders no-video EmptyStateCard in main area with only "打开工作区"', async () => {
     currentVideo = null;
     conversationsList = [];
     let renderer!: ReactTestRenderer;
@@ -392,16 +392,9 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     });
     expect(chrome.tabs.query).toHaveBeenCalled();
 
-    // Secondary Action: "支持的站点"
-    const sitesBtn = emptyCard.findByProps({ 'data-testid': 'empty-state-supported-sites' });
-    expect(sitesBtn).toBeDefined();
-    expect(getNodeText(sitesBtn)).toContain('支持的站点');
-    await act(async () => {
-      sitesBtn.props.onClick();
-    });
-    expect(chrome.tabs.create).toHaveBeenCalledWith({
-      url: 'chrome-extension://mock-id/options.html#sites',
-    });
+    // No secondary "支持的站点" action
+    expect(emptyCard.findAllByProps({ 'data-testid': 'empty-state-supported-sites' })).toHaveLength(0);
+    expect(emptyCard.findAllByProps({ 'data-testid': 'empty-state-no-video-secondary-action' })).toHaveLength(0);
   });
 
   it('3. State Matrix: renders unfetched video EmptyStateCard with "抓取字幕"', async () => {
@@ -630,7 +623,7 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     // Alert Bar is visible with warning text and inline "抓取字幕" button
     const alertBar = renderer.root.findByProps({ role: 'alert' });
     expect(alertBar).toBeDefined();
-    expect(getNodeText(alertBar)).toContain('当前视频暂无字幕，对话将基于无字幕模式降级运行。');
+    expect(getNodeText(alertBar)).toContain('这个视频还没有字幕');
     expect(getNodeText(alertBar)).toContain('抓取字幕');
 
     // Textarea input is present and functional (NOT disabled)
@@ -959,8 +952,8 @@ describe('Sidepanel IA Phase 1 Architecture & UI Regressions', () => {
     expect(emptyCards).toHaveLength(1);
 
     // No duplicate plain border boxes with identical duplicate titles
-    const allTitles = renderer.root.findAllByProps({ children: '这一页还没有视频。' });
-    expect(allTitles).toHaveLength(1);
+    const descriptions = renderer.root.findAllByProps({ 'data-testid': 'empty-state-no-video-title' });
+    expect(descriptions).toHaveLength(1);
   });
 
   it('22. ConversationDrawer export lifecycle: switching conversations cannot export a stale/previous conversation', async () => {

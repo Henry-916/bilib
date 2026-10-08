@@ -413,12 +413,10 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
     expect(followSwitch).toBeDefined();
     expect(followSwitch.props.checked).toBe(true);
 
-    // 6. Bottom band contains language label on left and export affordance on right
+    // 6. Bottom band holds only the export affordance — no decorative language label
     const bottomBand = pane.findByProps({ 'data-testid': 'transcript-bottom-band' });
     expect(bottomBand).toBeDefined();
-    const bottomLabel = bottomBand.findByProps({ 'data-testid': 'transcript-bottom-label' });
-    expect(bottomLabel).toBeDefined();
-    expect(getNodeText(bottomLabel).trim()).toBe('SOURCE · 中文');
+    expect(bottomBand.findAllByProps({ 'data-testid': 'transcript-bottom-label' })).toHaveLength(0);
 
     const exportBtn = bottomBand
       .findAllByType('button')
@@ -630,7 +628,7 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
     expect(pane.findByProps({ 'data-testid': 'transcript-view-bilingual' }).props['aria-selected']).toBe(true);
   });
 
-  it('Group 5: presentation detail — search prefix ✦, 52px mono timestamp, active cue ✦ marker with bg-cue', async () => {
+  it('Group 5: presentation detail — no search prefix ✦, 52px mono timestamp, active cue ✦ marker with bg-cue', async () => {
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<App />);
@@ -640,10 +638,10 @@ describe('App TranscriptPane Project integration and knowledge index semantics',
     await switchToTranscriptTab(renderer);
     const pane = getTranscriptPane(renderer);
 
-    // 1. Search box prefix ✦
+    // 1. Search box has no decorative ✦ prefix
     const searchInput = pane.findByProps({ placeholder: '在字幕中搜索关键词…' });
     expect(searchInput).toBeDefined();
-    expect(getNodeText(searchInput.parent)).toContain('✦');
+    expect(getNodeText(searchInput.parent)).not.toContain('✦');
 
     // 2. Cue rows timestamp styling
     const cueButtons = pane.findAll((node) => node.props['data-cue-idx'] !== undefined);

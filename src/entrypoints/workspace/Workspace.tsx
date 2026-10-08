@@ -1,17 +1,24 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useJustPromoted } from '@/ui/motion';
+import { COLLAPSED_WIDTH, CollapsiblePane } from './CollapsiblePane';
+
+/** Open widths of the left nav and the right rail. */
+const NAV_WIDTH = 248;
+const RAIL_WIDTH = 360;
+import { DraftConversation } from './DraftConversation';
+import { BrandMark } from '@/ui/components/BrandMark';
 import type { Source } from '@/core/domain';
 import { send, type Conversation } from '@/core/messaging';
 import { downloadFile, exportConversationMarkdown } from '@/core/export';
 import { useChat, type ChatEntry } from '@/entrypoints/sidepanel/useChat';
 import { useConversations } from '@/entrypoints/sidepanel/useConversations';
 import { useProjects, type Project } from '@/entrypoints/sidepanel/useProjects';
-import { DownloadIcon, EditIcon, TrashIcon, XIcon } from '@/entrypoints/sidepanel/icons';
-import { useHashRoute, type Route } from '@/ui/useHashRoute';
+import { DownloadIcon, XIcon } from '@/entrypoints/sidepanel/icons';
+import { parseHash, useHashRoute, type Route } from '@/ui/useHashRoute';
 import { useTheme } from '@/ui/useTheme';
 import { ContextPill } from '@/ui/components';
 import { NavTree } from './NavTree';
 import { ProjectMenu } from './ProjectMenu';
-import { ConfirmAction } from './ConfirmAction';
 import { ProjectKnowledgeSummaryLine } from './SourceKnowledge';
 import { useWorkspaceSearch } from './useWorkspaceSearch';
 import { WorkspaceSearchResults, type SourceContextChooser } from './WorkspaceSearchResults';
@@ -31,11 +38,11 @@ import {
   ClockIcon,
   ExternalLinkIcon,
   FolderIcon,
-  LayersIcon,
-  MessageSquareIcon,
   PlusIcon,
   RefreshIcon,
   VideoIcon,
+  PanelLeftIcon,
+  PanelRightIcon,
 } from './icons';
 import type { MessageReference } from '@/core/references';
 
@@ -63,16 +70,6 @@ export type NavSelection =
 import { formatDate } from './formatDate';
 export { formatDate };
 
-export function formatConversationDate(ts?: number | null): string {
-  if (!ts) return '';
-  const d = new Date(ts);
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  const hh = String(d.getHours()).padStart(2, '0');
-  const min = String(d.getMinutes()).padStart(2, '0');
-  return `${mm}-${dd} ${hh}:${min}`;
-}
-
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -84,7 +81,15 @@ function assertOkReply(reply: unknown, fallback: string): void {
   throw new Error(typeof error === 'string' && error ? error : fallback);
 }
 
-export function Workspace() {
+export interface WorkspaceProps {
+  /**
+   * Whether the right rail starts folded. It does by default — the sources list
+   * is there when wanted, not in the way; reading a source opens it regardless.
+   */
+  initialRightRailCollapsed?: boolean;
+}
+
+export function Workspace({ initialRightRailCollapsed = true }: WorkspaceProps = {}) {
   useTheme();
   // Pure no-current-video context
   const projects = useProjects(null);
@@ -117,7 +122,6 @@ export function Workspace() {
 
   // Creating project conversation state
   const [isCreatingConv, setIsCreatingConv] = useState(false);
-  const [createConvError, setCreateConvError] = useState<string | null>(null);
 
   const selectedProject =
     navSelection?.type === 'project'
@@ -128,7 +132,7 @@ export function Workspace() {
 
   const selectedConversation =
     navSelection?.type === 'conversation'
-      ? conversations.conversations.find((c) => c.id === navSelection.id) ?? null
+      ? conversations.allConversations.find((c) => c.id === navSelection.id) ?? null
       : null;
 
   // User-focused project override for right rail sources and project management
@@ -187,6 +191,8 @@ export function Workspace() {
   }, [route.type, readingConversationId, conversations.conversations, effectiveProjectId, projectConversations]);
 
   const activeChatConversation = selectedConversation ?? readingConversation;
+  // The open draft just got its first answer and a name: reveal the title.
+  const conversationJustPromoted = useJustPromoted(selectedConversation);
 
   // Single unconditional useChat instance owned by Workspace
   const chat = useChat(activeChatConversation?.id ?? null, null);
@@ -372,8 +378,20 @@ export function Workspace() {
   const [userNavOverride, setUserNavOverride] = useState<'expanded' | 'collapsed' | null>(null);
   const isNavCollapsed = userNavOverride === 'expanded' ? false : (userNavOverride === 'collapsed' ? true : viewportWidth < 1024);
 
-  // Right Rail collapse state: manual only, in-memory (no auto-collapse, no storage persistence)
-  const [isRightRailCollapsed, setIsRightRailCollapsed] = useState<boolean>(false);
+  // Right Rail collapse state: in-memory, no storage persistence. Its default
+  // follows the page: a project opens it to show its videos, a source to show
+  // its transcript; a conversation keeps it folded (see WorkspaceProps). A
+  // manual toggle holds until you move to another kind of page.
+  const railCollapsedByDefault = (type: Route['type']) =>
+    type === 'project' || type === 'source' ? false : initialRightRailCollapsed;
+  const [isRightRailCollapsed, setIsRightRailCollapsed] = useState<boolean>(() =>
+    railCollapsedByDefault(
+      parseHash(typeof window !== 'undefined' && window.location ? window.location.hash : '').type,
+    ),
+  );
+  useEffect(() => {
+    setIsRightRailCollapsed(railCollapsedByDefault(route.type));
+  }, [route.type === 'source' ? `source:${route.projectId}/${route.sourceId}` : route.type]);
 
   const handleToggleRightRail = useCallback((collapse: boolean) => {
     setIsRightRailCollapsed(collapse);
@@ -387,9 +405,6 @@ export function Workspace() {
       [projectId]: !(prev[projectId] ?? true),
     }));
   }, []);
-
-  // Root list renders all conversations (全部会话)
-  const rootConversations = conversations.conversations;
 
   const projectIdsSet = useMemo(
     () => new Set(projects.projects.map((p) => p.id)),
@@ -450,11 +465,11 @@ export function Workspace() {
     setIsCreatingOverviewConv(true);
     setOverviewComposerError(null);
     try {
-      const title = text.slice(0, 30);
       const created = await send({
         type: 'CREATE_CONVERSATION',
-        title,
+        title: '新会话',
         projectIds: [selectedProject.id],
+        draft: true,
       });
       if (!created || !created.id) {
         throw new Error('创建会话失败，未返回有效会话记录。');
@@ -488,19 +503,6 @@ export function Workspace() {
     }
   }, [activeChatConversation?.id, chat.ready, chat.send]);
 
-  const overviewTotalSources = currentSources.length;
-  const overviewIndexedSources = knowledge.state?.summary
-    ? knowledge.state.summary.ready
-    : currentSources.filter((s) => knowledge.state?.byId[s.id]?.readiness === 'ready').length;
-  const overviewPendingSources = currentSources.filter((s) => {
-    const readiness = knowledge.state?.byId[s.id]?.readiness;
-    return readiness !== 'ready';
-  });
-  const overviewPendingCount = knowledge.state?.summary
-    ? knowledge.state.summary.indexing + knowledge.state.summary.pending + knowledge.state.summary.failed
-    : overviewPendingSources.length;
-  const firstPendingSource = overviewPendingSources[0] ?? null;
-
   const failedSources = useMemo(() => {
     return currentSources.filter((s) => {
       const status = knowledge.state?.byId?.[s.id];
@@ -511,60 +513,46 @@ export function Workspace() {
   // Project editing state (inline form in overview header triggered via ProjectMenu)
   const [isEditingProject, setIsEditingProject] = useState(false);
   const [editProjectName, setEditProjectName] = useState('');
-  const [editProjectDesc, setEditProjectDesc] = useState('');
   const [editProjectPending, setEditProjectPending] = useState(false);
 
   useEffect(() => {
     setIsEditingProject(false);
     setEditProjectName('');
-    setEditProjectDesc('');
   }, [selectedProject?.id]);
 
-  // Conversation title rename state
-  const [renamingConversation, setRenamingConversation] = useState(false);
-  const [conversationTitleDraft, setConversationTitleDraft] = useState('');
-  const [savingConversationTitle, setSavingConversationTitle] = useState(false);
+  // Create single project-scoped durable conversation via atomic CREATE_CONVERSATION
+  /**
+   * "新会话" opens a draft: nothing is stored until the first message is sent,
+   * and the worker then names the conversation from that exchange. The draft
+   * belongs to the route it was opened on, so any navigation drops it.
+   */
+  const [draftConversation, setDraftConversation] = useState<{
+    project: Project | null;
+    route: Route;
+  } | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const activeDraft = draftConversation && draftConversation.route === route ? draftConversation : null;
 
-  useEffect(() => {
-    setRenamingConversation(false);
-    setConversationTitleDraft('');
-  }, [activeChatConversation?.id]);
-
-  const submitConversationRename = async () => {
-    const targetConv = activeChatConversation;
-    if (!targetConv || savingConversationTitle) return;
-    setSavingConversationTitle(true);
-    const ok = await handleRenameConversation(targetConv.id, conversationTitleDraft);
-    setSavingConversationTitle(false);
-    if (ok) setRenamingConversation(false);
+  const handleCreateProjectConversation = (project: Project | null) => {
+    closeSearch();
+    setProjectFormOpen(false);
+    setDraftError(null);
+    const to: Route = project ? { type: 'project', id: project.id } : { type: 'home' };
+    navigate(to);
+    setDraftConversation({ project, route: to });
   };
 
-  const scopedProjectNames = useMemo(() => {
-    const targetConv = activeChatConversation;
-    if (targetConv?.projectIds && targetConv.projectIds.length > 0) {
-      return targetConv.projectIds
-        .map((pid) => projects.projects.find((p) => p.id === pid)?.name ?? (projects.projects.length ? null : pid))
-        .filter((name): name is string => Boolean(name));
-    }
-    if (route.type === 'source' && selectedProject) {
-      return [selectedProject.name];
-    }
-    return [];
-  }, [activeChatConversation, projects.projects, route.type, selectedProject]);
-
-  // Create single project-scoped durable conversation via atomic CREATE_CONVERSATION
-  const handleCreateProjectConversation = async (project: Project) => {
-    if (isCreatingConv) return;
+  const sendDraftConversation = async (text: string) => {
+    if (!activeDraft || isCreatingConv) return;
     setIsCreatingConv(true);
-    setCreateConvError(null);
+    setDraftError(null);
     try {
-      const title = `${project.name} 会话`;
-      // Atomic request: video is deliberately omitted (no-video), projectIds is provided upfront
-      const created = await send({
-        type: 'CREATE_CONVERSATION',
-        title,
-        projectIds: [project.id],
-      });
+      const project = activeDraft.project;
+      const created = await send(
+        project
+          ? { type: 'CREATE_CONVERSATION', title: '新会话', projectIds: [project.id], draft: true }
+          : { type: 'CREATE_CONVERSATION', title: '新会话', draft: true },
+      );
       if (!created || !created.id) {
         throw new Error('创建会话失败，未返回有效会话记录。');
       }
@@ -572,19 +560,18 @@ export function Workspace() {
       try {
         refreshedList = await conversations.refresh();
       } catch {
-        // Swallowed or caught refresh error
+        // Checked just below.
       }
-      // Use the authoritative refresh result rather than waiting for React to
-      // commit its state update before confirming the durable record exists.
-      const isPopulated = Array.isArray(refreshedList) && refreshedList.some((c) => c.id === created.id);
-      if (!isPopulated) {
-        setCreateConvError('会话已创建，但在刷新会话列表时未获取到该会话，请手动刷新列表重试。');
+      if (!Array.isArray(refreshedList) || !refreshedList.some((c) => c.id === created.id)) {
+        setDraftError('会话已创建，但在刷新会话列表时未获取到该会话，请手动刷新列表重试。');
         return;
       }
+      pendingInitialMessageRef.current = { conversationId: created.id, text };
+      setDraftConversation(null);
       conversations.select(created.id);
-      navigate({ type: 'conversation', id: created.id });
+      navigate({ type: 'conversation', id: created.id }, { replace: true });
     } catch (err) {
-      setCreateConvError(err instanceof Error ? err.message : String(err));
+      setDraftError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsCreatingConv(false);
     }
@@ -611,11 +598,12 @@ export function Workspace() {
       route.type === 'conversation' &&
       !conversations.loading &&
       conversations.hasLoadedConversations &&
-      !conversations.conversations.some((c) => c.id === route.id)
+      // Drafts count: their page stays open while the first answer is pending or failed.
+      !conversations.allConversations.some((c) => c.id === route.id)
     ) {
       navigate({ type: 'home' }, { replace: true });
     }
-  }, [route, conversations.loading, conversations.hasLoadedConversations, conversations.conversations, navigate]);
+  }, [route, conversations.loading, conversations.hasLoadedConversations, conversations.allConversations, navigate]);
 
   useEffect(() => {
     if (
@@ -640,8 +628,22 @@ export function Workspace() {
     }
   }, [route, loadingSources, sourcesState, sourcesError, currentSources, navigate]);
 
-  const [projectFormOpen, setProjectFormOpen] = useState(false);
+  // The full-page "new project" view belongs to the route it was opened on:
+  // clicking anything in the nav (or going back) navigates, which closes it.
+  const [projectFormRoute, setProjectFormRoute] = useState<Route | null>(null);
+  const projectFormOpen = projectFormRoute !== null && projectFormRoute === route;
+  const setProjectFormOpen = useCallback((open: boolean) => {
+    setProjectFormRoute(open ? routeRef.current : null);
+  }, []);
   const [projectFormError, setProjectFormError] = useState<string | null>(null);
+  // The project just created from the new-project page: its name rises into
+  // its page instead of the page simply swapping.
+  const [justCreatedProjectId, setJustCreatedProjectId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!justCreatedProjectId) return;
+    const timer = setTimeout(() => setJustCreatedProjectId(null), 1200);
+    return () => clearTimeout(timer);
+  }, [justCreatedProjectId]);
   const [isCreatingProject, setIsCreatingProject] = useState(false);
   const [projectActionError, setProjectActionError] = useState<string | null>(null);
   const [conversationActionError, setConversationActionError] = useState<string | null>(null);
@@ -649,10 +651,9 @@ export function Workspace() {
   useEffect(() => {
     setProjectActionError(null);
     setConversationActionError(null);
-    setCreateConvError(null);
   }, [navSelection?.type, navSelection?.type === 'source' ? navSelection.sourceId : (navSelection ? navSelection.id : null)]);
 
-  const handleCreateProject = async (name: string, description: string): Promise<boolean> => {
+  const handleCreateProject = async (name: string): Promise<boolean> => {
     if (isCreatingProject) return false;
     const trimmedName = name.trim();
     if (!trimmedName) {
@@ -665,13 +666,13 @@ export function Workspace() {
       const created = await send({
         type: 'CREATE_PROJECT',
         name: trimmedName,
-        description: description.trim() || undefined,
       });
       if (!created?.id) throw new Error('创建项目失败，未返回有效项目记录。');
       await projects.refresh();
       if (!isMountedRef.current) return true;
       setProjectFormOpen(false);
       closeSearch();
+      setJustCreatedProjectId(created.id);
       navigate({ type: 'project', id: created.id });
       return true;
     } catch (err) {
@@ -682,11 +683,7 @@ export function Workspace() {
     }
   };
 
-  const handleUpdateProject = async (
-    projectId: string,
-    name: string,
-    description: string,
-  ): Promise<boolean> => {
+  const handleUpdateProject = async (projectId: string, name: string): Promise<boolean> => {
     const trimmedName = name.trim();
     if (!trimmedName) {
       setProjectActionError('项目名称不能为空');
@@ -698,7 +695,6 @@ export function Workspace() {
         type: 'UPDATE_PROJECT',
         projectId,
         name: trimmedName,
-        description: description.trim(),
       });
       if (!updated) throw new Error('项目不存在或已被删除');
       await projects.refresh();
@@ -978,15 +974,65 @@ export function Workspace() {
 
   const searchActive = workspaceSearch.state.status !== 'idle';
 
+  // No ⟳ buttons: whatever changed elsewhere (the side panel adding a video,
+  // creating a project, a conversation named) is picked up when the reader
+  // comes back to this tab.
+  const refreshOnReturnRef = useRef<() => void>(() => {});
+  refreshOnReturnRef.current = () => {
+    void projects.refresh();
+    void conversations.refresh();
+    if (effectiveProjectId) {
+      void loadProjectSources(effectiveProjectId);
+      void knowledge.refresh();
+      void importJob.refresh();
+    }
+  };
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
+    let last = 0;
+    const onReturn = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - last < 1000) return; // focus and visibilitychange often fire together
+      last = now;
+      refreshOnReturnRef.current();
+    };
+    window.addEventListener?.('focus', onReturn);
+    document.addEventListener?.('visibilitychange', onReturn);
+    return () => {
+      window.removeEventListener?.('focus', onReturn);
+      document.removeEventListener?.('visibilitychange', onReturn);
+    };
+  }, []);
+
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-panel text-fg antialiased">
+    <div
+      className="flex h-screen w-screen overflow-hidden bg-panel text-fg antialiased"
+      // The middle column centres on the window by offsetting this width (see .stage-column).
+      style={{ ['--nav-w' as string]: `${isNavCollapsed ? COLLAPSED_WIDTH : NAV_WIDTH}px` } as CSSProperties}
+    >
       {/* Left Navigation Sidebar */}
+      <CollapsiblePane
+        side="left"
+        collapsed={isNavCollapsed}
+        expandedWidth={NAV_WIDTH}
+        onToggle={() => {
+          setUserNavOverride(isNavCollapsed ? 'expanded' : 'collapsed');
+        }}
+        icon={<PanelLeftIcon className="h-[18px] w-[18px]" />}
+        expandLabel="展开导航栏"
+        collapseLabel="折叠导航栏"
+        toggleTestId="toggle-nav-btn"
+        testId="nav-rail"
+        collapsedTestId="nav-rail-collapsed"
+      >
       <NavTree
-        isCollapsed={isNavCollapsed}
         projects={projects.projects}
         loadingProjects={projects.loading}
         conversations={conversations.conversations}
         loadingConversations={conversations.loading}
+        projectsReady={projects.hasLoadedProjects}
+        conversationsReady={conversations.hasLoadedConversations}
         selectedProjectId={
           navSelection?.type === 'project'
             ? navSelection.id
@@ -998,26 +1044,9 @@ export function Workspace() {
           route.type === 'conversation' ? route.id : null
         }
         expandedProjects={expandedProjects}
-        projectFormOpen={projectFormOpen}
-        projectFormElement={
-          <ProjectForm
-            testId="create-project-form"
-            submitLabel="创建项目"
-            pending={isCreatingProject}
-            error={projectFormError}
-            onSubmit={handleCreateProject}
-            onCancel={() => {
-              setProjectFormOpen(false);
-              setProjectFormError(null);
-            }}
-          />
-        }
         onNavigateHome={() => {
           closeSearch();
           navigate({ type: 'home' });
-        }}
-        onToggleCollapse={() => {
-          setUserNavOverride(isNavCollapsed ? 'expanded' : 'collapsed');
         }}
         onSelectProject={(projectId) => {
           closeSearch();
@@ -1032,36 +1061,19 @@ export function Workspace() {
           toggleProjectExpand(projectId);
         }}
         onNewConversationForProject={(project) => {
-          void handleCreateProjectConversation(project);
+          handleCreateProjectConversation(project);
+        }}
+        onNewConversation={() => {
+          handleCreateProjectConversation(null);
         }}
         onOpenCreateProject={() => {
           setProjectFormError(null);
           setProjectFormOpen(true);
         }}
-        onRefreshProjects={() => {
-          void projects.refresh();
-        }}
-        onRefreshConversations={() => {
-          void conversations.refresh();
-        }}
-        onExpandToProjects={() => {
-          if (projects.projects[0]) {
-            closeSearch();
-            navigate({ type: 'project', id: projects.projects[0].id });
-          } else {
-            setUserNavOverride('expanded');
-          }
-        }}
-        onExpandToConversations={() => {
-          if (rootConversations[0]) {
-            closeSearch();
-            conversations.select(rootConversations[0].id);
-            navigate({ type: 'conversation', id: rootConversations[0].id });
-          } else {
-            setUserNavOverride('expanded');
-          }
-        }}
+        onRenameConversation={handleRenameConversation}
+        onDeleteConversation={handleDeleteConversation}
       />
+      </CollapsiblePane>
 
       {/* Middle Main Workspace (Center) */}
       <main
@@ -1075,6 +1087,7 @@ export function Workspace() {
             data-testid="workspace-search-form"
             onSubmit={(e) => {
               e.preventDefault();
+              if (!searchDraft.trim()) return;
               searchNavTokenRef.current += 1;
               setSearchNotice(null);
               setSourceChooser(null);
@@ -1087,9 +1100,6 @@ export function Workspace() {
                 : 'border-input'
             }`}
           >
-            <span className="font-mono text-[11px] text-accent-label" aria-hidden="true">
-              ✦
-            </span>
             <label htmlFor="workspace-search-input" className="sr-only">
               搜索工作区
             </label>
@@ -1119,22 +1129,28 @@ export function Workspace() {
                 <XIcon className="h-3 w-3" />
               </button>
             )}
-            <button
-              type="submit"
-              data-testid="workspace-search-submit"
-              disabled={!searchDraft.trim()}
-              className="shrink-0 rounded border border-[rgb(var(--vsub-accent-rgb)/0.16)] bg-transparent px-1.5 py-0.5 font-mono text-[9.5px] text-fg-faint transition hover:border-[rgb(var(--vsub-accent-rgb)/0.3)] hover:text-fg-muted disabled:opacity-40 cursor-pointer"
-            >
-              Enter
-            </button>
           </form>
-          <span className="font-mono text-[9.5px] tracking-[0.1em] text-fg-faint">
-            {`${projects.projects.length} VOLUMES · ${conversations.conversations.length} CONVERSATIONS`}
-          </span>
         </div>
 
         <div className="flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden">
-          {searchActive ? (
+          {projectFormOpen ? (
+            <NewProjectPage
+              pending={isCreatingProject}
+              error={projectFormError}
+              onSubmit={handleCreateProject}
+              onCancel={() => {
+                setProjectFormOpen(false);
+                setProjectFormError(null);
+              }}
+            />
+          ) : activeDraft ? (
+            <DraftConversation
+              project={activeDraft.project}
+              pending={isCreatingConv}
+              error={draftError}
+              onSend={(text) => void sendDraftConversation(text)}
+            />
+          ) : searchActive ? (
             <WorkspaceSearchResults
               state={workspaceSearch.state}
               busy={searchNavBusy}
@@ -1173,74 +1189,18 @@ export function Workspace() {
               {activeChatConversation ? (
                 <>
                   <div className="px-10 pt-8 shrink-0">
-                    <div className="max-w-[760px] mx-auto">
+                    <div className="stage-column">
                       <div className="flex items-end justify-between gap-4">
                         <div className="min-w-0">
-                          <span className="font-mono text-[9.5px] tracking-[0.12em] text-fg-subtle">
-                            CONVERSATION · {formatConversationDate(activeChatConversation.createdAt)}
-                          </span>
-                          {renamingConversation ? (
-                            <form
-                              data-testid="rename-conversation-form"
-                              className="mt-2 flex items-center gap-2"
-                              onSubmit={(e) => {
-                                e.preventDefault();
-                                void submitConversationRename();
-                              }}
-                            >
-                              <input
-                                type="text"
-                                id="rename-conversation-input"
-                                name="conversation-title"
-                                data-testid="rename-conversation-input"
-                                value={conversationTitleDraft}
-                                disabled={savingConversationTitle}
-                                onChange={(e) => setConversationTitleDraft(e.target.value)}
-                                className="min-w-0 flex-1 rounded border border-[rgb(var(--vsub-accent-rgb)/0.3)] bg-surface px-2.5 py-1 font-serif text-[18px] text-fg outline-none focus:border-accent"
-                                autoFocus
-                              />
-                              <button
-                                type="submit"
-                                data-testid="rename-conversation-submit"
-                                disabled={savingConversationTitle || !conversationTitleDraft.trim()}
-                                className="rounded bg-accent px-3 py-1 text-xs font-medium text-accent-fg hover:bg-accent-hover transition-colors disabled:opacity-50 cursor-pointer border-0"
-                              >
-                                保存
-                              </button>
-                              <button
-                                type="button"
-                                disabled={savingConversationTitle}
-                                onClick={() => setRenamingConversation(false)}
-                                className="rounded px-2 py-1 text-xs text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0"
-                              >
-                                取消
-                              </button>
-                            </form>
-                          ) : (
-                            <h2
+                          <h2
                               data-testid="conversation-title"
-                              className="mt-2 font-serif text-[22px] font-normal leading-[1.35] text-fg truncate"
+                              className="font-serif text-[22px] font-normal leading-[1.35] text-fg truncate"
                             >
                               {activeChatConversation.title || '未命名会话'}
                             </h2>
-                          )}
                         </div>
 
                         <div className="flex shrink-0 items-center gap-0.5">
-                          {!renamingConversation && (
-                            <button
-                              type="button"
-                              data-testid="rename-conversation-btn"
-                              onClick={() => {
-                                setConversationTitleDraft(activeChatConversation.title || '');
-                                setRenamingConversation(true);
-                              }}
-                              className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
-                            >
-                              <EditIcon className="h-3.5 w-3.5" />
-                              <span>重命名</span>
-                            </button>
-                          )}
                           <button
                             type="button"
                             data-testid="export-conversation-btn"
@@ -1250,42 +1210,9 @@ export function Workspace() {
                             <DownloadIcon className="h-3.5 w-3.5" />
                             <span>导出 Markdown</span>
                           </button>
-                          <ConfirmAction
-                            testId="delete-conversation-btn"
-                            label="删除"
-                            icon={<TrashIcon className="h-3.5 w-3.5" />}
-                            message="连同全部消息删除？"
-                            confirmLabel="确认删除"
-                            onConfirm={() => handleDeleteConversation(activeChatConversation.id)}
-                            className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgb(var(--vsub-danger-rgb)/0.08)] hover:text-danger transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
-                          />
                         </div>
                       </div>
 
-                      {/* Readonly Knowledge Scope Bar */}
-                      <div
-                        className="font-sans flex items-center flex-wrap gap-2 mt-3 text-xs text-fg-subtle"
-                        data-testid="conversation-context-pills"
-                      >
-                        {scopedProjectNames.length > 0 ? (
-                          <>
-                            <span
-                              data-testid="context-pill"
-                              title={scopedProjectNames[0]}
-                              className="inline-flex items-center gap-1 h-[23px] bg-accent-soft rounded px-2"
-                            >
-                              <span className="font-sans text-xs text-accent-text">✦ {scopedProjectNames[0]}</span>
-                            </span>
-                            <span>
-                              检索这一卷的全部{' '}
-                              <span className="font-mono text-fg-body">{currentSources.length}</span> 个来源，其中{' '}
-                              <span className="font-mono text-ok">{knowledge.state?.summary?.ready ?? 0}</span> 个可检索
-                            </span>
-                          </>
-                        ) : (
-                          <span>这段对话没有归入项目，只能查看。回到视频页的侧边栏可以继续聊。</span>
-                        )}
-                      </div>
                     </div>
                   </div>
 
@@ -1300,17 +1227,13 @@ export function Workspace() {
                   </div>
                 </>
               ) : (
-                <div className="flex flex-1 flex-col items-center justify-center p-6 text-center space-y-3">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-accent-soft text-accent">
-                    <MessageSquareIcon className="h-6 w-6" />
-                  </div>
-                  <p className="text-xs text-fg-muted font-sans">该项目暂无关联会话，可在此新建会话进行提问</p>
+                <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
                   {selectedProject && (
                     <button
                       type="button"
                       data-testid="reading-start-chat-btn"
                       disabled={isCreatingConv}
-                      onClick={() => void handleCreateProjectConversation(selectedProject)}
+                      onClick={() => handleCreateProjectConversation(selectedProject)}
                       className="inline-flex items-center gap-1.5 h-[34px] px-4 rounded border border-[rgb(var(--vsub-accent-rgb)/0.22)] bg-accent-soft text-fg-strong text-[13px] hover:text-fg hover:border-[rgb(var(--vsub-accent-rgb)/0.34)] transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <PlusIcon className="h-3.5 w-3.5" />
@@ -1327,7 +1250,7 @@ export function Workspace() {
               data-testid="project-detail"
             >
               <div
-                className="max-w-[760px] w-full mx-auto flex flex-col flex-1 min-h-0 overflow-hidden"
+                className="stage-column flex flex-col flex-1 min-h-0 overflow-hidden"
                 data-testid="project-overview-root"
               >
                 <div className="sr-only" aria-hidden="true">
@@ -1339,45 +1262,23 @@ export function Workspace() {
                 {/* Header with Project Title, Description, and Actions */}
                 <div className="flex items-end justify-between gap-6">
                   <div className="min-w-0">
-                    <span className="font-serif text-[10px] tracking-[0.22em] uppercase text-accent-label">
-                      Volume Nº {(() => {
-                        const idx = projects.projects.findIndex((p) => p.id === selectedProject.id);
-                        return idx >= 0 ? String(idx + 1).padStart(2, '0') : '01';
-                      })()}
-                    </span>
                     <h2
                       data-testid="project-title"
-                      className="mt-3 font-serif text-[28px] font-normal leading-[1.3] text-fg truncate"
+                      className={`font-serif text-[28px] font-normal leading-[1.3] text-fg truncate${
+                        selectedProject.id === justCreatedProjectId ? ' title-rise' : ''
+                      }`}
                     >
                       {selectedProject.name}
                     </h2>
-                    <p
-                      data-testid="project-description"
-                      className="mt-2 font-sans text-[13.5px] leading-[1.7] text-fg-muted"
-                    >
-                      {selectedProject.description || '暂无项目描述'}
-                    </p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="create-project-conversation-btn"
-                      disabled={isCreatingConv}
-                      onClick={() => void handleCreateProjectConversation(selectedProject)}
-                      className="inline-flex items-center gap-1.5 h-[34px] px-4 rounded border border-[rgb(var(--vsub-accent-rgb)/0.22)] bg-accent-soft text-fg-strong text-[13px] hover:text-fg hover:border-[rgb(var(--vsub-accent-rgb)/0.34)] transition-colors cursor-pointer disabled:opacity-50"
-                    >
-                      <PlusIcon className="h-3.5 w-3.5" />
-                      <span>{isCreatingConv ? '创建中…' : '新会话'}</span>
-                    </button>
+                  <div
+                    className={`flex shrink-0 items-center gap-1.5${
+                      selectedProject.id === justCreatedProjectId ? ' fade-rise' : ''
+                    }`}
+                  >
                     <ProjectMenu
                       onRename={() => {
                         setEditProjectName(selectedProject.name);
-                        setEditProjectDesc(selectedProject.description || '');
-                        setIsEditingProject(true);
-                      }}
-                      onEditDescription={() => {
-                        setEditProjectName(selectedProject.name);
-                        setEditProjectDesc(selectedProject.description || '');
                         setIsEditingProject(true);
                       }}
                       onDelete={() => handleDeleteProject(selectedProject.id)}
@@ -1396,11 +1297,7 @@ export function Workspace() {
                       if (!trimmed || editProjectPending) return;
                       setEditProjectPending(true);
                       try {
-                        const res = await handleUpdateProject(
-                          selectedProject.id,
-                          trimmed,
-                          editProjectDesc.trim(),
-                        );
+                        const res = await handleUpdateProject(selectedProject.id, trimmed);
                         if (res !== false) {
                           setIsEditingProject(false);
                         }
@@ -1419,18 +1316,6 @@ export function Workspace() {
                       value={editProjectName}
                       disabled={editProjectPending}
                       onChange={(e) => setEditProjectName(e.target.value)}
-                      className="w-full rounded-md border border-[rgb(var(--vsub-accent-rgb)/0.2)] bg-surface px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-subtle outline-none focus:border-accent focus:ring-1 focus:ring-accent"
-                    />
-                    <input
-                      type="text"
-                      id="edit-project-form-description"
-                      name="edit-project-form-description"
-                      aria-label="项目描述（选填）"
-                      data-testid="edit-project-form-description"
-                      placeholder="项目描述（选填）"
-                      value={editProjectDesc}
-                      disabled={editProjectPending}
-                      onChange={(e) => setEditProjectDesc(e.target.value)}
                       className="w-full rounded-md border border-[rgb(var(--vsub-accent-rgb)/0.2)] bg-surface px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-subtle outline-none focus:border-accent focus:ring-1 focus:ring-accent"
                     />
                     <div className="flex items-center justify-end gap-2 pt-1">
@@ -1464,26 +1349,6 @@ export function Workspace() {
                     <span>{projectActionError}</span>
                   </div>
                 )}
-                {createConvError && (
-                  <p role="alert" className="mt-2 text-xs text-danger">
-                    {createConvError}
-                  </p>
-                )}
-
-                {/* Single-line Stats: N 个来源 · N 个可检索 · N 个未就绪 */}
-                <div className="font-sans mt-[22px] flex items-baseline flex-wrap gap-x-3.5 gap-y-1.5 text-[13px] text-fg-muted">
-                  <span data-testid="project-overview-stat-sources">
-                    <span className="font-mono text-[15px] text-fg">{overviewTotalSources}</span> 个来源
-                  </span>
-                  <span className="text-fg-faint">·</span>
-                  <span data-testid="project-overview-stat-indexed">
-                    <span className="font-mono text-[15px] text-ok">{overviewIndexedSources}</span> 个可检索
-                  </span>
-                  <span className="text-fg-faint">·</span>
-                  <span data-testid="project-overview-stat-pending">
-                    <span className="font-mono text-[15px] text-warn">{overviewPendingCount}</span> 个未就绪
-                  </span>
-                </div>
 
                 {/* Failed sources summary line */}
                 {failedSources.length === 1 && (
@@ -1508,21 +1373,8 @@ export function Workspace() {
                 )}
 
                 {/* Recent Conversations */}
-                <div className="flex items-baseline justify-between mt-10">
-                  <span className="font-serif text-[10px] tracking-[0.22em] uppercase text-accent-label">
-                    Recent Conversations
-                  </span>
-                  <span className="font-sans text-xs text-fg-subtle">
-                    {recentProjectConvs.length} 段
-                  </span>
-                </div>
-
-                {recentProjectConvs.length === 0 ? (
-                  <div className="mt-2.5 rounded-[6px] border border-dashed border-[rgb(var(--vsub-accent-rgb)/0.2)] p-6 text-center text-xs text-fg-subtle">
-                    该项目暂无对话，在下方输入框开始第一段对话
-                  </div>
-                ) : (
-                  <div className="mt-2.5 flex flex-col gap-0.5">
+                {recentProjectConvs.length > 0 && (
+                  <div className="mt-8 flex flex-col gap-0.5">
                     {recentProjectConvs.map((conv) => (
                       <button
                         key={conv.id}
@@ -1543,9 +1395,6 @@ export function Workspace() {
                             {overviewSummaries[conv.id] || '无消息记录'}
                           </span>
                         </div>
-                        <span className="shrink-0 font-mono text-[10px] text-fg-subtle pt-0.5">
-                          {formatDate(conv.updatedAt || conv.createdAt)}
-                        </span>
                       </button>
                     ))}
                   </div>
@@ -1554,7 +1403,7 @@ export function Workspace() {
                 <div className="flex-1 min-h-[24px]" />
 
                 {/* Bottom Composer Dock */}
-                <div className="pb-6">
+                <div className={`pb-6${selectedProject.id === justCreatedProjectId ? ' fade-rise' : ''}`}>
                   <div className="bg-surface border border-input rounded-[7px] p-[5px_6px_6px_6px] shadow-[var(--vsub-shadow-dock)]">
                     <label htmlFor="project-overview-composer" className="sr-only">
                       提问
@@ -1575,12 +1424,7 @@ export function Workspace() {
                       }}
                       className="w-full resize-none border-0 bg-transparent p-[8px_9px_6px_9px] font-serif text-[14.5px] leading-[1.6] text-fg placeholder:text-fg-subtle outline-none disabled:cursor-not-allowed disabled:opacity-50"
                     />
-                    <div className="flex items-center justify-between gap-2 px-0.5">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="inline-flex items-center gap-1 h-[23px] bg-accent-soft rounded px-2 text-accent-text text-xs font-sans">
-                          ✦ {selectedProject.name}
-                        </span>
-                      </div>
+                    <div className="flex items-center justify-end gap-2 px-0.5">
                       <button
                         type="button"
                         data-testid="project-overview-send-btn"
@@ -1626,74 +1470,23 @@ export function Workspace() {
             >
               {/* Header */}
               <div className="px-10 pt-8 shrink-0">
-                <div className="max-w-[760px] mx-auto">
+                <div className="stage-column">
                   <div className="flex items-end justify-between gap-4">
                     <div className="min-w-0">
-                      <span className="font-mono text-[9.5px] tracking-[0.12em] text-fg-subtle">
-                        CONVERSATION · {formatConversationDate(selectedConversation.createdAt)}
-                      </span>
-                      {renamingConversation ? (
-                        <form
-                          data-testid="rename-conversation-form"
-                          className="mt-2 flex items-center gap-2"
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            void submitConversationRename();
-                          }}
-                        >
-                          <input
-                            type="text"
-                            id="rename-conversation-input"
-                            name="conversation-title"
-                            data-testid="rename-conversation-input"
-                            value={conversationTitleDraft}
-                            disabled={savingConversationTitle}
-                            onChange={(e) => setConversationTitleDraft(e.target.value)}
-                            className="min-w-0 flex-1 rounded border border-[rgb(var(--vsub-accent-rgb)/0.3)] bg-surface px-2.5 py-1 font-serif text-[18px] text-fg outline-none focus:border-accent"
-                            autoFocus
-                          />
-                          <button
-                            type="submit"
-                            data-testid="rename-conversation-submit"
-                            disabled={savingConversationTitle || !conversationTitleDraft.trim()}
-                            className="rounded bg-accent px-3 py-1 text-xs font-medium text-accent-fg hover:bg-accent-hover transition-colors disabled:opacity-50 cursor-pointer border-0"
-                          >
-                            保存
-                          </button>
-                          <button
-                            type="button"
-                            disabled={savingConversationTitle}
-                            onClick={() => setRenamingConversation(false)}
-                            className="rounded px-2 py-1 text-xs text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0"
-                          >
-                            取消
-                          </button>
-                        </form>
-                      ) : (
-                        <h2
+                      {selectedConversation.draft ? null : (
+<h2
                           data-testid="conversation-title"
-                          className="mt-2 font-serif text-[22px] font-normal leading-[1.35] text-fg truncate"
+                          className={`font-serif text-[22px] font-normal leading-[1.35] text-fg truncate${
+                            conversationJustPromoted ? ' title-reveal' : ''
+                          }`}
                         >
                           {selectedConversation.title || '未命名会话'}
                         </h2>
-                      )}
+)}
                     </div>
 
+                    {selectedConversation.draft ? null : (
                     <div className="flex shrink-0 items-center gap-0.5">
-                      {!renamingConversation && (
-                        <button
-                          type="button"
-                          data-testid="rename-conversation-btn"
-                          onClick={() => {
-                            setConversationTitleDraft(selectedConversation.title || '');
-                            setRenamingConversation(true);
-                          }}
-                          className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
-                        >
-                          <EditIcon className="h-3.5 w-3.5" />
-                          <span>重命名</span>
-                        </button>
-                      )}
                       <button
                         type="button"
                         data-testid="export-conversation-btn"
@@ -1703,42 +1496,10 @@ export function Workspace() {
                         <DownloadIcon className="h-3.5 w-3.5" />
                         <span>导出 Markdown</span>
                       </button>
-                      <ConfirmAction
-                        testId="delete-conversation-btn"
-                        label="删除"
-                        icon={<TrashIcon className="h-3.5 w-3.5" />}
-                        message="连同全部消息删除？"
-                        confirmLabel="确认删除"
-                        onConfirm={() => handleDeleteConversation(selectedConversation.id)}
-                        className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded text-fg-muted hover:bg-[rgb(var(--vsub-danger-rgb)/0.08)] hover:text-danger transition-colors text-[12.5px] font-sans border-0 bg-transparent cursor-pointer"
-                      />
                     </div>
-                  </div>
-
-                  {/* Readonly Knowledge Scope Bar */}
-                  <div
-                    className="font-sans flex items-center flex-wrap gap-2 mt-3 text-xs text-fg-subtle"
-                    data-testid="conversation-context-pills"
-                  >
-                    {scopedProjectNames.length > 0 ? (
-                      <>
-                        <span
-                          data-testid="context-pill"
-                          title={scopedProjectNames[0]}
-                          className="inline-flex items-center gap-1 h-[23px] bg-accent-soft rounded px-2"
-                        >
-                          <span className="font-sans text-xs text-accent-text">✦ {scopedProjectNames[0]}</span>
-                        </span>
-                        <span>
-                          检索这一卷的全部{' '}
-                          <span className="font-mono text-fg-body">{currentSources.length}</span> 个来源，其中{' '}
-                          <span className="font-mono text-ok">{knowledge.state?.summary?.ready ?? 0}</span> 个可检索
-                        </span>
-                      </>
-                    ) : (
-                      <span>这段对话没有归入项目，只能查看。回到视频页的侧边栏可以继续聊。</span>
                     )}
                   </div>
+
                 </div>
               </div>
 
@@ -1748,7 +1509,7 @@ export function Workspace() {
                   data-testid="conversation-action-error"
                   className="px-10 pt-2 text-xs text-danger"
                 >
-                  <div className="max-w-[760px] mx-auto">
+                  <div className="stage-column">
                     <span>{conversationActionError}</span>
                   </div>
                 </div>
@@ -1775,7 +1536,18 @@ export function Workspace() {
       </main>
 
       {/* Right Column (ContextRail) */}
-      {route.type !== 'home' && (
+      {route.type !== 'home' && !projectFormOpen && (
+        <CollapsiblePane
+          side="right"
+          collapsed={isRightRailCollapsed}
+          expandedWidth={RAIL_WIDTH}
+          onToggle={() => handleToggleRightRail(!isRightRailCollapsed)}
+          icon={<PanelRightIcon className="h-[18px] w-[18px]" />}
+          expandLabel="展开右栏"
+          collapseLabel="折叠右栏"
+          toggleTestId={isRightRailCollapsed ? 'expand-context-rail-btn' : 'collapse-context-rail-btn'}
+          testId="context-rail-pane"
+        >
         <ContextRail
           projects={projects.projects}
           loadingProjects={projects.loading}
@@ -1785,13 +1557,6 @@ export function Workspace() {
           sources={currentSources}
           loadingSources={loadingSources}
           sourcesError={sourcesError}
-          onRefreshSources={() => {
-            if (effectiveProjectId) {
-              void loadProjectSources(effectiveProjectId);
-              void knowledge.refresh();
-              void importJob.refresh();
-            }
-          }}
           knowledge={knowledge}
           importJob={importJob}
           isStreaming={chat.streaming}
@@ -1807,8 +1572,6 @@ export function Workspace() {
               navigate({ type: 'source', projectId: effectiveProjectId, sourceId });
             }
           }}
-          collapsed={isRightRailCollapsed}
-          onToggleCollapse={handleToggleRightRail}
           activeSource={route.type === 'source' ? readingSource : null}
           transcript={route.type === 'source' ? transcript : null}
           transcriptLoading={route.type === 'source' ? (loadingSources || transcriptLoading) : false}
@@ -1822,6 +1585,7 @@ export function Workspace() {
             }
           }}
         />
+        </CollapsiblePane>
       )}
     </div>
   );
@@ -1829,86 +1593,91 @@ export function Workspace() {
 
 /* ----------------------------------------------------------------- Project Detail */
 
-function ProjectForm({
-  testId,
-  submitLabel,
-  initialName = '',
-  initialDescription = '',
+/**
+ * Full-page "new project" view: one question, one large input. Enter creates
+ * and opens the project; Escape or 返回 goes back. No description — a project
+ * is a name and its sources.
+ */
+function NewProjectPage({
   pending,
   error,
   onSubmit,
   onCancel,
 }: {
-  testId: string;
-  submitLabel: string;
-  initialName?: string;
-  initialDescription?: string;
   pending: boolean;
   error: string | null;
-  onSubmit: (name: string, description: string) => Promise<boolean> | void;
+  onSubmit: (name: string) => Promise<boolean> | void;
   onCancel: () => void;
 }) {
-  const [name, setName] = useState(initialName);
-  const [description, setDescription] = useState(initialDescription);
-  const inputClass =
-    'w-full rounded-md border border-[rgb(var(--vsub-accent-rgb)/0.2)] bg-surface px-2.5 py-1.5 text-xs text-fg placeholder:text-fg-subtle outline-none focus:border-accent focus:ring-1 focus:ring-accent';
+  const [name, setName] = useState('');
+  const testId = 'create-project-form';
 
   return (
-    <form
-      data-testid={testId}
-      className="mb-2 space-y-2 rounded-lg border border-[rgb(var(--vsub-accent-rgb)/0.2)] bg-surface p-2.5"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (pending) return;
-        void onSubmit(name, description);
+    <div
+      data-testid="new-project-page"
+      className="flex flex-1 min-h-0 flex-col overflow-y-auto px-10 pt-6 pb-10"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !pending) onCancel();
       }}
     >
-      <input
-        type="text"
-        id={`${testId}-name`}
-        name="project-name"
-        data-testid={`${testId}-name`}
-        placeholder="项目名称"
-        value={name}
+      <button
+        type="button"
+        data-testid={`${testId}-cancel`}
+        onClick={onCancel}
         disabled={pending}
-        onChange={(e) => setName(e.target.value)}
-        className={inputClass}
-      />
-      <input
-        type="text"
-        id={`${testId}-description`}
-        name="project-description"
-        data-testid={`${testId}-description`}
-        placeholder="项目描述（选填）"
-        value={description}
-        disabled={pending}
-        onChange={(e) => setDescription(e.target.value)}
-        className={inputClass}
-      />
-      {error && (
-        <p role="alert" className="text-[11px] text-danger">
-          {error}
-        </p>
-      )}
-      <div className="flex items-center justify-end gap-2">
-        <button
-          type="button"
-          onClick={onCancel}
-          disabled={pending}
-          className="rounded px-2.5 py-1 text-xs text-fg-muted hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer bg-transparent border-0"
+        className="self-start inline-flex items-center gap-1 rounded border-0 bg-transparent px-1.5 py-1 text-[13px] text-fg-subtle hover:text-fg transition-colors cursor-pointer disabled:opacity-50"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M15 18l-6-6 6-6" />
+        </svg>
+        返回
+      </button>
+
+      <form
+        data-testid={testId}
+        className="stage-column mt-[18vh] [--stage-w:560px]"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (pending || !name.trim()) return;
+          void onSubmit(name);
+        }}
+      >
+        <BrandMark className="h-7 w-7" />
+        <label
+          htmlFor={`${testId}-name`}
+          className="mt-5 block font-serif text-[24px] font-normal leading-[1.4] text-fg"
         >
-          取消
-        </button>
+          这一卷读什么？
+        </label>
+        <input
+          type="text"
+          id={`${testId}-name`}
+          name="project-name"
+          data-testid={`${testId}-name`}
+          placeholder="给它起个名字"
+          autoFocus
+          autoComplete="off"
+          value={name}
+          disabled={pending}
+          onChange={(e) => setName(e.target.value)}
+          className="mt-8 w-full border-0 border-b border-[rgb(var(--vsub-accent-rgb)/0.24)] bg-transparent pb-2.5 font-serif text-[22px] text-fg placeholder:text-fg-faint outline-none transition-colors focus:border-accent disabled:opacity-60"
+        />
+        <p className="mt-3 text-[12px] text-fg-faint">{pending ? '创建中…' : '回车创建'}</p>
+        {error && (
+          <p role="alert" className="mt-2 text-[12px] text-danger">
+            {error}
+          </p>
+        )}
         <button
           type="submit"
           data-testid={`${testId}-submit`}
+          className="sr-only"
           disabled={pending || !name.trim()}
-          className="rounded bg-accent px-3 py-1 text-xs font-medium text-accent-fg transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer border-0"
         >
-          {pending ? '保存中…' : submitLabel}
+          创建项目
         </button>
-      </div>
-    </form>
+      </form>
+    </div>
   );
 }
 
@@ -1926,16 +1695,8 @@ function EmptyDetailPlaceholder({
       className="flex h-full flex-col items-center justify-center p-8 text-center"
       data-testid="empty-detail-placeholder"
     >
-      <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[rgb(var(--vsub-accent-rgb)/0.08)] text-accent">
-        <LayersIcon className="h-8 w-8" />
-      </div>
-      <h3 className="mt-4 text-sm font-semibold text-fg">
-        欢迎使用工作区
-      </h3>
-      <p className="mt-1.5 max-w-sm text-xs text-fg-muted">
-        {hasProjects
-          ? '请从左侧导航选择一个知识库项目查看其来源视频与发起会话，或选择一条历史会话查看基本信息。'
-          : '还没有知识库项目。新建一个项目，再从侧边栏把正在观看的视频加入其中。'}
+      <p className="text-[13px] text-fg-subtle">
+        {hasProjects ? '从左栏选一个项目或会话。' : '还没有项目。'}
       </p>
       {!hasProjects && (
         <button

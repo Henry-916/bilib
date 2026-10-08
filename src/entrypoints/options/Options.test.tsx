@@ -447,8 +447,10 @@ describe("Options component navigation and behaviors", () => {
     const subtitlePanel = renderer.root.findByProps({ id: "panel-subtitle" });
     const allText = JSON.stringify(renderer.toJSON());
     expect(allText).toContain("首选字幕语言");
-    expect(allText).toContain("驱动 AI 翻译请求与译文缓存匹配");
-    expect(allText).toContain("实时改变侧栏字幕正文及译文字号");
+    // Terse page: no explanatory essays under the controls
+    expect(allText).not.toContain("驱动 AI 翻译请求与译文缓存匹配");
+    expect(allText).not.toContain("实时改变侧栏字幕正文及译文字号");
+    expect(allText).toContain("翻译成");
     expect(allText).toContain("默认双语字幕");
     expect(allText).toContain("打开侧栏时自动抓取当前视频字幕");
 
@@ -493,10 +495,10 @@ describe("Options component navigation and behaviors", () => {
 
     const sessionsPanel = renderer.root.findByProps({ id: "panel-sessions" });
     const sessionsText = JSON.stringify(renderer.toJSON());
-    expect(sessionsText).toContain("导出入口提供明确的默认格式快捷操作");
-    expect(sessionsText).toContain("应用于字幕 TXT、Markdown 及双语版本；SRT/VTT 必须保留时轴");
-    expect(sessionsText).toContain("开启会话持久化");
-    expect(sessionsText).toContain("自动根据首次提问生成简短会话标题");
+    expect(sessionsText).not.toContain("导出入口提供明确的默认格式快捷操作");
+    expect(sessionsText).not.toContain("SRT/VTT 必须保留时轴");
+    expect(sessionsText).toContain("保存对话记录");
+    expect(sessionsText).toContain("自动命名会话");
 
     // Toggle saveHistory to false
     const saveHistoryCheckbox = sessionsPanel.findByProps({ id: "chat-save-history" });
@@ -621,7 +623,8 @@ describe("Options component navigation and behaviors", () => {
 
     // Verify Bailian semantics and endpoint explanations
     expect(allText).toContain("阿里云百炼");
-    expect(allText).toContain("/api/v1/services/aigc/multimodal-generation/generation");
+    // The endpoint path is the extension's business, not something to read here
+    expect(allText).not.toContain("/api/v1/services/aigc/multimodal-generation/generation");
     expect(allText).not.toContain("兼容 OpenAI 的 /audio/transcriptions");
 
     // Check placeholder on Base URL
@@ -636,9 +639,9 @@ describe("Options component navigation and behaviors", () => {
       .find((i) => i.props.placeholder === "qwen-audio-3.0-asr-flash");
     expect(modelInput).toBeDefined();
 
-    // Check language hint explanation
+    // The language option explains itself; no hint essay
     expect(allText).toContain("自动检测");
-    expect(allText).toContain("识别提示");
+    expect(allText).not.toContain("识别提示");
 
     // Edit ASR fields
     await act(async () => {
@@ -696,8 +699,8 @@ describe("Options component navigation and behaviors", () => {
       setActiveBtn?.props.onClick();
     });
 
-    // DeepSeek should now display "✦ 当前使用"
-    const currentActiveBadges = providersPanel.findAll((n) => n.children?.includes("✦ 当前使用"));
+    // DeepSeek should now display "当前使用"
+    const currentActiveBadges = providersPanel.findAll((n) => n.children?.includes("当前使用"));
     expect(currentActiveBadges.length).toBeGreaterThan(0);
 
     // Save settings

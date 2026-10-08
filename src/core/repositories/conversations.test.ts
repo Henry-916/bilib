@@ -7,6 +7,9 @@ import {
   updateConversation,
   updateConversationTitleIfDefault,
   deleteConversation,
+  deleteUnansweredConversations,
+  deleteStaleDraftConversations,
+  promoteDraftConversation,
   saveMessage,
   saveSummaryTurn,
   listMessages,
@@ -321,6 +324,82 @@ describe('IndexedDB repositories', () => {
       const manualConversation = await createConversation({ title: '手动标题' });
       expect(await updateConversationTitleIfDefault(manualConversation.id, '自动标题')).toBeNull();
       expect((await getConversation(manualConversation.id))?.title).toBe('手动标题');
+    });
+
+    it('promotes a draft once, naming it in the same write', async () => {
+      const draft = await createConversation({ title: '新会话', draft: true });
+      expect(draft.draft).toBe(true);
+
+      const promoted = await promoteDraftConversation(draft.id, '模型起的标题');
+      expect(promoted?.title).toBe('模型起的标题');
+      expect(promoted?.draft).toBeUndefined();
+      expect((await getConversation(draft.id))?.draft).toBeUndefined();
+
+      // Already promoted: a second turn's promotion is a no-op.
+      expect(await promoteDraftConversation(draft.id, '另一个标题')).toBeNull();
+      expect((await getConversation(draft.id))?.title).toBe('模型起的标题');
+    });
+
+    it('promotes without renaming when no title is given', async () => {
+      const draft = await createConversation({ title: '新会话', draft: true });
+      const promoted = await promoteDraftConversation(draft.id, null);
+      expect(promoted?.title).toBe('新会话');
+      expect(promoted?.draft).toBeUndefined();
+    });
+
+    it('drops abandoned drafts with their messages, keeping recent drafts and real conversations', async () => {
+      const abandoned = await createConversation({ title: '新会话', draft: true });
+      const recent = await createConversation({ title: '新会话', draft: true });
+      const real = await createConversation({ title: '真会话' });
+      await saveMessage({
+        id: 'draft-msg-1',
+        conversationId: abandoned.id,
+        turnId: 'turn-1',
+        role: 'user',
+        content: '你好',
+        status: 'complete',
+        createdAt: 1000,
+      });
+      const now = Date.now() + 2 * 60 * 60_000;
+      await dbPut(STORES.conversations, { ...(await getConversation(recent.id))!, updatedAt: now - 1000 });
+
+      const removed = await deleteStaleDraftConversations(60 * 60_000, now);
+
+      expect(removed).toEqual([abandoned.id]);
+      expect(await getConversation(abandoned.id)).toBeNull();
+      expect(await listMessages(abandoned.id)).toHaveLength(0);
+      expect(await getConversation(recent.id)).not.toBeNull();
+      expect(await getConversation(real.id)).not.toBeNull();
+    });
+
+    it('sweeps conversations that never got an answer, sparing answered and recent ones', async () => {
+      const empty = await createConversation({ title: '新会话' });
+      const failedOnly = await createConversation({ title: '新会话' });
+      const answered = await createConversation({ title: '有内容' });
+      const interrupted = await createConversation({ title: '答了一半' });
+      const fresh = await createConversation({ title: '刚建的' });
+      const msg = (id: string, conversationId: string, role: 'user' | 'assistant', status: 'complete' | 'failed' | 'interrupted', content: string) =>
+        saveMessage({ id, conversationId, turnId: `${id}-turn`, role, content, status, createdAt: 1000 });
+      await msg('f-1', failedOnly.id, 'user', 'complete', '你好');
+      await msg('f-2', failedOnly.id, 'assistant', 'failed', '');
+      await msg('a-1', answered.id, 'user', 'complete', '问题');
+      await msg('a-2', answered.id, 'assistant', 'complete', '回答');
+      await msg('i-1', interrupted.id, 'user', 'complete', '问题');
+      await msg('i-2', interrupted.id, 'assistant', 'interrupted', '答了一半');
+      // Everything is an hour old except `fresh`, which stays inside the grace window.
+      const now = Date.now() + 60 * 60_000;
+      await dbPut(STORES.conversations, { ...(await getConversation(fresh.id))!, createdAt: now - 1000 });
+
+      const removed = await deleteUnansweredConversations(10 * 60_000, now);
+
+      expect(removed).toEqual(expect.arrayContaining([empty.id, failedOnly.id]));
+      for (const kept of [answered.id, interrupted.id, fresh.id]) expect(removed).not.toContain(kept);
+      expect(await getConversation(empty.id)).toBeNull();
+      expect(await getConversation(failedOnly.id)).toBeNull();
+      expect(await listMessages(failedOnly.id)).toHaveLength(0);
+      expect(await getConversation(answered.id)).not.toBeNull();
+      expect(await getConversation(interrupted.id)).not.toBeNull();
+      expect(await getConversation(fresh.id)).not.toBeNull();
     });
 
     it('saves and lists messages with cascading delete', async () => {

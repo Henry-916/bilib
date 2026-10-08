@@ -1,4 +1,5 @@
 import React from 'react';
+import { rippleFrom } from '@/ui/motion';
 import type { MessageReference } from '@/core/references';
 import { formatTimestamp } from '@/core/transcript';
 import {
@@ -165,6 +166,7 @@ export function CitationPill({
   const handleClick = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    rippleFrom(e.currentTarget);
     if (onClick) {
       onClick();
       return;

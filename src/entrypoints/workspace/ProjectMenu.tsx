@@ -4,13 +4,11 @@ import { EditIcon, TrashIcon } from '@/entrypoints/sidepanel/icons';
 
 export interface ProjectMenuProps {
   onRename: () => void;
-  onEditDescription: () => void;
   onDelete: () => Promise<void> | void;
 }
 
 export function ProjectMenu({
   onRename,
-  onEditDescription,
   onDelete,
 }: ProjectMenuProps) {
   const [isOpen, setIsOpen] = useState(false);
@@ -81,19 +79,6 @@ export function ProjectMenu({
           >
             <EditIcon className="h-3.5 w-3.5 shrink-0" />
             <span>重命名</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="edit-project-desc-btn"
-            onClick={() => {
-              setIsOpen(false);
-              onEditDescription();
-            }}
-            className="flex items-center gap-2 w-full h-8 px-2.5 rounded border-0 bg-transparent text-fg-body text-[12.5px] hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer text-left font-sans"
-          >
-            <EditIcon className="h-3.5 w-3.5 shrink-0" />
-            <span>编辑描述</span>
           </button>
           <div className="h-[1px] my-1 mx-1.5 bg-[rgb(var(--vsub-accent-rgb)/0.12)]" />
           <ConfirmAction

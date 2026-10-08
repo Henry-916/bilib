@@ -51,6 +51,7 @@ vi.mock('@/core/repositories/knowledge', () => ({
 }));
 
 vi.mock('@/core/repositories/conversations', () => ({
+  deleteUnansweredConversations: vi.fn(async () => []),
   createConversation: vi.fn(),
   deleteConversation: vi.fn(),
   getConversation: vi.fn(),

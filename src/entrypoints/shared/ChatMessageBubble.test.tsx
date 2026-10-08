@@ -91,6 +91,9 @@ describe('ChatMessageBubble & display helpers', () => {
       const waiting = renderer.root.findByProps({ 'data-testid': 'waiting-indicator' });
       expect(waiting).toBeDefined();
       expect(waiting.findAll((n) => n.children?.includes('正在思考…')).length).toBeGreaterThan(0);
+      // The Bilib TV types its subtitle lines while the model works.
+      const tv = waiting.findByProps({ 'data-testid': 'thinking-tv' });
+      expect(tv.findAll((n) => typeof n.props.className === 'string' && n.props.className.startsWith('tv-line-'))).toHaveLength(2);
     });
 
     it('does not render waiting indicator when text has begun streaming', () => {
@@ -577,9 +580,9 @@ describe('ChatMessageBubble & display helpers', () => {
       const footnoteChips = alsoRow.findAllByProps({ 'data-testid': 'reference-time-chip' });
       expect(footnoteChips).toHaveLength(2);
 
-      // Annotation line shows genuine cue count (cues 0, 1, 2, 3 = 4 cues)
-      const annotation = renderer.root.findByProps({ 'data-testid': 'assistant-annotation-count' });
-      expect(annotation.props.children.join('')).toBe('ANNOTATION · 4 CUES READ');
+      // No decorative English annotation line or label
+      expect(renderer.root.findAllByProps({ 'data-testid': 'assistant-annotation-count' })).toHaveLength(0);
+      expect(JSON.stringify(renderer.toJSON())).not.toMatch(/ANNOTATION|Cited Passage|"Also"/);
     });
 
     it('3.3.1 (b): cross-video / no transcript / no overlap yields no PlateCard or tip, but pills remain clickable', async () => {

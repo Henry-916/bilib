@@ -31,6 +31,8 @@ import {
   clearTranscriptCache,
 } from '@/core/storage';
 import { dbClear, STORES } from '@/core/db';
+import { generateConversationTitle } from '@/llm/title';
+import type { Provider } from '@/core/messaging';
 import * as conversationRepository from '@/core/repositories/conversations';
 import * as projectRepository from '@/core/repositories/projects';
 import * as sourceRepository from '@/core/repositories/sources';
@@ -135,6 +137,8 @@ export default defineBackground(() => {
   void importJobs.listJobs().catch((error: unknown) => {
     console.error('[vsub] could not reconcile import jobs', error);
   });
+
+  void sweepLegacyEmptyConversationsOnce();
 
   chrome.storage?.local?.onChanged?.addListener?.((changes) => {
     if (!changes.settings) return;
@@ -1218,10 +1222,17 @@ export async function handleMessage(
       return conversationRepository.listMessages(message.conversationId);
 
     case 'CREATE_CONVERSATION':
+      if (message.draft) {
+        // A new draft is a good moment to drop drafts that were abandoned.
+        void conversationRepository
+          .deleteStaleDraftConversations(STALE_DRAFT_MS)
+          .catch((error: unknown) => console.error('[vsub] could not drop stale drafts', error));
+      }
       return conversationRepository.createConversation({
         video: message.video,
         title: message.title,
         ...(message.projectIds === undefined ? {} : { projectIds: message.projectIds }),
+        ...(message.draft ? { draft: true } : {}),
       });
 
     case 'UPDATE_CONVERSATION': {
@@ -2983,6 +2994,43 @@ type ConditionalTitleRepository = typeof conversationRepository & {
 const repositoryWithOptionalTitle =
   conversationRepository as ConditionalTitleRepository;
 
+/** A draft untouched this long lost its first turn and was left behind. */
+const STALE_DRAFT_MS = 60 * 60_000;
+/** Drafts whose promotion (and title request) is already in flight in this worker. */
+const promotingDrafts = new Set<string>();
+
+/** Empty conversations younger than this may still be receiving their first message. */
+const EMPTY_CONVERSATION_GRACE_MS = 10 * 60_000;
+const EMPTY_CONVERSATION_SWEEP_FLAG = 'sweptUnansweredConversationsV2';
+
+/**
+ * One-time cleanup of the conversations the old flow left behind: empty ones
+ * and ones whose every reply failed. A conversation now becomes real only
+ * after a successful turn, so this runs once and is remembered.
+ */
+async function sweepLegacyEmptyConversationsOnce(): Promise<void> {
+  try {
+    const flag = await chrome.storage?.local?.get?.(EMPTY_CONVERSATION_SWEEP_FLAG);
+    if (!flag || flag[EMPTY_CONVERSATION_SWEEP_FLAG]) return;
+    const removed = await conversationRepository.deleteUnansweredConversations(EMPTY_CONVERSATION_GRACE_MS);
+    await chrome.storage.local.set({ [EMPTY_CONVERSATION_SWEEP_FLAG]: true });
+    if (removed.length > 0) notifyConversationUpdated(removed[0]!);
+  } catch (error: unknown) {
+    console.error('[vsub] could not sweep empty conversations', error);
+  }
+}
+
+/** Tells open pages a conversation changed (renamed or removed) so their lists refresh. */
+function notifyConversationUpdated(conversationId: string): void {
+  try {
+    void chrome.runtime
+      .sendMessage({ type: 'CONVERSATION_UPDATED', conversationId })
+      ?.catch?.(() => {});
+  } catch {
+    // No page listening — nothing to refresh.
+  }
+}
+
 type RunTurnOutcome = { status: 'complete' | 'failed' } | void;
 type RunTurnInvoker = (
   history: ChatMessage[],
@@ -3084,12 +3132,99 @@ async function runCommand(
   let persistenceFailed = false;
   let saveHistory = false;
   let autoTitle = false;
+  let titleProvider: Provider | null = null;
+  let isDraftConversation = false;
+  /** A draft's title, requested from the question alone as soon as the turn starts. */
+  let draftTitle: Promise<string | null> | null = null;
+  let draftPromotionStarted = false;
+
+  /**
+   * Asks for the draft's title in parallel with the answer, so the name is
+   * usually ready by the time the model's first words arrive.
+   */
+  const startDraftTitle = (): void => {
+    if (draftTitle || !isDraftConversation || !autoTitle || !titleProvider) return;
+    draftTitle = generateConversationTitle(titleProvider, displayText, '');
+  };
+
+  /**
+   * A draft becomes a real conversation once the model is answering — its first
+   * output proves the turn is going through, whereas a missing model or a
+   * failed request never gets that far. The title (requested with the turn,
+   * falling back to the question text) and the promotion land in one write, so
+   * lists never show a nameless or failed conversation. Runs detached.
+   */
+  const promoteDraft = (conversationId: string): void => {
+    if (draftPromotionStarted || promotingDrafts.has(conversationId)) return;
+    draftPromotionStarted = true;
+    promotingDrafts.add(conversationId);
+    const provider = titleProvider;
+    const question = displayText;
+    const wantsTitle = autoTitle;
+    const pendingTitle =
+      draftTitle ??
+      (wantsTitle && provider ? generateConversationTitle(provider, question, assistantText) : null);
+    void (async () => {
+      let title: string | null = null;
+      if (wantsTitle) {
+        title = (pendingTitle ? await pendingTitle : null) ?? (question.trim().slice(0, 24) || null);
+      }
+      const promoted = await conversationRepository.promoteDraftConversation(conversationId, title);
+      if (promoted) notifyConversationUpdated(conversationId);
+    })()
+      .catch((error: unknown) => {
+        console.error('[vsub] failed to promote draft conversation', error);
+      })
+      .finally(() => {
+        promotingDrafts.delete(conversationId);
+      });
+  };
+
+  /**
+   * First-turn title. The question text claims the default 「新会话」 title
+   * atomically (a renamed conversation is never touched); only when that claim
+   * wins does the model get asked for a proper title, which replaces the
+   * question text in the background unless the user renamed it meanwhile.
+   */
+  const claimAutoTitle = async (conversationId: string): Promise<void> => {
+    const updateTitle = repositoryWithOptionalTitle.updateConversationTitleIfDefault;
+    const fallback = displayText.trim().slice(0, 24);
+    if (!updateTitle || !fallback) return;
+    const claimed = await updateTitle(conversationId, fallback);
+    if (!claimed) return;
+    notifyConversationUpdated(conversationId);
+    const provider = titleProvider;
+    const answer = assistantText;
+    if (!provider || !answer.trim()) return;
+    void (async () => {
+      const generated = await generateConversationTitle(provider, displayText, answer);
+      if (!generated || generated === fallback) return;
+      const replaced = await conversationRepository.replaceConversationTitleIf(
+        conversationId,
+        fallback,
+        generated,
+      );
+      if (replaced) notifyConversationUpdated(conversationId);
+    })().catch((error: unknown) => {
+      console.error('[vsub] failed to generate conversation title', error);
+    });
+  };
 
   const wrappedEmit = (event: ChatPortEvent) => {
     if (!owns() || revoked()) return;
     if (event.type === 'delta') assistantText += event.text;
     if (event.type === 'reasoning') reasoningText += event.text;
     emit({ ...event, sessionId: command.sessionId, turnId });
+    // The model is answering: the draft's first turn is going through.
+    if (
+      isDraftConversation &&
+      saveHistory &&
+      !persistenceFailed &&
+      command.sessionId &&
+      (event.type === 'delta' || event.type === 'reasoning' || event.type === 'tool-start')
+    ) {
+      promoteDraft(command.sessionId);
+    }
   };
 
   // Turn-local accumulator for trusted `MessageReference`s. The only thing that
@@ -3187,18 +3322,12 @@ async function runCommand(
       { signal: revocationSignal },
     );
 
-    if (
-      status === 'complete' &&
-      saveHistory &&
-      !persistenceFailed &&
-      autoTitle &&
-      command.sessionId
-    ) {
-      const title = displayText.trim().slice(0, 24);
-      const updateTitle = repositoryWithOptionalTitle.updateConversationTitleIfDefault;
-      if (title && updateTitle) {
+    if (status === 'complete' && saveHistory && !persistenceFailed && command.sessionId) {
+      if (isDraftConversation) {
+        promoteDraft(command.sessionId);
+      } else if (autoTitle) {
         try {
-          await updateTitle(command.sessionId, title);
+          await claimAutoTitle(command.sessionId);
         } catch (error: unknown) {
           console.error('[vsub] failed to auto-title conversation', error);
         }
@@ -3218,6 +3347,7 @@ async function runCommand(
       settings.providers.find((candidate) => candidate.id === settings.activeProviderId) ??
       settings.providers[0] ??
       null;
+    titleProvider = provider;
 
     // Resolve this turn's execution scope fresh — before any user persistence
     // or model call, never from an attach-time cache. A regular send may
@@ -3266,6 +3396,8 @@ async function runCommand(
       return;
     }
     const projectIds = conversation ? toDurableProjectIds(conversation.projectIds) : [];
+    isDraftConversation = conversation?.draft === true;
+    if (saveHistory && command.sessionId) startDraftTitle();
     if (command.sessionId && conversation) {
       trackDurableScope(command.sessionId, projectIds);
     }
@@ -3419,17 +3551,11 @@ async function runCommand(
       wrappedEmit({ type: 'done' });
 
       // Move auto-title outside that critical boundary
-      if (
-        saveHistory &&
-        command.sessionId &&
-        autoTitle &&
-        !persistenceFailed &&
-        owns()
-      ) {
-        const title = displayText.trim().slice(0, 24);
-        const updateTitle = repositoryWithOptionalTitle.updateConversationTitleIfDefault;
-        if (title && updateTitle) {
-          void updateTitle(command.sessionId, title).catch((error: unknown) => {
+      if (saveHistory && command.sessionId && !persistenceFailed && owns()) {
+        if (isDraftConversation) {
+          promoteDraft(command.sessionId);
+        } else if (autoTitle) {
+          void claimAutoTitle(command.sessionId).catch((error: unknown) => {
             console.error('[vsub] failed to auto-title conversation', error);
           });
         }
@@ -3437,17 +3563,10 @@ async function runCommand(
       return;
     }
 
-    // A regular send needs at least one context source: the live video or the
-    // conversation's durable project scope. Both may coexist; with neither the
-    // model has nothing to work from, so it is not called at all.
-    if (!page && projectIds.length === 0) {
-      wrappedEmit({
-        type: 'error',
-        message: '没有可用的上下文：这个标签页没有视频，该会话也没有关联任何知识库项目。',
-      });
-      await persistTerminal('failed');
-      return;
-    }
+    // A regular send may carry the live video, the conversation's durable
+    // project scope, both — or neither: a free-standing conversation (the
+    // workspace's 「最近」 ＋) is a general chat, answered from the model's own
+    // knowledge with no video fields and no knowledge tools.
 
     // The prompt lane's discriminated context: video turns read the live page
     // exactly as before, and only gain the knowledge-tool guidance when the

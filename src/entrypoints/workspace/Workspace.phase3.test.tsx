@@ -239,7 +239,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
     it('projects multi-project conversation under all associated project nodes and in root fallback', async () => {
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       // Conversation c-shared is associated with p-1 and p-2
@@ -267,7 +267,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       window.location.hash = '#/p/p-1/s/src-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       const p1Item = byTestId(renderer.root, 'project-nav-item-p-1');
@@ -277,7 +277,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
     it('clicking projected conversation item in either project navigates to the same #/c/{id}', async () => {
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       const p1Conv = renderer.root.findByProps({ 'data-testid': 'conversation-nav-item-c-shared', 'data-project-id': 'p-1' });
@@ -292,7 +292,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
     it('renaming conversation naturally updates all projections and root conversation list without duplicate copies', async () => {
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       // Open conversation
@@ -301,7 +301,10 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
         p1Conv.props.onClick();
       });
 
-      // Open rename form
+      // Open rename from the row's ⋯ menu in the left nav
+      await act(async () => {
+        renderer.root.findAllByProps({ 'data-testid': 'conversation-menu-btn-c-shared' })[0]!.props.onClick();
+      });
       await act(async () => {
         renderer.root.findByProps({ 'data-testid': 'rename-conversation-btn' }).props.onClick();
       });
@@ -329,7 +332,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
     it('project expand/collapse toggle toggles visibility of projected rows', async () => {
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-nav-item-c-shared', 'data-project-id': 'p-1' }).length).toBe(1);
@@ -360,7 +363,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       window.location.hash = '#/p/p-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       const srcItem = renderer.root.findByProps({ 'data-testid': 'source-item-src-1' });
@@ -391,7 +394,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       window.location.hash = '#/p/p-1/s/src-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       expect(allByTestId(renderer.root, 'reading-transcript-cues').length).toBe(1);
@@ -414,7 +417,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       window.location.hash = '#/p/p-1/s/src-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       const errorAlert = renderer.root.findByProps({ 'data-testid': 'reading-transcript-error' });
@@ -426,11 +429,11 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       window.location.hash = '#/p/p-1/s/src-novideo';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       const empty = renderer.root.findByProps({ 'data-testid': 'reading-transcript-empty' });
-      expect(empty.children).toContain('该来源未关联视频信息，暂无逐字稿。');
+      expect(empty.children).toContain('没有逐字稿。');
     });
 
     it('shows error state when loadTranscriptFromDB fails', async () => {
@@ -439,7 +442,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       window.location.hash = '#/p/p-1/s/src-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       const errorAlert = renderer.root.findByProps({ 'data-testid': 'reading-transcript-error' });
@@ -450,7 +453,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       window.location.hash = '#/p/p-1/s/src-nonexistent';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       // Project exists, but source does not -> falls back to #/p/p-1
@@ -462,28 +465,31 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       window.location.hash = '#/p/nonexistent-proj/s/src-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       expect(window.location.hash).toBe('#/');
       expect(allByTestId(renderer.root, 'workspace-home').length).toBe(1);
     });
 
-    it('reading route rename submit targets activeChatConversation (when selectedConversation is null)', async () => {
+    it('reading route: renaming the read conversation from the nav updates the reading pane title', async () => {
       window.location.hash = '#/p/p-1/s/src-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       // Reading chat pane should be rendered with activeChatConversation (c-shared)
       expect(allByTestId(renderer.root, 'reading-chat-pane').length).toBe(1);
       expect(renderer.root.findByProps({ 'data-testid': 'conversation-title' })).toBeDefined();
 
-      // Open rename form in reading chat header
-      const renameBtn = renderer.root.findByProps({ 'data-testid': 'rename-conversation-btn' });
+      // The reading header has no rename of its own; the nav row's ⋯ menu does it
+      expect(renderer.root.findAllByProps({ 'data-testid': 'rename-conversation-btn' })).toHaveLength(0);
       await act(async () => {
-        renameBtn.props.onClick();
+        renderer.root.findAllByProps({ 'data-testid': 'conversation-menu-btn-c-shared' })[0]!.props.onClick();
+      });
+      await act(async () => {
+        renderer.root.findByProps({ 'data-testid': 'rename-conversation-btn' }).props.onClick();
       });
 
       // Modify conversation title draft
@@ -559,7 +565,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       window.location.hash = '#/p/p-1/s/src-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       // WorkspaceConversationChat should receive sourceLang='en-US'
@@ -587,40 +593,105 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       window.location.hash = '#/p/p-1/s/src-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
-      const rail = renderer.root.findByProps({ 'data-testid': 'context-rail' });
-      expect(rail.props['data-collapsed']).toBeUndefined();
-      expect(allByTestId(renderer.root, 'context-rail-collapsed').length).toBe(0);
-      expect(rail.props.className).toContain('w-80');
+      const pane = renderer.root.findByProps({ 'data-testid': 'context-rail-pane' });
+      expect(pane.props['data-collapsed']).toBeUndefined();
+      expect(pane.props.style.width).toBe(360);
+      expect(allByTestId(renderer.root, 'context-rail').length).toBe(1);
     });
 
-    it('preserves context pills visibility in middle pane', async () => {
+    it('reading pane header carries no project pill or retrieval-scope line', async () => {
       window.location.hash = '#/p/p-1/s/src-1';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
+      });
+
+      expect(renderer.root.findAllByProps({ 'data-testid': 'conversation-context-pills' })).toHaveLength(0);
+      expect(renderer.root.findByProps({ 'data-testid': 'conversation-title' })).toBeDefined();
+    });
+
+    it('the right rail opens on project and source pages, and starts folded on conversation pages', async () => {
+      window.location.hash = '#/p/p-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
         renderer = create(<Workspace />);
       });
+      const pane = () => renderer.root.findByProps({ 'data-testid': 'context-rail-pane' });
+      // A project shows what videos it holds.
+      expect(pane().props['data-collapsed']).toBeUndefined();
+      expect(pane().props.style.width).toBe(360);
 
-      const pills = renderer.root.findByProps({ 'data-testid': 'conversation-context-pills' });
-      expect(pills).toBeDefined();
+      // Moving into a conversation folds it, so the stage has the room.
+      await act(async () => {
+        renderer.root
+          .findByProps({ 'data-testid': 'conversation-nav-item-c-shared', 'data-project-id': 'p-1' })
+          .props.onClick();
+      });
+      expect(pane().props['data-collapsed']).toBe('true');
+      expect(pane().props.style.width).toBe(48);
+
+      window.location.hash = '#/c/c-shared';
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(pane().props['data-collapsed']).toBe('true');
+
+      window.location.hash = '#/p/p-1/s/src-1';
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      expect(pane().props['data-collapsed']).toBeUndefined();
+      expect(pane().props.style.width).toBe(360);
+    });
+
+    it('keeps the middle column centred on the window: the root publishes the left rail width it offsets', async () => {
+      window.location.hash = '#/c/c-shared';
+      let renderer!: ReactTestRenderer;
+      await act(async () => {
+        renderer = create(<Workspace />);
+      });
+      const navWidth = () =>
+        renderer.root.find((n) => n.type === 'div' && typeof n.props.style?.['--nav-w'] === 'string').props.style['--nav-w'];
+      expect(navWidth()).toBe('248px');
+      // The conversation's header, messages and composer all sit in the stage column.
+      const detail = renderer.root.findByProps({ 'data-testid': 'conversation-detail' });
+      expect(detail.findAll((n) => typeof n.props.className === 'string' && n.props.className.includes('stage-column')).length).toBeGreaterThanOrEqual(3);
+
+      await act(async () => {
+        renderer.root.findByProps({ 'data-testid': 'toggle-nav-btn' }).props.onClick();
+      });
+      expect(allByTestId(renderer.root, 'nav-rail-collapsed')).toHaveLength(1);
+      expect(navWidth()).toBe('48px');
     });
 
     it('manual right rail collapse and expand remains in memory and does not write storage', async () => {
       window.location.hash = '#/p/p-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       const collapseBtn = renderer.root.findByProps({ 'data-testid': 'collapse-context-rail-btn' });
+      const expandedToggleClass = collapseBtn.props.className;
       await act(async () => {
         collapseBtn.props.onClick();
       });
+      // Same box in both states, so the toggle does not jump when the rail folds.
+      expect(renderer.root.findByProps({ 'data-testid': 'expand-context-rail-btn' }).props.className).toBe(expandedToggleClass);
 
-      // Now collapsed
-      expect(renderer.root.findByProps({ 'data-testid': 'context-rail' }).props['data-collapsed']).toBe('true');
+      // Now folding — the pane narrows to its toggle, then drops the panel
+      const collapsedPane = renderer.root.findByProps({ 'data-testid': 'context-rail-pane' });
+      expect(collapsedPane.props['data-collapsed']).toBe('true');
+      expect(collapsedPane.props.style.width).toBe(48);
+      // Let the fold animation finish so the panel unmounts.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 320));
+      });
+      expect(allByTestId(renderer.root, 'context-rail')).toHaveLength(0);
+      expect(renderer.root.findByProps({ 'data-testid': 'context-rail-pane' }).findAllByType('button')).toHaveLength(1);
       // Must NOT write storage
       expect(chrome.storage.local.set).not.toHaveBeenCalled();
 
@@ -630,9 +701,10 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
         expandBtn.props.onClick();
       });
 
-      const expandedRail = renderer.root.findByProps({ 'data-testid': 'context-rail' });
-      expect(expandedRail.props['data-collapsed']).toBeUndefined();
-      expect(expandedRail.props.className).toContain('w-[360px]');
+      const expandedPane = renderer.root.findByProps({ 'data-testid': 'context-rail-pane' });
+      expect(expandedPane.props['data-collapsed']).toBeUndefined();
+      expect(expandedPane.props.style.width).toBe(360);
+      expect(allByTestId(renderer.root, 'context-rail')).toHaveLength(1);
     });
 
     it('auto-collapses left navigation under < 1024px with toggle-nav-btn available', async () => {
@@ -640,7 +712,7 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       window.location.hash = '#/p/p-1';
       let renderer!: ReactTestRenderer;
       await act(async () => {
-        renderer = create(<Workspace />);
+        renderer = create(<Workspace initialRightRailCollapsed={false} />);
       });
 
       expect(allByTestId(renderer.root, 'nav-rail-collapsed').length).toBe(1);
@@ -655,30 +727,6 @@ describe('Phase 3 — Workspace Navigation Tree, Reading Mode & Responsive', () 
       expect(allByTestId(renderer.root, 'nav-projects-section').length).toBe(1);
     });
 
-    it('collapsed left icon rail displays rootConversations count and navigates to rootConversations[0] on click', async () => {
-      (window as unknown as { innerWidth: number }).innerWidth = 900;
-      window.location.hash = '#/p/p-1';
-      let renderer!: ReactTestRenderer;
-      await act(async () => {
-        renderer = create(<Workspace />);
-      });
-
-      expect(allByTestId(renderer.root, 'nav-rail-collapsed').length).toBe(1);
-
-      const convRailBtn = renderer.root.findByProps({ 'data-testid': 'nav-collapsed-conversations-btn' });
-      // Total rootConversations count is mockConversations.length (4)
-      expect(convRailBtn.props.title).toBe('全部会话 (4)');
-      expect(convRailBtn.props['aria-label']).toBe('全部会话 (4)');
-      expect(convRailBtn.findByType('span').children).toContain('4');
-
-      // Click collapsed rail button navigates to rootConversations[0]
-      await act(async () => {
-        convRailBtn.props.onClick();
-      });
-
-      expect(window.location.hash).toBe('#/c/c-shared');
-      expect(allByTestId(renderer.root, 'conversation-detail').length).toBe(1);
-    });
   });
 });
 

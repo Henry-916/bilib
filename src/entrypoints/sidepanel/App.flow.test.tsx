@@ -533,7 +533,7 @@ describe('App executable chat message flow', () => {
       renderer.root.findAllByProps({ 'aria-label': '导出会话记录 (Markdown)' }),
     ).toHaveLength(0);
 
-    // New session button creates conversation
+    // New session button opens a draft
     const newSessionBtn = renderer.root.findAllByType('button').find(
       (b) => b.props.title === '新建会话' && b.props['aria-label'] === '新建会话',
     );
@@ -544,16 +544,11 @@ describe('App executable chat message flow', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       await Promise.resolve();
     });
+    // It only opens a draft: nothing is stored until the first message, so
+    // no empty 「新会话」 record and no title line appear yet.
     const callsAfter = send.mock.calls.filter(([m]) => m.type === 'CREATE_CONVERSATION').length;
-    expect(callsAfter).toBeGreaterThan(callsBefore);
-
-    // After creating a conversation, its title is rendered as non-interactive text with tooltip
-    const titleSpan = findConversationTitle();
-    expect(titleSpan).toBeDefined();
-    expect(titleSpan?.props.title).toBe('新会话');
-    expect(titleSpan?.props.className).toContain('truncate');
-    expect(titleSpan?.props.onClick).toBeUndefined();
-    expect(titleSpan?.parent?.type).not.toBe('button');
+    expect(callsAfter).toBe(callsBefore);
+    expect(findConversationTitle()).toBeUndefined();
   });
 
   it('does not render fake title when no active conversation, and displays appropriate empty state guidance', async () => {
@@ -587,10 +582,8 @@ describe('App executable chat message flow', () => {
     // Empty state without video prompts to open video
     const emptyCard = renderer.root.findByProps({ 'data-testid': 'empty-state-no-video' });
     expect(emptyCard).toBeDefined();
-    const emptyNotice = renderer.root.findByProps({ 'data-testid': 'empty-state-no-video-title' });
-    expect(getNodeText(emptyNotice)).toBe('这一页还没有视频。');
-    const emptyGuidance = renderer.root.findByProps({ 'data-testid': 'empty-state-no-video-description' });
-    expect(getNodeText(emptyGuidance)).toContain('在这个标签页打开 YouTube 或哔哩哔哩的视频');
+    const emptyGuidance = renderer.root.findByProps({ 'data-testid': 'empty-state-no-video-title' });
+    expect(getNodeText(emptyGuidance)).toContain('打开一个 B 站视频');
   });
 
   it('enables and emits tabless chat.send without tabId when durable active conversation has project scope on no-video page', async () => {
@@ -976,7 +969,7 @@ describe('App executable chat message flow', () => {
 
     // Empty state guidance indicates no video detected
     const emptyNotice = renderer.root.findByProps({ 'data-testid': 'empty-state-no-video-title' });
-    expect(getNodeText(emptyNotice)).toBe('这一页还没有视频。');
+    expect(getNodeText(emptyNotice)).toContain('打开一个 B 站视频');
 
     // All presets and capture are disabled: tab presence must not fake video context
     const summaryBtn = renderer.root.findAllByType('button').find((b) => b.props.children === '章节总结');

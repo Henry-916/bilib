@@ -151,6 +151,66 @@ describe('useConversations executable message-flow behavior', () => {
     expect(hook.current.activeId).toBe('durable-1');
   });
 
+  it('startDraft stores nothing; the next message creates a new conversation instead of reusing the latest', async () => {
+    const chrome = installChrome();
+    chrome.send.mockImplementation((async (message: { type: string }) => {
+      if (message.type === 'GET_CONVERSATIONS') return [conversation('old-1')];
+      if (message.type === 'CREATE_CONVERSATION') return conversation('durable-new');
+      throw new Error(`unexpected message ${message.type}`);
+    }) as never);
+    const hook = renderHook(true);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(hook.current.activeId).toBe('old-1');
+
+    await act(async () => {
+      hook.current.startDraft();
+    });
+    expect(hook.current.activeId).toBeNull();
+    expect(chrome.send.mock.calls.filter(([m]) => m.type === 'CREATE_CONVERSATION')).toHaveLength(0);
+
+    await act(async () => {
+      await hook.current.ensureActive();
+    });
+    expect(chrome.send.mock.calls.filter(([m]) => m.type === 'CREATE_CONVERSATION')).toHaveLength(1);
+    expect(hook.current.activeId).toBe('durable-new');
+  });
+
+  it('lists never show drafts, but the active draft stays resolvable', async () => {
+    const chrome = installChrome();
+    chrome.send.mockImplementation((async (message: { type: string }) => {
+      if (message.type === 'GET_CONVERSATIONS') return [{ ...durableConversation('draft-1', []), draft: true }, durableConversation('real-1', [])];
+      throw new Error(`unexpected message ${message.type}`);
+    }) as never);
+    const hook = renderHook(true);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // The newest real conversation is picked, never the draft.
+    expect(hook.current.activeId).toBe('real-1');
+    expect(hook.current.conversations.map((c) => c.id)).toEqual(['real-1']);
+    expect(hook.current.allConversations.map((c) => c.id)).toEqual(['draft-1', 'real-1']);
+
+    await act(async () => {
+      hook.current.select('draft-1');
+    });
+    expect(hook.current.activeConversation?.id).toBe('draft-1');
+    expect(hook.current.conversations.map((c) => c.id)).toEqual(['real-1']);
+  });
+
+  it('the first message after startDraft creates a draft record', async () => {
+    const chrome = installChrome();
+    const hook = renderHook(true);
+    await act(async () => {
+      hook.current.startDraft();
+      await hook.current.ensureActive();
+    });
+    const create = chrome.send.mock.calls.find(([m]) => m.type === 'CREATE_CONVERSATION');
+    expect(create?.[0]).toEqual(expect.objectContaining({ draft: true }));
+  });
+
   it('keeps the temporary session when history is disabled and does not create durable history', async () => {
     const chrome = installChrome();
     const hook = renderHook(false);

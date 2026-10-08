@@ -4,13 +4,11 @@ import type { SubtitleViewMode, UseTranslationReturn } from '@/entrypoints/sidep
 export interface TranscriptViewTabsProps {
   translation: UseTranslationReturn;
   cuesCount: number;
-  sourceLang?: string;
 }
 
 export function TranscriptViewTabs({
   translation,
   cuesCount,
-  sourceLang,
 }: TranscriptViewTabsProps) {
   const [requestedMode, setRequestedMode] = React.useState<'translation' | 'bilingual'>('translation');
 
@@ -70,21 +68,6 @@ export function TranscriptViewTabs({
   const totalCues = translation.progress?.total ?? cuesCount;
   const doneCues = translation.progress?.done ?? 0;
   const pct = totalCues > 0 ? Math.min(100, Math.max(0, Math.round((doneCues / totalCues) * 100))) : 0;
-
-  const footNote = React.useMemo(() => {
-    if (translation.translating) {
-      return 'Rendering…';
-    }
-    if (translation.viewMode === 'original') {
-      const raw = (sourceLang || 'English').toLowerCase();
-      const langLabel = raw.startsWith('zh') ? '中文' : 'English';
-      return `Source · ${langLabel}`;
-    }
-    if (translation.viewMode === 'translation') {
-      return 'Rendered · 中文';
-    }
-    return 'Bilingual';
-  }, [translation.translating, translation.viewMode, sourceLang]);
 
   return (
     <div className="mt-3.5">
@@ -162,9 +145,6 @@ export function TranscriptViewTabs({
             </>
           )}
         </div>
-        <span className="font-serif text-[10px] tracking-[0.2em] uppercase text-fg-faint shrink-0">
-          {footNote}
-        </span>
       </div>
       {translation.translating && (
         <div

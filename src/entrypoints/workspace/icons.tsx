@@ -285,3 +285,51 @@ export function ChevronLeftIcon({ className = 'w-4 h-4', ...props }: IconProps) 
     </svg>
   );
 }
+
+/**
+ * Every sidebar toggle shares one 32px box, 16px in from its window edge and
+ * centred 34px from the top — the search bar's midline — so folding either
+ * rail leaves its button exactly where it was.
+ */
+export const SIDEBAR_TOGGLE_CLASS =
+  'flex h-8 w-8 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer';
+
+/** Sidebar toggle for the left column — the same glyph collapses and expands it. */
+export function PanelLeftIcon({ className = 'w-4 h-4', ...props }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+      {...props}
+    >
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <path d="M9 4v16" />
+    </svg>
+  );
+}
+
+/** Sidebar toggle for the right column. */
+export function PanelRightIcon({ className = 'w-4 h-4', ...props }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+      {...props}
+    >
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <path d="M15 4v16" />
+    </svg>
+  );
+}

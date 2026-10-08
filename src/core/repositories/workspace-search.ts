@@ -271,8 +271,8 @@ export async function searchWorkspace(
   const activeCandidates: CandidateConversation[] = [];
   for (const row of snapshot.conversations) {
     if (!row || typeof row !== 'object') continue;
-    const conversation = row as { id?: unknown; title?: unknown; status?: unknown; updatedAt?: unknown; projectIds?: unknown };
-    if (!isUsableMembershipId(conversation.id) || conversation.status === 'deleted') continue;
+    const conversation = row as { id?: unknown; title?: unknown; status?: unknown; updatedAt?: unknown; projectIds?: unknown; draft?: unknown };
+    if (!isUsableMembershipId(conversation.id) || conversation.status === 'deleted' || conversation.draft === true) continue;
     if (typeof conversation.title !== 'string') continue;
     activeCandidates.push({
       id: conversation.id,

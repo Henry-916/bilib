@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { BrandMark } from '@/ui/components/BrandMark';
 import { videoKey as makeVideoKey, type VideoInfo, type VideoRef } from '@/core/transcript';
 import { send, type BilibiliPartsInfo } from '@/core/messaging';
 import type { VideoPart } from '@/capture/adapters/bilibili';
@@ -399,9 +400,8 @@ export function ProjectSelectDrawer({
       {/* Target Video */}
       {video ? (
         <div className="mx-4 shrink-0 border-b border-subtle pb-3.5 pt-3">
-          <div className="font-serif text-[10px] uppercase tracking-[0.22em] text-accent-label">Now Playing</div>
           <div
-            className="mt-1.5 line-clamp-2 font-serif text-[13.5px] leading-normal tracking-[0.02em] text-fg"
+            className="line-clamp-2 font-serif text-[13.5px] leading-normal tracking-[0.02em] text-fg"
             title={videoTitle}
           >
             {videoTitle}
@@ -504,7 +504,7 @@ export function ProjectSelectDrawer({
                     {part.title}
                   </span>
                   {isCurrent && (
-                    <span className="shrink-0 text-[11px] text-accent-text">✦ 当前</span>
+                    <span className="shrink-0 text-[11px] text-accent-text">当前</span>
                   )}
                 </label>
               );
@@ -731,14 +731,6 @@ export function ProjectSelectDrawer({
               disabled={isCreating}
               className={inputClass}
             />
-            <input
-              type="text"
-              placeholder="项目描述（选填）"
-              value={newProjectDesc}
-              onChange={(e) => setNewProjectDesc(e.target.value)}
-              disabled={isCreating}
-              className={inputClass}
-            />
             <div className="flex items-center justify-end gap-2 pt-0.5">
               <button
                 type="button"
@@ -812,7 +804,7 @@ export function ProjectSelectDrawer({
           </div>
         ) : projects.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-8 py-12 text-center">
-            <span aria-hidden="true" className="h-[9px] w-[9px] rotate-45 border border-accent" />
+            <BrandMark className="h-6 w-6" />
             <p className="mt-3.5 font-serif text-[14px] tracking-[0.02em] text-fg">暂无项目</p>
             <p className="mt-1.5 text-[12px] leading-relaxed text-fg-subtle">
               新建项目即可将当前视频放入其中整理与学习
@@ -846,9 +838,6 @@ export function ProjectSelectDrawer({
                   <div className="truncate font-serif text-[13.5px] tracking-[0.02em] text-fg">
                     {p.name}
                   </div>
-                  {p.description && (
-                    <div className="mt-0.5 truncate text-[11.5px] text-fg-subtle">{p.description}</div>
-                  )}
                 </div>
 
                 <div className="shrink-0">

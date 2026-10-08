@@ -159,7 +159,7 @@ describe('Home Component (Phase 5.1 / D6 / §0 P5.1)', () => {
   /* ------------------------------------------------ 1. Section Visibility */
 
   describe('Home Route and Layout Visibility', () => {
-    it('renders top primary create button and projects grid without continue-learning or import-active-tab', async () => {
+    it('renders no top create button, only the projects grid without continue-learning or import-active-tab', async () => {
       let renderer!: ReactTestRenderer;
       await act(async () => {
         renderer = create(
@@ -173,7 +173,7 @@ describe('Home Component (Phase 5.1 / D6 / §0 P5.1)', () => {
       });
 
       expect(renderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
-      expect(renderer.root.findAllByProps({ 'data-testid': 'home-create-project-btn' }).length).toBe(1);
+      expect(renderer.root.findAllByProps({ 'data-testid': 'home-create-project-btn' }).length).toBe(0);
       expect(renderer.root.findAllByProps({ 'data-testid': 'home-my-projects-section' }).length).toBe(1);
 
       // Verify retired continue-learning section & import active tab button are not rendered
@@ -195,7 +195,7 @@ describe('Home Component (Phase 5.1 / D6 / §0 P5.1)', () => {
       });
 
       expect(renderer.root.findAllByProps({ 'data-testid': 'workspace-home' }).length).toBe(1);
-      expect(renderer.root.findAllByProps({ 'data-testid': 'home-create-project-btn' }).length).toBe(1);
+      expect(renderer.root.findAllByProps({ 'data-testid': 'home-create-project-btn' }).length).toBe(0);
       expect(renderer.root.findAllByProps({ 'data-testid': 'home-create-project-card' }).length).toBe(1);
       expect(renderer.root.findAllByProps({ 'data-testid': 'home-my-projects-section' }).length).toBe(1);
       expect(renderer.root.findAllByProps({ 'data-testid': 'home-continue-learning-section' }).length).toBe(0);
@@ -235,7 +235,7 @@ describe('Home Component (Phase 5.1 / D6 / §0 P5.1)', () => {
       });
     });
 
-    it('top primary action and trailing card trigger onCreateProject', async () => {
+    it('trailing create card triggers onCreateProject', async () => {
       const onCreateProject = vi.fn();
       let renderer!: ReactTestRenderer;
 
@@ -250,15 +250,6 @@ describe('Home Component (Phase 5.1 / D6 / §0 P5.1)', () => {
         );
       });
 
-      // Top action [+ 新建项目]
-      const topCreateBtn = renderer.root.findByProps({
-        'data-testid': 'home-create-project-btn',
-      });
-      await act(async () => {
-        topCreateBtn.props.onClick();
-      });
-      expect(onCreateProject).toHaveBeenCalledTimes(1);
-
       // Trailing dashed create card in grid
       const trailingCard = renderer.root.findByProps({
         'data-testid': 'home-create-project-card',
@@ -266,7 +257,7 @@ describe('Home Component (Phase 5.1 / D6 / §0 P5.1)', () => {
       await act(async () => {
         trailingCard.props.onClick();
       });
-      expect(onCreateProject).toHaveBeenCalledTimes(2);
+      expect(onCreateProject).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -325,9 +316,8 @@ describe('Home Component (Phase 5.1 / D6 / §0 P5.1)', () => {
       expect(statsP1).toBeDefined();
     });
 
-    it('renders readiness status and progress bar when sources exist', async () => {
+    it('keeps cards compact: no readiness bar or recent-activity row', async () => {
       let renderer!: ReactTestRenderer;
-
       await act(async () => {
         renderer = create(
           <Home
@@ -338,44 +328,8 @@ describe('Home Component (Phase 5.1 / D6 / §0 P5.1)', () => {
           />,
         );
       });
-
-      const readinessText = renderer.root.findByProps({
-        'data-testid': 'home-project-readiness-p-1',
-      });
-      expect(readinessText.children).toContain('1 个可检索 · 1 个待处理');
-
-      const progressBar = renderer.root.findByProps({
-        'data-testid': 'home-project-readiness-progress-p-1',
-      });
-      expect(progressBar).toBeDefined();
-      const progressInner = progressBar.findByProps({
-        'data-testid': 'home-project-readiness-progress-bar-p-1',
-      });
-      // 1 ready out of 2 total => 50%
-      expect(progressInner.props.style?.width).toBe('50%');
-    });
-
-    it('renders recent activity timestamp factoring in conversation, source, and project updates', async () => {
-      let renderer!: ReactTestRenderer;
-
-      await act(async () => {
-        renderer = create(
-          <Home
-            projects={mockProjects}
-            conversations={mockConversations}
-            onNavigate={vi.fn()}
-            onCreateProject={vi.fn()}
-          />,
-        );
-      });
-
-      const recentActivity = renderer.root.findByProps({
-        'data-testid': 'home-project-recent-activity-p-1',
-      });
-      expect(recentActivity).toBeDefined();
-      // c-1 has updatedAt 80000 which is the latest for p-1
-      expect(recentActivity.findAllByType('span')[0]?.children).toContain('最近活动');
-      expect(recentActivity.findAllByType('span')[1]?.children.length).toBeGreaterThan(0);
+      expect(renderer.root.findAllByProps({ 'data-testid': 'home-project-readiness-progress-p-1' })).toHaveLength(0);
+      expect(renderer.root.findAllByProps({ 'data-testid': 'home-project-recent-activity-p-1' })).toHaveLength(0);
     });
   });
 });

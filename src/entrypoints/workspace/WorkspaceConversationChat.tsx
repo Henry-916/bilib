@@ -25,10 +25,12 @@ export function WorkspaceConversationChat({
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
 
+  // A conversation outside any project is a general chat, so it is as open to
+  // follow-ups as a project one; only the empty-state wording differs.
   const isScoped = Array.isArray(conversation.projectIds) && conversation.projectIds.length > 0;
   const isRestorationActive = chat.restoring || Boolean(chat.restorationError);
-  const isInputDisabled = !isScoped || chat.streaming || isRestorationActive;
-  const isSendDisabled = !isScoped || !draft.trim() || isRestorationActive;
+  const isInputDisabled = chat.streaming || isRestorationActive;
+  const isSendDisabled = !draft.trim() || isRestorationActive;
 
   const handleScroll = () => {
     const el = messagesContainerRef.current;
@@ -70,7 +72,7 @@ export function WorkspaceConversationChat({
         className="flex-1 min-h-0 overflow-y-auto px-10 pt-6 pb-2 justify-start"
         data-testid="workspace-chat-messages"
       >
-        <div className="max-w-[760px] mx-auto w-full flex flex-col gap-5">
+        <div className="stage-column flex flex-col gap-5">
           {/* Recovery state on history restoration failure */}
           {chat.restorationError ? (
             <div
@@ -105,9 +107,7 @@ export function WorkspaceConversationChat({
           {!chat.restoring && !chat.restorationError && chat.entries.length === 0 && (
             <div className="flex flex-col items-center justify-center py-12 text-center">
               <p className="text-xs font-medium text-fg-muted font-sans">
-                {isScoped
-                  ? '可以向关联的项目知识库提问，开始对话。'
-                  : '这段对话没有归入项目，只能查看。'}
+                {isScoped ? '可以向关联的项目知识库提问，开始对话。' : '问点什么，开始这段对话。'}
               </p>
             </div>
           )}
@@ -141,7 +141,7 @@ export function WorkspaceConversationChat({
 
       {/* Input Area (Composer Dock) */}
       <div className="px-10 pb-6 pt-3 shrink-0">
-        <div className="max-w-[760px] mx-auto w-full">
+        <div className="stage-column">
           <div className="bg-surface border border-input rounded-[7px] p-[5px_6px_6px_6px] shadow-[var(--vsub-shadow-dock)]">
             <label htmlFor="workspace-chat-textarea" className="sr-only">
               提问
@@ -152,13 +152,7 @@ export function WorkspaceConversationChat({
               data-testid="workspace-chat-textarea"
               rows={2}
               value={draft}
-              placeholder={
-                !isScoped
-                  ? '这段对话没有归入项目，只能查看'
-                  : isRestorationActive
-                    ? '会话历史加载中或加载失败，请稍后…'
-                    : '继续追问…'
-              }
+              placeholder={isRestorationActive ? '会话历史加载中或加载失败，请稍后…' : '继续追问…'}
               disabled={isInputDisabled}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={handleKeyDown}

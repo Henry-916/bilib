@@ -201,7 +201,7 @@ describe('Workspace unified search (P9B)', () => {
   async function mount(): Promise<ReactTestRenderer> {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
     return renderer;
   }

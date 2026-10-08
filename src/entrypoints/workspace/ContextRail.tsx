@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { flashRow, pageTurnStyle, usePageTurn } from '@/ui/motion';
 import type { Source } from '@/core/domain';
 import type { Conversation, Project } from '@/core/messaging';
 import type { MessageReference } from '@/core/references';
@@ -10,6 +11,7 @@ import { StatusDot } from '@/ui/components/StatusDot';
 import { SectionHeader } from '@/ui/components/SectionHeader';
 import { ConfirmAction } from './ConfirmAction';
 import { SourceKnowledgeStatusView } from './SourceKnowledge';
+import { KNOWLEDGE_READINESS_LABEL } from '@/core/knowledge-readiness';
 import { ProjectImportJobPanel } from './ProjectImportJobPanel';
 import { TranscriptViewTabs } from './TranscriptViewTabs';
 import { HitScaleRail } from './HitScaleRail';
@@ -18,15 +20,12 @@ import type { useProjectImportJob } from './useProjectImportJob';
 import {
   AlertCircleIcon,
   ChevronLeftIcon,
-  ChevronRightIcon,
   ClockIcon,
   ExternalLinkIcon,
   FolderIcon,
-  PlusIcon,
   RefreshIcon,
-  VideoIcon,
 } from './icons';
-import { EditIcon, SearchIcon, SettingsIcon, XIcon } from '@/entrypoints/sidepanel/icons';
+import { EditIcon, SearchIcon, XIcon } from '@/entrypoints/sidepanel/icons';
 
 export interface ContextRailProps {
   projects: Project[];
@@ -37,15 +36,12 @@ export interface ContextRailProps {
   sources: Source[];
   loadingSources: boolean;
   sourcesError: string | null;
-  onRefreshSources: () => void;
   knowledge: ReturnType<typeof useProjectKnowledgeStatus>;
   importJob: ReturnType<typeof useProjectImportJob>;
   isStreaming: boolean;
   onRemoveSource?: (sourceId: string) => Promise<void> | void;
   selectedSourceId?: string | null;
   onSelectSource?: (sourceId: string) => void;
-  collapsed?: boolean;
-  onToggleCollapse?: (collapsed: boolean) => void;
   /** Phase 3 Detail View Props */
   activeSource?: Source | null;
   transcript?: Transcript | null;
@@ -64,15 +60,12 @@ export function ContextRail({
   sources,
   loadingSources,
   sourcesError,
-  onRefreshSources,
   knowledge,
   importJob,
   isStreaming,
   onRemoveSource,
   selectedSourceId,
   onSelectSource,
-  collapsed = false,
-  onToggleCollapse,
   activeSource = null,
   transcript = null,
   transcriptLoading = false,
@@ -186,6 +179,7 @@ export function ContextRail({
         if (typeof el.focus === 'function') {
           el.focus();
         }
+        flashRow(el);
       }
     }
   }, [citedRanges, transcript?.cues]);
@@ -251,6 +245,9 @@ export function ContextRail({
     targetLang: 'zh-CN',
     sourceLang: transcript?.lang,
   });
+  // Turns the transcript's lines like pages whenever what they show changes:
+  // a 原文 / 译文 / 双语 switch, or a translation arriving for the current view.
+  const pageTurn = usePageTurn(`${translation.viewMode}:${Boolean(translation.translatedTranscript)}`);
 
   // Filtered cues based on transcript search query
   const trimmedSearch = transcriptSearchQuery.trim().toLowerCase();
@@ -271,71 +268,6 @@ export function ContextRail({
     return cues.map((c, i) => (isCueCited(c) ? i : -1)).filter((i) => i >= 0);
   }, [cues, citedRanges]);
 
-  if (collapsed) {
-    return (
-      <aside
-        className="flex w-12 shrink-0 flex-col items-center bg-shelf py-3 select-none"
-        data-testid="context-rail"
-        data-collapsed="true"
-      >
-        <div data-testid="context-rail-collapsed" className="flex flex-col items-center w-full space-y-3">
-          {/* Toggle/Expand button */}
-          <button
-            type="button"
-            data-testid="expand-context-rail-btn"
-            onClick={() => onToggleCollapse?.(false)}
-            className="flex h-8 w-8 items-center justify-center rounded text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors border-0 bg-transparent cursor-pointer"
-            title="展开右栏"
-            aria-label="展开右栏"
-          >
-            <ChevronLeftIcon className="h-4 w-4" />
-          </button>
-
-          {/* 来源数角标 */}
-          <button
-            type="button"
-            data-testid="rail-collapsed-sources-btn"
-            onClick={() => onToggleCollapse?.(false)}
-            className="relative flex h-8 w-8 items-center justify-center rounded text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors border-0 bg-transparent cursor-pointer"
-            title={`来源列表 (${safeSources.length})`}
-            aria-label={`来源列表 (${safeSources.length})`}
-          >
-            <VideoIcon className="h-4 w-4" />
-            <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[rgb(var(--vsub-accent-rgb)/0.14)] px-1 font-mono text-[9px] font-bold text-accent-text">
-              {safeSources.length}
-            </span>
-          </button>
-
-          {/* 导入任务进行中指示 */}
-          {importJob && (importJob.active || importJob.job) && (
-            <button
-              type="button"
-              data-testid="rail-collapsed-import-btn"
-              onClick={() => onToggleCollapse?.(false)}
-              className="flex h-8 w-8 items-center justify-center rounded text-accent hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] transition-colors border-0 bg-transparent cursor-pointer"
-              title={importJob.active ? '导入任务进行中' : '导入任务详情'}
-              aria-label={importJob.active ? '导入任务进行中' : '导入任务详情'}
-            >
-              <RefreshIcon className={`h-4 w-4 ${importJob.active ? 'animate-spin' : ''}`} />
-            </button>
-          )}
-
-          {/* 项目设置入口 */}
-          <button
-            type="button"
-            data-testid="rail-collapsed-settings-btn"
-            onClick={() => onToggleCollapse?.(false)}
-            className="flex h-8 w-8 items-center justify-center rounded text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors border-0 bg-transparent cursor-pointer"
-            title="项目设置"
-            aria-label="项目设置"
-          >
-            <SettingsIcon className="h-4 w-4" />
-          </button>
-        </div>
-      </aside>
-    );
-  }
-
   // View B: Source Detail Drill-in
   if (activeSource) {
     const totalLines = cues.length;
@@ -344,14 +276,18 @@ export function ContextRail({
     const showEn = translation.viewMode === 'original' || translation.viewMode === 'bilingual' || !hasTranslation;
     const showZh = (translation.viewMode === 'translation' || translation.viewMode === 'bilingual') && hasTranslation;
     const activeRange = citedRanges[activeHitIndex];
+    // 原文 / 译文 / 双语: lines turn in like pages, from the current citation outward.
+    const firstHitPosition = activeRange
+      ? Math.max(0, cues.findIndex((c) => c.fromMs < activeRange.toMs && c.toMs > activeRange.fromMs))
+      : 0;
 
     return (
       <aside
-        className="relative flex w-[360px] w-80 shrink-0 flex-col overflow-hidden bg-rail select-none"
+        className="relative flex h-full w-full flex-col overflow-hidden bg-rail select-none"
         data-testid="context-rail"
       >
         {/* View B Header */}
-        <div className="p-[14px_16px_0_18px] shrink-0">
+        <div className="p-[18px_16px_0_18px] shrink-0">
           <div className="flex items-center justify-between">
             <button
               type="button"
@@ -362,18 +298,7 @@ export function ContextRail({
               <ChevronLeftIcon className="h-3.5 w-3.5" />
               <span>来源列表</span>
             </button>
-            {onToggleCollapse && (
-              <button
-                type="button"
-                data-testid="collapse-context-rail-btn"
-                onClick={() => onToggleCollapse(true)}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer"
-                title="折叠右栏"
-                aria-label="折叠右栏"
-              >
-                <ChevronRightIcon className="h-3.5 w-3.5" />
-              </button>
-            )}
+            <span aria-hidden="true" className="h-8 w-8 shrink-0" />
           </div>
 
           <div className="flex items-start justify-between gap-2 mt-3">
@@ -435,12 +360,10 @@ export function ContextRail({
           <TranscriptViewTabs
             translation={translation}
             cuesCount={totalLines}
-            sourceLang={transcript?.lang}
           />
 
           {/* Search Transcript Input Box */}
           <div className="relative mt-3 flex items-center gap-2 rounded border border-input bg-surface px-2.5 py-1.5">
-            <span className="font-mono text-[11px] text-accent-label" aria-hidden="true">✦</span>
             <input
               type="search"
               data-testid="transcript-search-input"
@@ -528,16 +451,16 @@ export function ContextRail({
             ) : !activeSource.video ? (
               <div
                 data-testid="reading-transcript-empty"
-                className="rounded border border-dashed border-[rgb(var(--vsub-accent-rgb)/0.18)] p-8 text-center font-sans text-xs text-fg-subtle"
+                className="p-8 text-center font-sans text-xs text-fg-subtle"
               >
-                该来源未关联视频信息，暂无逐字稿。
+                没有逐字稿。
               </div>
             ) : cues.length === 0 ? (
               <div
                 data-testid="reading-transcript-empty"
-                className="rounded border border-dashed border-[rgb(var(--vsub-accent-rgb)/0.18)] p-8 text-center font-sans text-xs text-fg-subtle"
+                className="p-8 text-center font-sans text-xs text-fg-subtle"
               >
-                暂无逐字稿内容。可在侧边栏获取字幕或建立语音识别。
+                还没有逐字稿，可在侧边栏抓取字幕。
               </div>
             ) : (
               <div data-testid="reading-transcript-content">
@@ -599,7 +522,11 @@ export function ContextRail({
                         >
                           {cited ? '✦ ' : ''}{formatTimestamp(cue.fromMs)}
                         </span>
-                        <span className="flex flex-1 min-w-0 flex-col gap-[3px]">
+                        <span
+                          key={pageTurn.key}
+                          className={`flex flex-1 min-w-0 flex-col gap-[3px]${pageTurn.turning ? ' page-turn' : ''}`}
+                          style={pageTurn.turning ? pageTurnStyle(Math.abs(idx - firstHitPosition)) : undefined}
+                        >
                           {showEn && (
                             <span
                               lang="en"
@@ -641,54 +568,27 @@ export function ContextRail({
   // View A: Sources List (Default)
   return (
     <aside
-      className="flex w-[360px] shrink-0 flex-col overflow-hidden bg-rail select-none"
+      className="flex h-full w-full flex-col overflow-hidden bg-rail select-none"
       data-testid="context-rail"
     >
-        {/* Rail Header: SOURCES + 计数 + 项目名 + 刷新 + 折叠按钮 */}
-        <div className="p-[16px_16px_0_18px] shrink-0">
+        {/* Rail Header: 来源计数 + 折叠按钮 */}
+        <div className="p-[18px_16px_0_18px] shrink-0">
         <div className="flex items-center justify-between">
           <div className="flex items-baseline gap-2">
             <span
-              className="font-serif text-[10px] tracking-[0.22em] uppercase text-accent-label"
-              data-testid="context-rail-title"
-            >
-              Sources
-            </span>
-            <span
-              className="font-mono text-[10px] text-fg-subtle"
+              className="font-sans text-xs text-fg-subtle"
               data-testid="context-rail-count"
             >
-              {safeSources.length}
+              {safeSources.length} 个来源
             </span>
           </div>
-          {onToggleCollapse && (
-            <button
-              type="button"
-              data-testid="collapse-context-rail-btn"
-              onClick={() => onToggleCollapse(true)}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer"
-              title="折叠右栏"
-              aria-label="折叠右栏"
-            >
-              <ChevronRightIcon className="h-3.5 w-3.5" />
-            </button>
-          )}
+          <span aria-hidden="true" className="h-8 w-8 shrink-0" />
         </div>
 
         <div className="flex items-center justify-between mt-1">
           <span className="font-sans text-[12.5px] text-fg-muted truncate">
             {focusedProject ? focusedProject.name : '项目来源'}
           </span>
-          <button
-            type="button"
-            onClick={onRefreshSources}
-            disabled={loadingSources}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded border-0 bg-transparent text-fg-subtle hover:bg-[rgb(var(--vsub-accent-rgb)/0.08)] hover:text-fg transition-colors cursor-pointer disabled:opacity-50"
-            title="刷新来源列表"
-            aria-label="刷新来源列表"
-          >
-            <RefreshIcon className={`h-3 w-3 ${loadingSources ? 'animate-spin' : ''}`} />
-          </button>
         </div>
 
         {/* Legacy hidden header testid for backward compatibility */}
@@ -722,11 +622,11 @@ export function ContextRail({
 
         {loadingSources && safeSources.length === 0 ? (
           <div className="py-4 text-center text-xs text-fg-subtle">
-            正在读取该项目的知识来源…
+            正在读取…
           </div>
         ) : safeSources.length === 0 ? (
-          <div className="rounded border border-dashed border-[rgb(var(--vsub-accent-rgb)/0.2)] p-3 text-center text-[11px] text-fg-subtle">
-            暂无关联来源视频
+          <div className="px-1.5 py-3 text-[12px] leading-relaxed text-fg-subtle">
+            还没有视频。在侧边栏点「加入项目」，正在看的就收进来了。
           </div>
         ) : (
           <div className="flex flex-col gap-0.5">
@@ -741,7 +641,6 @@ export function ContextRail({
                     return {
                       className: 'bg-ok',
                       title: '已索引',
-                      text: '可检索',
                       textClass: 'text-fg-subtle',
                       action: null,
                     };
@@ -749,7 +648,6 @@ export function ContextRail({
                     return {
                       className: 'border border-accent bg-[linear-gradient(90deg,var(--vsub-accent)_50%,transparent_50%)]',
                       title: '索引中',
-                      text: '建立中…',
                       textClass: 'text-accent-text',
                       action: null,
                     };
@@ -757,7 +655,6 @@ export function ContextRail({
                     return {
                       className: 'bg-danger',
                       title: '失败',
-                      text: '建立失败',
                       textClass: 'text-danger',
                       action: null,
                     };
@@ -765,7 +662,6 @@ export function ContextRail({
                     return {
                       className: 'border border-warn bg-transparent',
                       title: '未就绪',
-                      text: '缺字幕',
                       textClass: 'text-warn',
                       action: null,
                     };
@@ -773,7 +669,6 @@ export function ContextRail({
                     return {
                       className: 'border border-[var(--vsub-fg-faint)] bg-transparent',
                       title: '未就绪',
-                      text: '未建立',
                       textClass: 'text-fg-subtle',
                       action: null,
                     };
@@ -781,7 +676,6 @@ export function ContextRail({
                     return {
                       className: 'border border-[var(--vsub-fg-faint)] bg-transparent',
                       title: '未就绪',
-                      text: '未建立',
                       textClass: 'text-fg-subtle',
                       action: null,
                     };
@@ -844,13 +738,18 @@ export function ContextRail({
                           <span className="font-mono text-[10px] text-fg-faint">·</span>
                         </>
                       )}
-                      <span className={`font-sans text-[11.5px] ${dotInfo.textClass}`}>
-                        {dotInfo.text}
+                      <span
+                        data-testid={`source-readiness-${source.id}`}
+                        data-readiness={readiness ?? 'pending'}
+                        className={`font-sans text-[11.5px] ${dotInfo.textClass}`}
+                      >
+                        {KNOWLEDGE_READINESS_LABEL[readiness ?? 'pending']}
                       </span>
                     </div>
 
                     <div className="mt-1">
                       <SourceKnowledgeStatusView
+                        compact
                         sourceId={source.id}
                         status={knowledge?.state?.byId[source.id]}
                         retryPending={knowledge?.pendingRetries.has(source.id)}
@@ -902,35 +801,6 @@ export function ContextRail({
         )}
       </div>
 
-      {/* Rail Bottom: 导入来源 button */}
-      <div className="p-[12px_16px_14px_16px] shrink-0">
-        <button
-          type="button"
-          data-testid="rail-import-source-btn"
-          className="w-full h-[34px] flex items-center justify-center gap-1.5 border border-dashed border-[rgb(var(--vsub-accent-rgb)/0.26)] bg-transparent rounded text-fg-muted hover:text-fg hover:border-[rgb(var(--vsub-accent-rgb)/0.4)] text-[12.5px] font-sans transition-colors cursor-pointer"
-        >
-          <PlusIcon className="h-3.5 w-3.5" />
-          <span>导入来源</span>
-        </button>
-        <div className="flex items-center gap-3 mt-2.5 text-[11px] text-fg-faint font-sans">
-          <span className="flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-ok shrink-0" />
-            可检索
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full border border-accent bg-[linear-gradient(90deg,var(--vsub-accent)_50%,transparent_50%)] shrink-0" />
-            建立中
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full border border-[var(--vsub-fg-faint)] bg-transparent shrink-0" />
-            未建立
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-danger shrink-0" />
-            失败
-          </span>
-        </div>
-      </div>
     </aside>
   );
 }

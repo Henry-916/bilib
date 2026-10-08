@@ -116,7 +116,7 @@ describe('Workspace Project Knowledge & Sources in ContextRail (Phase 2)', () =>
   async function mount(): Promise<ReactTestRenderer> {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
     return renderer;
   }
@@ -150,7 +150,7 @@ describe('Workspace Project Knowledge & Sources in ContextRail (Phase 2)', () =>
     const renderer = await mount();
     await selectProject(renderer, 'p-a');
 
-    expect(text(byTestId(renderer.root, 'project-sources-section'))).toContain('暂无关联来源视频');
+    expect(text(byTestId(renderer.root, 'project-sources-section'))).toContain('还没有视频');
 
     // Test sources error state
     sendMock.mockImplementation(async (msg: Message) => {

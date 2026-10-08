@@ -1,4 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { rippleFrom } from '@/ui/motion';
+import { ThinkingTV } from '@/ui/components/ThinkingTV';
 import type { ChatAttachment } from '@/core/messaging';
 import { send } from '@/core/messaging';
 import type { MessageReference } from '@/core/references';
@@ -85,39 +87,6 @@ function getSourceQuote(
   return content || null;
 }
 
-/**
- * Counts total distinct cues from current video covered by the message's trusted references.
- * Strict provenance: ref.video != null && ref.video.tid === currentVideo.tid && ref.video.vid === currentVideo.vid
- * Returns null if no genuine count can be determined (cross-video, no cues, or no overlap).
- */
-function getCoveredCueCount(
-  references: MessageReferenceWithVideo[],
-  currentVideo: VideoInfo | null | undefined,
-  currentCues: Cue[] | undefined,
-): number | null {
-  if (!currentVideo || !currentCues || currentCues.length === 0) return null;
-
-  const matchedIndices = new Set<number>();
-  for (const ref of references) {
-    if (
-      !ref.video ||
-      ref.video.tid !== currentVideo.tid ||
-      ref.video.vid !== currentVideo.vid
-    ) {
-      continue;
-    }
-    if (typeof ref.fromMs !== 'number' || typeof ref.toMs !== 'number') continue;
-
-    for (const cue of currentCues) {
-      if (cue.fromMs < ref.toMs && cue.toMs > ref.fromMs) {
-        matchedIndices.add(cue.idx);
-      }
-    }
-  }
-
-  return matchedIndices.size > 0 ? matchedIndices.size : null;
-}
-
 export function ChatMessageBubble({
   entry,
   onSeek,
@@ -169,22 +138,8 @@ export function ChatMessageBubble({
     !hasTools &&
     !hasReferences;
 
-  // Genuine cues read annotation count
-  const annotationCueCount = hasReferences
-    ? getCoveredCueCount(references, currentVideo, currentCues)
-    : null;
-
   return (
     <div className="space-y-2.5" data-testid="assistant-message-bubble">
-      {annotationCueCount !== null ? (
-        <div
-          data-testid="assistant-annotation-count"
-          className="font-serif text-[10px] uppercase tracking-[0.2em] text-accent-label"
-        >
-          ANNOTATION · {annotationCueCount} CUES READ
-        </div>
-      ) : null}
-
       {entry.reasoning ? (
         <Reasoning text={entry.reasoning} answering={Boolean(entry.text)} />
       ) : null}
@@ -232,7 +187,7 @@ export function ChatMessageBubble({
 /**
  * Ex Libris two-level citation rendering hierarchy per §3.3:
  * Level 1: PlateCard for the first reference IF AND ONLY IF references[0] is strictly locally quotable.
- * Level 2: Footnote time pills for all other references ("Also ✦1:19:04...").
+ * Level 2: Footnote time pills for all other references ("✦ 1:19:04...").
  * Fallback: If references[0] is not locally quotable, render zero PlateCards and ALL refs as clickable pills.
  */
 function ExLibrisReferenceSection({
@@ -330,7 +285,7 @@ function ExLibrisReferenceSection({
 
   const getFooterTimeLabel = (ref: MessageReferenceWithVideo) => {
     const timeRange = formatReferenceRange(ref.fromMs, ref.toMs);
-    return timeRange ? `✦ ${timeRange} — 跳到这里` : '✦ 跳到这里';
+    return timeRange ? `✦ ${timeRange} — 跳到这里` : '跳到这里';
   };
 
   return (
@@ -338,7 +293,6 @@ function ExLibrisReferenceSection({
       {plateRef && plateQuote ? (
         <div data-testid="reference-item">
           <PlateCard
-            label="Cited Passage"
             testId="plate-card"
             footer={
               <span data-testid="plate-jump-button">
@@ -347,9 +301,10 @@ function ExLibrisReferenceSection({
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    rippleFrom(e.currentTarget);
                     onReferenceTime(plateRef);
                   }}
-                  className="inline-flex cursor-pointer items-center justify-center border-0 bg-transparent p-0 font-mono text-[9.5px] tracking-[0.1em] text-accent-text transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                  className="inline-flex cursor-pointer items-center justify-center rounded-[3px] border-0 bg-transparent px-1 py-0.5 font-mono text-[9.5px] tracking-[0.1em] text-accent-text transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
                   title={getFooterTimeLabel(plateRef)}
                   aria-label={getFooterTimeLabel(plateRef)}
                   data-testid="reference-time-chip"
@@ -403,9 +358,6 @@ function ExLibrisReferenceSection({
 
       {footnoteRefs.length > 0 ? (
         <div className="relative flex flex-wrap items-center gap-1.5" data-testid="footnote-cites-row">
-          <span className="font-serif text-[11px] uppercase tracking-[0.14em] text-fg-subtle">
-            Also
-          </span>
           {footnoteRefs.map(({ ref, sourceQuote }, index) => (
             <FootnotePill
               key={ref.id}
@@ -439,7 +391,7 @@ function FootnotePill({
       ? formatTimestamp(reference.fromMs)
       : ''
   );
-  const stampLabel = timeRange ? `✦ ${timeRange}` : '✦ 来源';
+  const stampLabel = timeRange ? `✦ ${timeRange}` : '来源';
   const hasTip = Boolean(sourceQuote?.en);
   const sanitizedRefId = (reference.id || String(index)).replace(/[^a-zA-Z0-9_-]/g, '_');
   const sanitizedReactId = reactId.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -457,6 +409,7 @@ function FootnotePill({
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
+          rippleFrom(e.currentTarget);
           onReferenceTime(reference);
         }}
         onFocus={() => hasTip && setShowTip(true)}
@@ -527,11 +480,7 @@ export function Waiting() {
       className="flex items-center gap-2 py-1 text-meta text-fg-subtle"
       data-testid="waiting-indicator"
     >
-      <div className="flex items-center gap-1">
-        <span className="h-1.5 w-1.5 animate-dot-1 rounded-full bg-accent" />
-        <span className="h-1.5 w-1.5 animate-dot-2 rounded-full bg-accent" />
-        <span className="h-1.5 w-1.5 animate-dot-3 rounded-full bg-accent" />
-      </div>
+      <ThinkingTV className="h-[18px] w-[18px]" />
       <span>正在思考…</span>
     </div>
   );
@@ -557,7 +506,11 @@ export function Reasoning({ text, answering }: { text: string; answering: boolea
         onClick={() => setOverride(!open)}
         data-testid="reasoning-toggle"
       >
-        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+        {answering ? (
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+        ) : (
+          <ThinkingTV className="h-3.5 w-3.5" />
+        )}
         <span>{answering ? '思考过程' : '正在思考…'}</span>
         <ChevronRightIcon
           className={`ml-auto h-3.5 w-3.5 shrink-0 text-fg-subtle transition-transform duration-200 motion-reduce:transition-none ${open ? 'rotate-90' : ''}`}

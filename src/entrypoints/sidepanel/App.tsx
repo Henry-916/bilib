@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { pageTurnStyle, useJustPromoted, usePageTurn } from '@/ui/motion';
+import { BrandMark } from '@/ui/components/BrandMark';
 import type { MessageReference } from '@/core/references';
 import { searchTranscript } from '@/core/search';
 import {
@@ -314,6 +316,8 @@ export function App() {
     state.video,
     saveHistory == null ? undefined : { saveHistory },
   );
+  // Its first answer landed and the worker named it: reveal the title line.
+  const conversationJustPromoted = useJustPromoted(conversations.activeConversation);
   // Keep this call exactly once. Temporary conversation ids are valid chat
   // session ids and allow useChat/background to retain in-memory history.
   const chat = useChat(conversations.activeId, tabId);
@@ -515,7 +519,6 @@ export function App() {
     return { duration, site: SITE_LABEL[video.tid] };
   }, [state.video]);
 
-  const cueCount = state.transcript?.cues.length ?? asr.cues.length;
 
   const isProjectScoped =
     saveHistory === true &&
@@ -808,10 +811,10 @@ export function App() {
       },
       {
         id: 'open-workspace',
-        label: '打开 Workspace',
+        label: '打开工作区',
         icon: <WorkspaceIcon className="h-3.5 w-3.5 text-fg-subtle" />,
-        title: '打开 Workspace',
-        'aria-label': '打开 Workspace',
+        title: '打开工作区',
+        'aria-label': '打开工作区',
         'data-testid': 'open-workspace-btn',
         onClick: handleOpenWorkspace,
       },
@@ -1094,64 +1097,8 @@ export function App() {
 
   return (
     <div className="relative flex h-screen flex-col bg-panel text-body text-fg">
-      <header className="relative flex flex-col shrink-0 px-4 pt-[14px]">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-[7px] min-w-0">
-            <span
-              className="h-[7px] w-[7px] shrink-0 rotate-45 border border-accent"
-              aria-hidden="true"
-            />
-            <span className="font-serif text-[11.5px] uppercase tracking-[0.22em] text-accent font-normal">
-              Bilib
-            </span>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-0.5" data-testid="sidepanel-header-actions">
-            <IconButton
-              icon={<PlusIcon className="h-4 w-4" />}
-              label="新建会话"
-              title="新建会话"
-              aria-label="新建会话"
-              size="sm"
-              onClick={() => {
-                setQueueError(null);
-                void conversations.create().catch((error: unknown) => {
-                  setQueueError(error instanceof Error ? error.message : String(error));
-                });
-              }}
-            />
-            <OverflowMenu
-              triggerLabel="更多操作"
-              data-testid="sidepanel-overflow-menu"
-              triggerIcon={
-                <svg className="h-4 w-4 text-fg-subtle" viewBox="0 0 16 16" fill="currentColor">
-                  <circle cx="3" cy="8" r="1.5" />
-                  <circle cx="8" cy="8" r="1.5" />
-                  <circle cx="13" cy="8" r="1.5" />
-                </svg>
-              }
-              items={overflowMenuItems}
-            />
-          </div>
-        </div>
-
-        <ConversationDrawer
-          isOpen={showHistory}
-          onClose={() => setShowHistory(false)}
-          convs={conversations}
-          onExportConversation={handleExportConversation}
-        />
-
-        {(asr.error || asr.stage) && (
-          <div className="space-y-1 pt-1.5">
-            {asr.error && <Note kind="error">{asr.error}</Note>}
-            {asr.stage && <Note kind="info">{asr.stage}</Note>}
-          </div>
-        )}
-      </header>
-
-      {/* Tabs */}
-      <nav className="flex items-baseline justify-between gap-3 px-4 pt-[13px] shrink-0">
+      {/* Tabs + header actions */}
+      <header className="relative flex items-center justify-between gap-3 px-4 pt-[12px] shrink-0">
         <div className="flex gap-5" role="tablist">
           {(['chat', 'transcript'] as const).map((name) => {
             const active = tab === name;
@@ -1176,24 +1123,49 @@ export function App() {
                 onClick={() => handleSelectTab(name)}
               >
                 <span>{TAB_LABEL[name]}</span>
-                {isTranscript && cueCount > 0 ? (
-                  <span
-                    data-testid="tab-transcript-count"
-                    className={`font-mono text-[10px] ${active ? 'text-accent-label' : 'text-fg-subtle'}`}
-                  >
-                    {cueCount}
-                  </span>
-                ) : null}
               </button>
             );
           })}
         </div>
-        {hasVideo ? (
-          <span className="font-mono text-[9.5px] tracking-[0.1em] text-fg-subtle shrink-0">
-            {formatTimestamp(state.currentMs)} · STAMPED
-          </span>
-        ) : null}
-      </nav>
+        <div className="flex shrink-0 items-center gap-0.5" data-testid="sidepanel-header-actions">
+          <IconButton
+            icon={<PlusIcon className="h-4 w-4" />}
+            label="新建会话"
+            title="新建会话"
+            aria-label="新建会话"
+            size="sm"
+            onClick={() => {
+              setQueueError(null);
+              conversations.startDraft();
+            }}
+          />
+          <OverflowMenu
+            triggerLabel="更多操作"
+            data-testid="sidepanel-overflow-menu"
+            triggerIcon={
+              <svg className="h-4 w-4 text-fg-subtle" viewBox="0 0 16 16" fill="currentColor">
+                <circle cx="3" cy="8" r="1.5" />
+                <circle cx="8" cy="8" r="1.5" />
+                <circle cx="13" cy="8" r="1.5" />
+              </svg>
+            }
+            items={overflowMenuItems}
+          />
+        </div>
+        <ConversationDrawer
+          isOpen={showHistory}
+          onClose={() => setShowHistory(false)}
+          convs={conversations}
+          onExportConversation={handleExportConversation}
+        />
+      </header>
+
+      {(asr.error || asr.stage) && (
+        <div className="space-y-1 px-4 pt-1.5 shrink-0">
+          {asr.error && <Note kind="error">{asr.error}</Note>}
+          {asr.stage && <Note kind="info">{asr.stage}</Note>}
+        </div>
+      )}
 
       {/* 唯一一条线 */}
       <div className="mx-4 h-[1px] bg-border shrink-0" />
@@ -1213,11 +1185,11 @@ export function App() {
               {state.video?.title ?? '此标签页没有视频'}
               {videoMeta ? ` · ${videoMeta.duration}` : ''}
             </span>
-            {tab === 'chat' && conversations.activeConversation?.title ? (
+            {tab === 'chat' && conversations.activeConversation?.title && !conversations.activeConversation.draft ? (
               <>
                 <span aria-hidden="true" className="opacity-40">·</span>
                 <span
-                  className="truncate text-fg-muted"
+                  className={`truncate text-fg-muted${conversationJustPromoted ? ' title-reveal' : ''}`}
                   title={conversations.activeConversation.title}
                 >
                   {conversations.activeConversation.title}
@@ -1230,17 +1202,6 @@ export function App() {
             className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-meta text-fg-muted"
             data-testid="chat-context-area"
           >
-            {videoMeta ? (
-              <span
-                data-testid="sidepanel-video-meta"
-                className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px] leading-none text-fg-subtle"
-              >
-                <span>{videoMeta.duration}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-medium text-accent-text">{videoMeta.site}</span>
-              </span>
-            ) : null}
-
             {isScopeProjectsPending ? (
               <span data-testid="chat-context-scope-loading" className="text-[11px] text-fg-subtle">
                 项目加载中…
@@ -1277,10 +1238,10 @@ export function App() {
         </div>
       ) : (
         <div className="flex flex-col gap-1 px-4 pt-2.5 font-mono text-[10px] text-fg-subtle shrink-0">
-          {tab === 'chat' && conversations.activeConversation?.title ? (
+          {tab === 'chat' && conversations.activeConversation?.title && !conversations.activeConversation.draft ? (
             <div className="flex items-center gap-2 min-w-0">
               <span
-                className="truncate text-fg-muted"
+                className={`truncate text-fg-muted${conversationJustPromoted ? ' title-reveal' : ''}`}
                 title={conversations.activeConversation.title}
               >
                 {conversations.activeConversation.title}
@@ -1322,11 +1283,7 @@ export function App() {
                   </div>
                 )}
               </>
-            ) : (
-              <span data-testid="chat-context-empty" className="text-[11px] text-fg-subtle">
-                无上下文
-              </span>
-            )}
+            ) : null}
           </div>
         </div>
       )}
@@ -1488,9 +1445,13 @@ function ChatPane({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex-1 space-y-3.5 overflow-y-auto p-3.5">
+      <div className="flex flex-1 flex-col space-y-3.5 overflow-y-auto p-3.5">
         {chat.entries.length === 0 && (
-          <div className="space-y-3.5 p-2 text-fg-muted">
+          <div
+            className={`space-y-3.5 p-2 text-fg-muted ${
+              !hasVideo && !isProjectScoped ? 'flex flex-1 flex-col justify-center pb-[18%]' : ''
+            }`}
+          >
             {hasVideo ? null : isProjectScoped ? (
               /*
                * No card: with a video the composer placeholder and the prompt
@@ -1505,19 +1466,13 @@ function ChatPane({
             ) : (
               <EmptyStateCard
                 testId="empty-state-no-video"
-                kicker="AWAITING A FOLIO"
-                title="这一页还没有视频。"
-                description="在这个标签页打开 YouTube 或哔哩哔哩的视频，我会自动翻到那一页；也可以先去工作区，翻已经读过的。"
+                icon={<BrandMark className="h-9 w-9" />}
+                title="打开一个 B 站视频，开始提问"
                 primaryAction={{
                   label: '打开工作区',
                   icon: <WorkspaceIcon className="h-3.5 w-3.5" />,
                   onClick: onOpenWorkspace,
                   testId: 'empty-state-open-workspace',
-                }}
-                secondaryAction={{
-                  label: '支持的站点',
-                  onClick: () => void chrome.tabs.create({ url: chrome.runtime.getURL('options.html#sites') }),
-                  testId: 'empty-state-supported-sites',
                 }}
               />
             )}
@@ -1590,7 +1545,7 @@ function ChatPane({
           >
             <div className="flex items-center gap-1.5 min-w-0">
               <AlertCircleIcon className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">当前视频暂无字幕，对话将基于无字幕模式降级运行。</span>
+              <span className="truncate">这个视频还没有字幕</span>
             </div>
             <button
               type="button"
@@ -1749,7 +1704,7 @@ function ChatInput({
       : '就整片展开探讨…'
     : isProjectScoped
       ? '向项目知识提问…'
-      : '先打开一个视频，再回来问我';
+      : '问点什么…';
 
   return (
     <div className="space-y-2.5 px-4 pb-4 pt-1">
@@ -1973,17 +1928,6 @@ const FONT_SIZE_STYLES = {
   },
 } as const;
 
-const TARGET_LANG_NAMES: Record<string, string> = {
-  'zh-CN': '中文',
-  en: 'English',
-  ja: '日本語',
-  ko: '한국어',
-};
-
-function getTargetLangLabel(code: string): string {
-  return TARGET_LANG_NAMES[code] || code;
-}
-
 function ExportTranscriptMenu({
   title,
   video,
@@ -2205,6 +2149,12 @@ function TranscriptPane({
     () => (searchResults ? searchResults.map((result) => result.cue) : cues),
     [cues, searchResults],
   );
+  // 原文 / 译文 / 双语: lines turn in like pages, rippling out from the playing line.
+  const pageTurn = usePageTurn(translation.viewMode);
+  const activePosition = useMemo(
+    () => Math.max(0, displayedCues.findIndex((cue) => cue.idx === activeIdx)),
+    [displayedCues, activeIdx],
+  );
 
   /**
    * Parks the playing line on the panel's eye line.
@@ -2309,26 +2259,6 @@ function TranscriptPane({
   const doneCues = translation.progress?.done ?? 0;
   const safePct = totalCues > 0 ? Math.min(100, Math.max(0, Math.round((doneCues / totalCues) * 100))) : 0;
 
-  const bottomLabel = useMemo(() => {
-    if (translation.translating) {
-      return 'RENDERING…';
-    }
-    if (translation.viewMode === 'original') {
-      const raw = (primaryLang || 'English').toLowerCase();
-      const label = raw.startsWith('en')
-        ? 'ENGLISH'
-        : raw.startsWith('zh')
-          ? '中文'
-          : (primaryLang || 'ENGLISH').toUpperCase();
-      return `SOURCE · ${label}`;
-    }
-    if (translation.viewMode === 'translation') {
-      const targetLabel = getTargetLangLabel(subtitleSettings.targetLang);
-      return `RENDERED · ${targetLabel.toUpperCase()}`;
-    }
-    return 'BILINGUAL PLATE';
-  }, [translation.translating, translation.viewMode, primaryLang, subtitleSettings.targetLang]);
-
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="transcript-pane" onMouseUp={handleMouseUp}>
       {/* Toolbar */}
@@ -2426,7 +2356,6 @@ function TranscriptPane({
       {/* Subtitle Search Box */}
       <div className="px-3.5 pt-2.5 pb-1 shrink-0">
         <div className="flex items-center gap-2 rounded-[4px] border border-input bg-surface px-2.5 py-1.5 focus-within:border-[rgb(var(--vsub-accent-rgb)/0.4)] transition-colors">
-          <span className="font-mono text-accent-label text-[11px] shrink-0 select-none">✦</span>
           <input
             type="search"
             className="flex-1 min-w-0 border-0 bg-transparent font-serif text-[13.5px] text-fg outline-none placeholder:text-fg-subtle"
@@ -2457,7 +2386,7 @@ function TranscriptPane({
         </p>
       ) : (
         <div ref={listRef} className="relative flex-1 space-y-1 overflow-y-auto px-3.5 py-2">
-          {displayedCues.map((cue) => {
+          {displayedCues.map((cue, position) => {
             const isActive = cue.idx === activeIdx;
             const translatedText = translation.alignments[cue.idx]?.translatedCue?.content;
             const matches = searchMap?.get(cue.idx);
@@ -2485,9 +2414,11 @@ function TranscriptPane({
                   {isActive ? '✦ ' : ''}{formatTimestamp(cue.fromMs)}
                 </span>
                 <span
+                  key={pageTurn.key}
                   className={`lines flex min-w-0 flex-1 flex-col gap-0.5 font-serif ${sizeStyle.cueText} leading-snug ${
                     isActive ? 'text-fg' : 'text-fg-quiet'
-                  }`}
+                  }${pageTurn.turning ? ' page-turn' : ''}`}
+                  style={pageTurn.turning ? pageTurnStyle(Math.abs(position - activePosition)) : undefined}
                 >
                   {translation.viewMode === 'translation' && translatedText ? (
                     <span className="zh row-in font-serif text-[13px] leading-[1.65] text-fg-quiet">
@@ -2516,17 +2447,11 @@ function TranscriptPane({
         </div>
       )}
 
-      {/* Bottom band: language label on left, export on right */}
+      {/* Bottom band: export menu */}
       <div
         data-testid="transcript-bottom-band"
-        className="flex shrink-0 items-center justify-between px-4 py-2 border-t border-transparent"
+        className="flex shrink-0 items-center justify-end px-4 py-2 border-t border-transparent"
       >
-        <span
-          data-testid="transcript-bottom-label"
-          className="text-[10px] uppercase tracking-[0.2em] font-serif text-fg-faint"
-        >
-          {bottomLabel}
-        </span>
         <ExportTranscriptMenu
           title={title}
           video={video}

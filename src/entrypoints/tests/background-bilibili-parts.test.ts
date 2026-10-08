@@ -33,6 +33,7 @@ vi.mock('@/core/storage', () => ({
 vi.mock('@/core/db', () => ({
   STORES: { conversations: 'conversations', messages: 'messages' },
   dbClear: vi.fn(),
+  dbTransaction: vi.fn(async () => []),
 }));
 
 let onMessageListener:

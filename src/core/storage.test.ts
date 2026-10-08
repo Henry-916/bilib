@@ -226,13 +226,17 @@ describe('storage settings migration and update', () => {
       expect(migrateSettings({ schemaVersion: 2, quickPrompts: mine }).quickPrompts).toEqual(mine);
     });
 
-    it('falls back to the defaults for a missing or empty list', () => {
+    it('falls back to the defaults only for a missing list', () => {
       expect(migrateSettings({ schemaVersion: 2 }).quickPrompts).toEqual(
         DEFAULT_SETTINGS.quickPrompts,
       );
-      expect(migrateSettings({ schemaVersion: 2, quickPrompts: [] }).quickPrompts).toEqual(
-        DEFAULT_SETTINGS.quickPrompts,
-      );
+    });
+
+    it('keeps an emptied list, so deleting every prompt sticks', () => {
+      expect(migrateSettings({ schemaVersion: 2, quickPrompts: [] }).quickPrompts).toEqual([]);
+      expect(
+        migrateSettings({ schemaVersion: SETTINGS_SCHEMA_VERSION, quickPrompts: [] }).quickPrompts,
+      ).toEqual([]);
     });
 
     it('recognises the legacy set regardless of order, enabled flag, or renaming', () => {
@@ -391,6 +395,15 @@ describe('storage settings migration and update', () => {
     expect(isValidAsrLanguage(undefined)).toBe(false);
     expect(isValidAsrLanguage(null)).toBe(false);
     expect(isValidAsrLanguage(123)).toBe(false);
+  });
+
+  it('saving an emptied quick prompt list survives a reload instead of restoring the presets', async () => {
+    await setSettings(DEFAULT_SETTINGS);
+    expect((await getSettings()).quickPrompts).toHaveLength(3);
+
+    await updateSettings({ quickPrompts: [] });
+
+    expect((await getSettings()).quickPrompts).toEqual([]);
   });
 
   it('retains Bailian default model and safe languages across partial patches without affecting Knowledge or Project settings', async () => {

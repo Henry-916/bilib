@@ -131,8 +131,7 @@ export function KnowledgeRetrievalPanel({
           name="knowledge-auto-index"
           checked={knowledgeBase.autoIndex ?? false}
           onChange={(event) => onChange({ ...knowledgeBase, autoIndex: event.target.checked })}
-          label="获取字幕后自动建立个人知识库索引"
-          description="在原始字幕成功获取或 ASR 最终成功落库后自动入库；关闭时保留手动存库。"
+          label="获取字幕后自动存入知识库"
         />
       </div>
 
@@ -166,7 +165,7 @@ export function KnowledgeRetrievalPanel({
           <span>
             <span className="font-medium text-fg-body">混合检索（关键词 + 语义向量）</span>
             <span className="block text-[11.5px] leading-relaxed text-fg-subtle">
-              能理解同义词、换一种说法和中英混合的问题；找不到相关内容时返回空结果。语义索引不可用时自动退回关键词检索。
+              能理解同义词和换一种说法的提问；语义索引不可用时退回关键词检索。
             </span>
           </span>
         </label>
@@ -177,14 +176,13 @@ export function KnowledgeRetrievalPanel({
         data-testid="hybrid-privacy-notice"
         className="rounded-[4px] bg-[rgb(var(--vsub-warn-rgb)/0.08)] p-3 text-[12.5px] leading-relaxed text-warn"
       >
-        启用混合检索后，知识库中的视频标题和字幕片段会发送到下方配置的 Embedding 服务用于生成向量，Agent 检索时的问题文本也会发送给它。
-        关键词检索模式不会向 Embedding 服务发送任何内容。
+        启用混合检索后，知识库里的视频标题、字幕片段和你的提问会发送到下方的 Embedding 服务。
       </div>
 
       <div className={`${cardClass} space-y-4`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-[12.5px] font-semibold text-fg-body">
-            Embedding 服务（OpenAI 兼容 /embeddings）
+            Embedding 服务
           </h3>
           <button
             type="button"
@@ -207,7 +205,6 @@ export function KnowledgeRetrievalPanel({
             {testResult.message}
           </div>
         )}
-        <p className="text-[11.5px] text-fg-subtle">测试连接只发送一句固定的测试文本，不包含知识库内容。</p>
         <Field label="Base URL" htmlFor="embedding-base-url">
           <input
             id="embedding-base-url"
@@ -289,7 +286,7 @@ export function KnowledgeRetrievalPanel({
           </Field>
         </div>
         <p className="text-[11.5px] leading-relaxed text-fg-subtle">
-          更换服务地址、模型或维度后，已有向量会失效，需要重建语义索引；更换 API 密钥不影响已有向量。
+          更换服务地址、模型或维度后需要重建语义索引。
         </p>
       </div>
 
@@ -302,9 +299,6 @@ export function KnowledgeRetrievalPanel({
             </span>
           </h3>
           <div className="flex flex-wrap gap-2">
-            <button type="button" className={buttonClass} onClick={() => void refreshStatus()}>
-              刷新状态
-            </button>
             {running ? (
               <button type="button" className={buttonClass} onClick={() => void cancel()}>
                 停止建立
@@ -349,8 +343,7 @@ export function KnowledgeRetrievalPanel({
           </p>
         )}
         <p className="text-[11.5px] leading-relaxed text-fg-subtle">
-          重建使用已保存的设置，修改后请先保存；已有且未过期的向量会复用，只为缺失或过期的片段生成向量。
-          语义索引与 Workspace 中的“可检索”状态相互独立：索引未完成时知识依然可用，混合检索会退回关键词检索。
+          重建使用已保存的设置，改动后请先保存。
         </p>
       </div>
     </div>

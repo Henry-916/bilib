@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { rippleFrom } from '@/ui/motion';
 import { parseTimestamp } from '@/core/transcript';
 import { PlaySmallIcon } from './icons';
 
@@ -17,6 +18,7 @@ export function TimestampButton({ ms, stamp, onSeek, className = '' }: Timestamp
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
+        rippleFrom(e.currentTarget);
         onSeek(ms);
       }}
       title={`点击跳转至 ${stamp}`}

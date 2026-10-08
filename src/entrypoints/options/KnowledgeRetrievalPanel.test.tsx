@@ -88,7 +88,7 @@ describe('Knowledge retrieval settings', () => {
     const panel = renderer!.root.findByProps({ id: 'panel-knowledge' });
     const radios = panel.findAll((node) => node.type === 'input' && node.props.type === 'radio');
     expect(radios.map((radio) => [radio.props.value, radio.props.checked])).toEqual([['lexical', true], ['hybrid', false]]);
-    expect(text(panel.findByProps({ 'data-testid': 'hybrid-privacy-notice' }))).toContain('字幕片段会发送到下方配置的 Embedding 服务');
+    expect(text(panel.findByProps({ 'data-testid': 'hybrid-privacy-notice' }))).toContain('字幕片段和你的提问会发送到下方的 Embedding 服务');
     expect(send.mock.calls.some(([message]) => message.type === 'GET_SEMANTIC_INDEX_STATUS')).toBe(true);
     expect(text(panel.findByProps({ 'data-testid': 'semantic-index-readiness' }))).toBe('未启用');
     expect(button(panel, '重建语义索引').props.disabled).toBe(true);

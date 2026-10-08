@@ -125,6 +125,7 @@ vi.mock('@/core/db', () => ({
 }));
 
 vi.mock('@/core/repositories/conversations', () => ({
+  deleteUnansweredConversations: vi.fn(async () => []),
   createConversation: vi.fn(),
   deleteConversation,
   getConversation,
@@ -2128,24 +2129,28 @@ describe('background chat Port flow with real Agent and ReadableStream', () => {
     expect(saved.map((m) => m.role)).toEqual(['user', 'assistant']);
   });
 
-  it('no-tab send with an empty durable scope errors without calling the model', async () => {
+  it('no-tab send outside any project is a general chat: the model answers, with no knowledge tools', async () => {
     durableProjectIds.set('session-1', []);
     const fetchMock = stubFetch(async () =>
-      sseResponse([data({ choices: [{ delta: { content: '不应发生' }, finish_reason: 'stop' }] })]),
+      sseResponse([data({ choices: [{ delta: { content: '你好！' }, finish_reason: 'stop' }] })]),
     );
 
     const chat = connectChatPort();
-    chat.send({ type: 'send', sessionId: 'session-1', turnId: 'turn-empty', text: '你好' });
+    chat.send({ type: 'send', sessionId: 'session-1', turnId: 'turn-general', text: '你好' });
 
     await vi.waitFor(() => {
-      expect(chat.events.some((e) => e.type === 'error')).toBe(true);
+      expect(chat.events.some((e) => e.type === 'done')).toBe(true);
     });
-    const errorEvent = chat.events.find((e) => e.type === 'error') as { message: string };
-    expect(errorEvent.message).toContain('没有可用的上下文');
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(chat.events.some((e) => e.type === 'error')).toBe(false);
+    expect(advertisedTools(fetchMock)).toEqual([]);
+    const system = systemPromptOf(fetchMock);
+    expect(system).toContain('free-standing conversation');
+    expect(system).toContain('general assistant');
+    expect(system).not.toContain('Video:');
     expect(chromeMock.tabs.sendMessage).not.toHaveBeenCalled();
-    // The user message and the failed terminal are persisted, the model is not.
-    expect(saveMessage).toHaveBeenCalledTimes(2);
+    // Both sides of the exchange are kept.
+    const saved = persistedMessageStore.filter((m) => m.conversationId === 'session-1');
+    expect(saved.map((m) => m.role)).toEqual(['user', 'assistant']);
   });
 
   it('missing durable conversation with history on fails closed before persistence and the model', async () => {

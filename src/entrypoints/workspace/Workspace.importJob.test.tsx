@@ -111,7 +111,7 @@ describe('Workspace import job panel (Slice C)', () => {
   async function openProject(id = 'p-1'): Promise<ReactTestRenderer> {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
     await act(async () => {
       byTestId(renderer.root, `project-nav-item-${id}`).props.onClick();

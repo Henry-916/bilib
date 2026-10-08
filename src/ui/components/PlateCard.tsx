@@ -1,7 +1,6 @@
 import React from 'react';
 
 export interface PlateCardProps {
-  label?: string;          // 居中小标签，如 CITED PASSAGE
   children: React.ReactNode;
   footer?: React.ReactNode; // 分隔线下方，如跳转按钮
   testId?: string;
@@ -9,7 +8,6 @@ export interface PlateCardProps {
 }
 
 export function PlateCard({
-  label = 'Cited Passage',
   children,
   footer,
   testId,
@@ -43,15 +41,6 @@ export function PlateCard({
         style={{ borderBottom: '1px solid rgb(var(--vsub-accent-rgb) / 0.4)', borderRight: '1px solid rgb(var(--vsub-accent-rgb) / 0.4)' }}
         className="pointer-events-none absolute bottom-[6px] right-[6px] h-2 w-2"
       />
-
-      {label ? (
-        <div
-          data-testid={`${containerTestId}-label`}
-          className="text-center font-serif text-[10px] uppercase tracking-[0.22em] text-accent-label"
-        >
-          {label}
-        </div>
-      ) : null}
 
       <div data-testid={`${containerTestId}-content`}>
         {children}

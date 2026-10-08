@@ -112,7 +112,9 @@ export function buildSystemPrompt(ctx: PromptContext): string {
  */
 export function buildProjectSystemPrompt(ctx: ProjectPromptContext): string {
   const header = [
-    'You are an assistant embedded in a browser extension, answering inside a project knowledge conversation.',
+    ctx.hasKnowledgeScope
+      ? 'You are an assistant embedded in a browser extension, answering inside a project knowledge conversation.'
+      : 'You are an assistant embedded in a browser extension, in a free-standing conversation that belongs to no project.',
     '',
     'There is no active video in this conversation. Never claim, summarize, or answer as if a current video existed, and do not invent a title, URL, or duration.',
   ].join('\n');
@@ -131,8 +133,9 @@ export function buildProjectSystemPrompt(ctx: ProjectPromptContext): string {
     : [
         '',
         'Guidelines:',
-        '- No knowledge projects are authorized for this conversation, so no project tools are available. Answer only from the conversation itself and what the user provides in their messages.',
-        '- Do not claim knowledge beyond this conversation. If it does not cover something, say so rather than guessing.',
+        '- No knowledge projects are authorized for this conversation, so no project tools are available. Answer as a general assistant, from your own knowledge and what the user provides in their messages.',
+        '- You cannot see the user\'s saved videos or projects here. If they ask about them, say this conversation is not in a project and suggest asking from inside one.',
+        '- If you are unsure of something, say so rather than guessing.',
         '- Match the language the user writes in.',
         '- Be concise.',
       ].join('\n');

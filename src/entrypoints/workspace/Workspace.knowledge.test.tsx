@@ -111,7 +111,7 @@ describe('Workspace Knowledge readiness (Slice B)', () => {
   async function openProject(): Promise<ReactTestRenderer> {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
     await act(async () => {
       byTestId(renderer.root, 'project-nav-item-p-1').props.onClick();
@@ -119,8 +119,9 @@ describe('Workspace Knowledge readiness (Slice B)', () => {
     return renderer;
   }
 
+  // Readiness shows once per row, on the line under the title.
   function badge(renderer: ReactTestRenderer, id: string): string {
-    return byTestId(renderer.root, `knowledge-badge-${id}`).props['data-readiness'];
+    return byTestId(renderer.root, `source-readiness-${id}`).props['data-readiness'];
   }
 
   it('renders the summary and one badge per Source from a single batched request', async () => {
@@ -134,15 +135,17 @@ describe('Workspace Knowledge readiness (Slice B)', () => {
       '4 个来源 · 1 个可检索 · 2 个待处理 · 1 个失败',
     );
     expect(badge(renderer, 's-ready')).toBe('ready');
-    expect(text(byTestId(renderer.root, 'knowledge-badge-s-ready'))).toBe('可检索');
+    expect(text(byTestId(renderer.root, 'source-readiness-s-ready'))).toBe('可检索');
     expect(text(byTestId(renderer.root, 'knowledge-shared-s-ready'))).toContain('2 个项目');
     expect(badge(renderer, 's-pending')).toBe('pending');
-    expect(text(byTestId(renderer.root, 'knowledge-badge-s-pending'))).toBe('待建立');
+    expect(text(byTestId(renderer.root, 'source-readiness-s-pending'))).toBe('待建立');
     expect(text(byTestId(renderer.root, 'knowledge-action-s-pending'))).toBe('获取字幕并建立知识');
-    expect(text(byTestId(renderer.root, 'knowledge-badge-s-failed'))).toBe('建立失败');
+    expect(text(byTestId(renderer.root, 'source-readiness-s-failed'))).toBe('建立失败');
     expect(text(byTestId(renderer.root, 'knowledge-error-s-failed'))).toContain('索引写入失败');
     expect(text(byTestId(renderer.root, 'knowledge-action-s-failed'))).toBe('重试建立知识');
-    expect(text(byTestId(renderer.root, 'knowledge-badge-s-nocontent'))).toBe('缺少字幕');
+    expect(text(byTestId(renderer.root, 'source-readiness-s-nocontent'))).toBe('缺少字幕');
+    // No second badge repeating the same state inside the row.
+    expect(allByTestId(renderer.root, 'knowledge-badge-s-ready')).toHaveLength(0);
     expect(allByTestId(renderer.root, 'knowledge-action-s-nocontent')).toHaveLength(0);
     expect(allByTestId(renderer.root, 'knowledge-action-s-ready')).toHaveLength(0);
 

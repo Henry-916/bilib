@@ -42,6 +42,15 @@ function source(id: string, title: string): Source {
   };
 }
 
+
+/** Simulates the reader coming back to the workspace tab (window focus). */
+async function returnToTab() {
+  const calls = (window.addEventListener as unknown as { mock: { calls: Array<[string, () => void]> } }).mock.calls;
+  await act(async () => {
+    for (const [type, listener] of calls) if (type === 'focus') listener();
+  });
+}
+
 describe('Workspace lifecycle (Slice A)', () => {
   let projects: Project[];
   let conversations: Conversation[];
@@ -153,6 +162,8 @@ describe('Workspace lifecycle (Slice A)', () => {
     vi.stubGlobal('crypto', { randomUUID: vi.fn(() => 'uuid') });
     vi.stubGlobal('window', {
       matchMedia: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
       setTimeout,
       clearTimeout,
       setInterval,
@@ -187,7 +198,7 @@ describe('Workspace lifecycle (Slice A)', () => {
   async function render(): Promise<ReactTestRenderer> {
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<Workspace />);
+      renderer = create(<Workspace initialRightRailCollapsed={false} />);
     });
     return renderer;
   }
@@ -222,18 +233,42 @@ describe('Workspace lifecycle (Slice A)', () => {
     expect(byTestId(renderer.root, 'projects-empty-state')).toBeDefined();
     await click(byTestId(renderer.root, 'placeholder-create-project-btn'));
 
+    // Full-page create view, name only
+    expect(byTestId(renderer.root, 'new-project-page')).toBeDefined();
+    expect(allByTestId(renderer.root, 'create-project-form-description')).toHaveLength(0);
     const form = byTestId(renderer.root, 'create-project-form');
     await type(byTestId(renderer.root, 'create-project-form-name'), '  新课程  ');
-    await type(byTestId(renderer.root, 'create-project-form-description'), '课程描述');
     await submit(form);
 
-    expect(callsOf('CREATE_PROJECT')).toEqual([
-      { type: 'CREATE_PROJECT', name: '新课程', description: '课程描述' },
-    ]);
+    expect(callsOf('CREATE_PROJECT')).toEqual([{ type: 'CREATE_PROJECT', name: '新课程' }]);
+    expect(allByTestId(renderer.root, 'new-project-page')).toHaveLength(0);
     expect(allByTestId(renderer.root, 'create-project-form')).toHaveLength(0);
     const detail = byTestId(renderer.root, 'project-detail');
     expect(detail.findByType('h2').children).toContain('新课程');
+    // The name rises into its new page rather than the page just swapping.
+    expect(detail.findByType('h2').props.className).toContain('title-rise');
     expect(byTestId(renderer.root, 'project-nav-item-p-new')).toBeDefined();
+  });
+
+  it('clicking a project in the nav leaves the new-project page, even the project already open', async () => {
+    const renderer = await render();
+    await click(byTestId(renderer.root, 'project-nav-item-p-1'));
+    expect(byTestId(renderer.root, 'project-detail')).toBeDefined();
+
+    await click(byTestId(renderer.root, 'open-create-project-btn'));
+    expect(byTestId(renderer.root, 'new-project-page')).toBeDefined();
+    expect(allByTestId(renderer.root, 'project-detail')).toHaveLength(0);
+
+    // Same project as before: the hash does not change, but the page must.
+    await click(byTestId(renderer.root, 'project-nav-item-p-1'));
+    expect(allByTestId(renderer.root, 'new-project-page')).toHaveLength(0);
+    expect(byTestId(renderer.root, 'project-detail')).toBeDefined();
+
+    // And the 返回 link still closes it in place.
+    await click(byTestId(renderer.root, 'open-create-project-btn'));
+    await click(byTestId(renderer.root, 'create-project-form-cancel'));
+    expect(allByTestId(renderer.root, 'new-project-page')).toHaveLength(0);
+    expect(byTestId(renderer.root, 'project-detail')).toBeDefined();
   });
 
   it('create failure keeps the form open with an error and selects nothing', async () => {
@@ -250,22 +285,22 @@ describe('Workspace lifecycle (Slice A)', () => {
     expect(allByTestId(renderer.root, 'project-detail')).toHaveLength(0);
   });
 
-  it('edits project name and description through UPDATE_PROJECT and clears an emptied description', async () => {
+  it('renames a project through UPDATE_PROJECT without touching its description', async () => {
     const renderer = await render();
     await click(byTestId(renderer.root, 'project-nav-item-p-1'));
     await click(byTestId(renderer.root, 'project-settings-menu-btn'));
     await click(byTestId(renderer.root, 'edit-project-btn'));
 
     await type(byTestId(renderer.root, 'edit-project-form-name'), '项目一（改）');
-    await type(byTestId(renderer.root, 'edit-project-form-description'), '');
+    expect(allByTestId(renderer.root, 'edit-project-form-description')).toHaveLength(0);
     await submit(byTestId(renderer.root, 'edit-project-form'));
 
     expect(callsOf('UPDATE_PROJECT')).toEqual([
-      { type: 'UPDATE_PROJECT', projectId: 'p-1', name: '项目一（改）', description: '' },
+      { type: 'UPDATE_PROJECT', projectId: 'p-1', name: '项目一（改）' },
     ]);
     const detail = byTestId(renderer.root, 'project-detail');
     expect(detail.findByType('h2').children).toContain('项目一（改）');
-    expect(detail.findAll((n) => n.children.includes('暂无项目描述')).length).toBeGreaterThan(0);
+    expect(detail.findAll((n) => n.children.includes('暂无项目描述'))).toHaveLength(0);
     expect(allByTestId(renderer.root, 'edit-project-form')).toHaveLength(0);
   });
 
@@ -336,11 +371,11 @@ describe('Workspace lifecycle (Slice A)', () => {
     expect(allByTestId(renderer.root, 'project-nav-item-p-1')).toHaveLength(0);
   });
 
-  it('a project that disappears from a refreshed list drops the selection', async () => {
+  it('a project that disappears by the time the reader returns to the tab drops the selection', async () => {
     const renderer = await render();
     await click(byTestId(renderer.root, 'project-nav-item-p-2'));
     projects = projects.filter((p) => p.id !== 'p-2');
-    await click(renderer.root.findByProps({ 'aria-label': '刷新项目列表' }));
+    await returnToTab();
     expect(allByTestId(renderer.root, 'project-detail')).toHaveLength(0);
     expect(byTestId(renderer.root, 'workspace-home')).toBeDefined();
   });
@@ -379,6 +414,8 @@ describe('Workspace lifecycle (Slice A)', () => {
   it('renames a conversation through UPDATE_CONVERSATION', async () => {
     const renderer = await render();
     await click(allByTestId(renderer.root, 'conversation-nav-item-c-1')[0]!);
+    // 重命名 lives in the row's ⋯ menu in the left nav, and renames in place.
+    await click(allByTestId(renderer.root, 'conversation-menu-btn-c-1')[0]!);
     await click(byTestId(renderer.root, 'rename-conversation-btn'));
     await type(byTestId(renderer.root, 'rename-conversation-input'), '新的标题');
     await submit(byTestId(renderer.root, 'rename-conversation-form'));
@@ -389,9 +426,29 @@ describe('Workspace lifecycle (Slice A)', () => {
     expect(byTestId(renderer.root, 'conversation-detail').findByType('h2').children).toContain('新的标题');
   });
 
+  it('keeps only 导出 in the conversation header; 重命名 / 删除 live on the nav row, and Escape cancels a rename', async () => {
+    const renderer = await render();
+    await click(allByTestId(renderer.root, 'conversation-nav-item-c-1')[0]!);
+    const detail = byTestId(renderer.root, 'conversation-detail');
+    expect(detail.findAllByProps({ 'data-testid': 'rename-conversation-btn' })).toHaveLength(0);
+    expect(detail.findAllByProps({ 'data-testid': 'delete-conversation-btn' })).toHaveLength(0);
+    expect(byTestId(detail, 'export-conversation-btn')).toBeDefined();
+
+    await click(allByTestId(renderer.root, 'conversation-menu-btn-c-1')[0]!);
+    await click(byTestId(renderer.root, 'rename-conversation-btn'));
+    const input = byTestId(renderer.root, 'rename-conversation-input');
+    await act(async () => {
+      input.props.onKeyDown({ key: 'Escape', preventDefault: () => {} });
+    });
+    expect(allByTestId(renderer.root, 'rename-conversation-form')).toHaveLength(0);
+    expect(callsOf('UPDATE_CONVERSATION')).toHaveLength(0);
+    expect(allByTestId(renderer.root, 'conversation-nav-item-c-1').length).toBeGreaterThan(0);
+  });
+
   it('deleting the selected conversation requires confirmation and leaves no stale detail or chat', async () => {
     const renderer = await render();
     await click(allByTestId(renderer.root, 'conversation-nav-item-c-1')[0]!);
+    await click(allByTestId(renderer.root, 'conversation-menu-btn-c-1')[0]!);
     await click(byTestId(renderer.root, 'delete-conversation-btn'));
     expect(callsOf('DELETE_CONVERSATION')).toHaveLength(0);
     await click(byTestId(renderer.root, 'delete-conversation-btn-confirm-btn'));
@@ -409,6 +466,7 @@ describe('Workspace lifecycle (Slice A)', () => {
     };
     const renderer = await render();
     await click(allByTestId(renderer.root, 'conversation-nav-item-c-2')[0]!);
+    await click(allByTestId(renderer.root, 'conversation-menu-btn-c-2')[0]!);
     await click(byTestId(renderer.root, 'delete-conversation-btn'));
     await click(byTestId(renderer.root, 'delete-conversation-btn-confirm-btn'));
     expect(byTestId(renderer.root, 'conversation-detail')).toBeDefined();

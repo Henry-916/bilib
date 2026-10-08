@@ -186,9 +186,12 @@ function resolveKnowledgeBase(
  * would throw away prompts the reader wrote; keeping the stored list
  * unconditionally would strand every existing install on the old six, since
  * the merge above has always preferred what is in storage.
+ *
+ * An empty list is the reader deleting every prompt, not a missing field: no
+ * version ever stored `[]` by default, so only an absent list gets the presets.
  */
 function resolveQuickPrompts(stored: PromptPreset[] | undefined): PromptPreset[] {
-  if (!stored || stored.length === 0) return DEFAULT_SETTINGS.quickPrompts;
+  if (!stored) return DEFAULT_SETTINGS.quickPrompts;
   if (isLegacyDefaultQuickPrompts(stored)) return DEFAULT_SETTINGS.quickPrompts;
   return stored;
 }

@@ -59,7 +59,8 @@ export function useConversations(
   );
   const vKey = stableVideo ? makeVideoKey(stableVideo) : undefined;
 
-  const [conversations, setConversations] = useState<Conversation[]>([]);
+  // Every stored record, drafts included; lists read the draft-free view below.
+  const [records, setConversations] = useState<Conversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [hasLoadedConversations, setHasLoadedConversations] = useState(false);
@@ -70,11 +71,14 @@ export function useConversations(
   const saveHistoryRef = useRef<boolean | null>(saveHistory);
   const stableVideoRef = useRef<VideoRef | null>(stableVideo);
   const videoKeyRef = useRef<string | undefined>(vKey);
-  const conversationsRef = useRef(conversations);
+  const conversationsRef = useRef(records);
   const activeIdRef = useRef(activeId);
   const temporaryIdsRef = useRef(new Set<string>());
   const durableListRef = useRef<DurableListRequest | null>(null);
   const ensureRef = useRef<{ key: string; promise: Promise<Conversation | null> } | null>(null);
+  // "新建会话" only opens a draft: no record exists until the first message,
+  // when ensureActive creates it instead of reusing the latest conversation.
+  const draftRef = useRef(false);
   const lifecycleKey = `${saveHistory == null ? 'pending' : saveHistory ? 'durable' : 'temporary'}:${vKey ?? ''}`;
   const lifecycleKeyRef = useRef(lifecycleKey);
   const generationRef = useRef(0);
@@ -92,12 +96,13 @@ export function useConversations(
     generationRef.current += 1;
     durableListRef.current = null;
     ensureRef.current = null;
+    draftRef.current = false;
   }
 
   saveHistoryRef.current = saveHistory;
   stableVideoRef.current = stableVideo;
   videoKeyRef.current = vKey;
-  conversationsRef.current = conversations;
+  conversationsRef.current = records;
   activeIdRef.current = activeId;
 
   const getDurableList = useCallback((key: string, videoKey: string | undefined) => {
@@ -132,11 +137,13 @@ export function useConversations(
       title: string,
       generation: number,
       expectedVideoKey: string | undefined,
+      draft = false,
     ): Promise<Conversation | null> => {
       const created = await send({
         type: 'CREATE_CONVERSATION',
         video: video ?? undefined,
         title,
+        ...(draft ? { draft: true } : {}),
       });
       const stillCurrent =
         generationRef.current === generation &&
@@ -175,6 +182,7 @@ export function useConversations(
           setHasLoadedConversations(true);
         }
         setActiveId((previous) => {
+          if (draftRef.current) return null;
           if (
             previous &&
             !temporaryIdsRef.current.has(previous) &&
@@ -182,7 +190,7 @@ export function useConversations(
           ) {
             return previous;
           }
-          return list[0]?.id ?? null;
+          return list.find((conversation) => !conversation.draft)?.id ?? null;
         });
         temporaryIdsRef.current.clear();
         return list;
@@ -285,7 +293,10 @@ export function useConversations(
         return null;
       }
 
-      let selected = list.find((c) => c.id === activeIdRef.current) ?? list[0];
+      const startingDraft = draftRef.current && video != null && videoKey != null;
+      let selected = startingDraft
+        ? undefined
+        : (list.find((c) => c.id === activeIdRef.current) ?? list.find((c) => !c.draft));
       if (!selected) {
         if (!video || !videoKey) return null;
         // Check immediately before CREATE as well as after GET. A settings
@@ -300,9 +311,11 @@ export function useConversations(
           '新会话',
           ensureGeneration,
           ensureKey,
+          true,
         );
         if (!created) return null;
         selected = created;
+        if (startingDraft) draftRef.current = false;
       }
 
       if (
@@ -339,6 +352,20 @@ export function useConversations(
   }, [createDurable, createTemporary, getDurableList]);
 
   const refresh = useCallback((): Promise<Conversation[] | null> => loadDurable(), [loadDurable]);
+
+  // The worker names a conversation after its first exchange, a moment after
+  // the answer finishes; pick the new title up without a manual refresh.
+  useEffect(() => {
+    const onMessage = chrome.runtime?.onMessage;
+    if (!onMessage?.addListener) return;
+    const listener = (message: unknown) => {
+      if ((message as { type?: unknown } | null)?.type === 'CONVERSATION_UPDATED') {
+        void loadDurable();
+      }
+    };
+    onMessage.addListener(listener);
+    return () => onMessage.removeListener?.(listener);
+  }, [loadDurable]);
 
   const create = useCallback(
     async (title?: string) => {
@@ -489,20 +516,43 @@ export function useConversations(
   // side panel never edits or trusts a stale conversation. Temporary sessions
   // always carry the current key, so they are unaffected.
   const activeConversation = useMemo(() => {
-    const found = conversations.find((conversation) => conversation.id === activeId) ?? null;
+    const found = records.find((conversation) => conversation.id === activeId) ?? null;
     if (!found) return null;
     if (!vKey) return found;
     return (found.videoKey ?? null) === vKey ? found : null;
-  }, [conversations, activeId, vKey]);
+  }, [records, activeId, vKey]);
+
+  const select = useCallback((id: string | null) => {
+    draftRef.current = false;
+    setActiveId(id);
+  }, []);
+
+  /** Clears the selection so the next message starts a new conversation. */
+  const startDraft = useCallback(() => {
+    if (saveHistoryRef.current !== true) {
+      createTemporary('新会话');
+      return;
+    }
+    draftRef.current = true;
+    ensureRef.current = null;
+    activeIdRef.current = null;
+    setActiveId(null);
+  }, [createTemporary]);
+
+  const conversations = useMemo(() => records.filter((conversation) => !conversation.draft), [records]);
 
   return {
+    /** Real conversations only — what every list shows. */
     conversations,
+    /** Every record, including drafts whose first exchange has not succeeded. */
+    allConversations: records,
     activeId,
     activeConversation,
     loading,
     hasLoadedConversations,
     saveHistory,
-    select: setActiveId,
+    select,
+    startDraft,
     create,
     ensureActive,
     rename,

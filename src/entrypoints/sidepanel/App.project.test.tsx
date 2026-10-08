@@ -411,8 +411,8 @@ describe('App project integration in sidepanel', () => {
 
     const wsBtn = await getMenuItem(renderer, { 'data-testid': 'open-workspace-btn' });
     expect(wsBtn).toBeDefined();
-    expect(wsBtn.props.title).toBe('打开 Workspace');
-    expect(wsBtn.props['aria-label']).toBe('打开 Workspace');
+    expect(wsBtn.props.title).toBe('打开工作区');
+    expect(wsBtn.props['aria-label']).toBe('打开工作区');
 
     await act(async () => {
       wsBtn.props.onClick();
